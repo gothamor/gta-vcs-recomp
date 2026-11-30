@@ -264,8 +264,8 @@ namespace vcs::rig
                 g_paused.store(args == "on");
                 reply("ok");
             });
-            // rt <mode> [<quality> [<debug view>]]: the ray-traced lighting for this run (render/rt/rt_lighting.h; vcs.ini
-            // untouched) -> ok <mode> <quality> <debug view> <supported>
+            // rt <mode> [<quality> [<debug view> [<parts left out>]]]: the ray-traced lighting for this run
+            // (render/rt/rt_lighting.h; vcs.ini untouched) -> ok <mode> <quality> <debug view> <supported> <camera x y z>
             ps2control::addCommand("rt", [](const std::string &args, ps2control::Reply reply) {
                 const auto w = words(args);
                 if (w.size() >= 1)
@@ -274,6 +274,8 @@ namespace vcs::rig
                     rtl::setQuality(std::atoi(w[1].c_str()));
                 if (w.size() >= 3)
                     rtl::setDebugView(std::atoi(w[2].c_str()));
+                if (w.size() >= 4)
+                    rtl::setAblate(std::atoi(w[3].c_str()));
                 float cam[3];
                 rtl::lastCamera(cam);
                 reply(fmt("ok %d %d %d %d %.2f %.2f %.2f", rtl::mode(), rtl::quality(), rtl::debugView(), rtl::supported() ? 1 : 0,

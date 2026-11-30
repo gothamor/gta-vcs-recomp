@@ -1,9 +1,48 @@
 #pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
 
 #include <metal_stdlib>
 #include <simd/simd.h>
 
 using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
 
 struct RtFrame
 {
@@ -18,6 +57,9 @@ struct RtFrame
     uint4 params;
     float4 tune;
     float4 tune2;
+    uint4 lightInfo;
+    float4 tune3;
+    float4 tune4;
 };
 
 struct BvhNode
@@ -59,6 +101,28 @@ struct g_insts
     Instance _data[1];
 };
 
+struct Light
+{
+    float4 posRadius;
+    float4 colour;
+    float4 dir;
+};
+
+struct g_lights
+{
+    Light _data[1];
+};
+
+struct g_exposure
+{
+    uint _data[1];
+};
+
+struct g_exposureIn
+{
+    uint _data[1];
+};
+
 static inline __attribute__((always_inline))
 int2 tracedPixel(thread const uint2& t, constant RtFrame& _58)
 {
@@ -85,17 +149,22 @@ float3 worldAt(thread const float2& px, thread const float& depth, constant RtFr
 }
 
 static inline __attribute__((always_inline))
-void _main(thread const uint3& id, texture2d_ms<float> g_depth, constant RtFrame& _58, texture2d<float> g_current, texture2d<float, access::write> g_accum, texture2d<float> g_history)
+void _main(thread const uint3& id, texture2d_ms<float> g_depth, constant RtFrame& _58, texture2d<float> g_current, texture2d<float> g_currentLocal, texture2d<float> g_currentBounce, texture2d<float, access::write> g_accum, texture2d<float, access::write> g_accumLocal, texture2d<float, access::write> g_accumBounce, texture2d<float> g_history, texture2d<float> g_historyLocal, texture2d<float> g_historyBounce)
 {
     if ((id.x >= _58.sizes.z) || (id.y >= _58.sizes.w))
     {
         return;
     }
     float4 cur = g_current.read(uint2(int3(int2(id.xy), 0).xy), int3(int2(id.xy), 0).z);
+    float4 local = g_currentLocal.read(uint2(int3(int2(id.xy), 0).xy), int3(int2(id.xy), 0).z);
+    float4 bounce = g_currentBounce.read(uint2(int3(int2(id.xy), 0).xy), int3(int2(id.xy), 0).z);
     if (cur.w <= 0.0)
     {
         float4 storeTemp = float4(1.0, 1.0, 0.0, 0.0);
         g_accum.write(storeTemp, uint2(id.xy));
+        g_accumLocal.write(local, uint2(id.xy));
+        float4 storeTemp_1 = float4(fast::max(bounce.xyz, float3(0.0)), bounce.w);
+        g_accumBounce.write(storeTemp_1, uint2(id.xy));
         return;
     }
     uint2 param = id.xy;
@@ -112,26 +181,49 @@ void _main(thread const uint3& id, texture2d_ms<float> g_depth, constant RtFrame
         float2 prevT = prevPx / float2(float(_58.params.y));
         if (all(prevT >= float2(0.0)) && all(prevT < float2(_58.sizes.zw)))
         {
-            float4 h = g_history.read(uint2(int3(int2(prevT), 0).xy), int3(int2(prevT), 0).z);
+            int3 q = int3(int2(prevT), 0);
+            float4 h = g_history.read(uint2(q.xy), q.z);
             float expect = distance(w, _58.prevCamera.xyz);
             if ((h.w > 0.0) && (abs(h.z - expect) < ((0.02999999932944774627685546875 * expect) + 0.0500000007450580596923828125)))
             {
                 float2 n = fast::min(h.ww + float2(1.0), _58.tune2.xy);
-                float2 _332 = mix(h.xy, cur.xy, float2(1.0) / n);
-                acc.x = _332.x;
-                acc.y = _332.y;
-                acc.w = fast::min(h.w + 1.0, fast::max(_58.tune2.x, _58.tune2.y));
+                float2 _389 = mix(h.xy, cur.xy, float2(1.0) / n);
+                acc.x = _389.x;
+                acc.y = _389.y;
+                acc.w = fast::min(h.w + 1.0, fast::max(fast::max(_58.tune2.x, _58.tune2.y), fast::max(_58.tune3.z, _58.tune3.w)));
+                float4 _420 = local;
+                float3 _430 = mix(g_historyLocal.read(uint2(q.xy), q.z).xyz, _420.xyz, float3(1.0 / fast::min(h.w + 1.0, _58.tune3.z)));
+                local.x = _430.x;
+                local.y = _430.y;
+                local.z = _430.z;
+                float3 hb = g_historyBounce.read(uint2(q.xy), q.z).xyz;
+                float perSample = float(max(((_58.lightInfo.w & 255u) * (_58.lightInfo.w & 255u)), 1u));
+                float _459 = bounce.x;
+                float4 _462 = bounce;
+                float3 _477 = (_459 >= 0.0) ? mix(hb, _462.xyz, float3(1.0 / fast::min(floor(h.w / perSample) + 1.0, _58.tune3.w))) : hb;
+                bounce.x = _477.x;
+                bounce.y = _477.y;
+                bounce.z = _477.z;
             }
         }
     }
+    if (bounce.x < 0.0)
+    {
+        bounce.x = 0.0;
+        bounce.y = 0.0;
+        bounce.z = 0.0;
+    }
     acc.z = cur.z;
     g_accum.write(acc, uint2(id.xy));
+    g_accumLocal.write(local, uint2(id.xy));
+    g_accumBounce.write(bounce, uint2(id.xy));
 }
 
-kernel void vcs_main(constant RtFrame& _58 [[buffer(0)]], texture2d_ms<float> g_depth [[texture(0)]], texture2d<float> g_current [[texture(5)]], texture2d<float> g_history [[texture(6)]], texture2d<float, access::write> g_accum [[texture(17)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+kernel void vcs_main(constant RtFrame& _58 [[buffer(0)]], texture2d_ms<float> g_depth [[texture(0)]], texture2d<float> g_currentLocal [[texture(1)]], texture2d<float> g_historyLocal [[texture(2)]], texture2d<float> g_currentBounce [[texture(3)]], texture2d<float> g_historyBounce [[texture(4)]], texture2d<float> g_current [[texture(5)]], texture2d<float> g_history [[texture(6)]], texture2d<float, access::write> g_accum [[texture(16)]], texture2d<float, access::write> g_accumLocal [[texture(17)]], texture2d<float, access::write> g_accumBounce [[texture(18)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
 {
+    threadgroup spvUnsafeArray<uint, 2> gs_exposure;
     uint3 id = gl_GlobalInvocationID;
     uint3 param = id;
-    _main(param, g_depth, _58, g_current, g_accum, g_history);
+    _main(param, g_depth, _58, g_current, g_currentLocal, g_currentBounce, g_accum, g_accumLocal, g_accumBounce, g_history, g_historyLocal, g_historyBounce);
 }
 

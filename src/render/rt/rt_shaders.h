@@ -8,7 +8,7 @@ namespace render
     struct RtShaders
     {
         rhi::ShaderCode worldGbufVS, litGbufVS, gbufPS; // the G-buffer replay
-        rhi::ShaderCode trace[2], temporal[2];          // [multisampled scene depth]
+        rhi::ShaderCode trace[2], bounce[2], temporal[2]; // [multisampled scene depth]
         rhi::ShaderCode filter;
         rhi::ShaderCode fullscreenVS;
         rhi::ShaderCode composite[4][2]; // [0 multiply, 1 add, 2 subtract, 3 debug view][multisampled scene depth]

@@ -137,12 +137,27 @@ namespace rtl
         }
     }
 
-    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris)
+    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris, const uint32_t *colours)
     {
         tris.clear();
         if (!vertices || drawCount < 3)
             return;
         auto at = [&](uint32_t i, float p[3]) { std::memcpy(p, vertices + static_cast<size_t>(i) * stride, 12); };
+        auto colourOf = [&](uint32_t i) -> float {
+            if (!colours)
+                return 0.0f;
+            uint32_t sum[4] = {};
+            for (uint32_t v = i - 2; v <= i; ++v)
+                for (int k = 0; k < 4; ++k)
+                    sum[k] += (colours[v] >> (8 * k)) & 0xFFu;
+            uint32_t packed = 0;
+            for (int k = 0; k < 4; ++k)
+                packed |= std::min(255u, (sum[k] + 1u) / 3u) << (8 * k);
+            packed |= 0x01000000u; // never 0 (none): alpha at least 1
+            float f;
+            std::memcpy(&f, &packed, 4);
+            return f;
+        };
         float a[3], b[3], c[3];
         at(0, a);
         at(1, b);
@@ -157,15 +172,16 @@ namespace rtl
                 tris.insert(tris.end(), a, a + 3);
                 tris.insert(tris.end(), b, b + 3);
                 tris.insert(tris.end(), c, c + 3);
+                tris.push_back(colourOf(i));
             }
             std::memcpy(a, b, 12);
             std::memcpy(b, c, 12);
         }
     }
 
-    bool buildBlas(const std::vector<float> &tris9, Blas &out)
+    bool buildBlas(const std::vector<float> &tris, Blas &out)
     {
-        const uint32_t n = static_cast<uint32_t>(tris9.size() / 9);
+        const uint32_t n = static_cast<uint32_t>(tris.size() / kTriFloats);
         out.nodes.clear();
         out.tris.clear();
         out.bounds = Aabb{};
@@ -174,7 +190,7 @@ namespace rtl
         std::vector<Aabb> boxes(n);
         for (uint32_t i = 0; i < n; ++i)
             for (int v = 0; v < 3; ++v)
-                boxes[i].grow(&tris9[i * 9 + v * 3]);
+                boxes[i].grow(&tris[i * kTriFloats + v * 3]);
         Bvh bvh;
         buildBvh(boxes, 4, bvh);
         out.nodes = std::move(bvh.nodes);
@@ -182,7 +198,7 @@ namespace rtl
         out.tris.resize(n);
         for (uint32_t i = 0; i < n; ++i)
         {
-            const float *t = &tris9[bvh.order[i] * 9];
+            const float *t = &tris[bvh.order[i] * kTriFloats];
             BvhTri &o = out.tris[i];
             for (int k = 0; k < 3; ++k)
             {
@@ -190,7 +206,110 @@ namespace rtl
                 o.e1[k] = t[3 + k] - t[k];
                 o.e2[k] = t[6 + k] - t[k];
             }
-            o.v0[3] = o.e1[3] = o.e2[3] = 0.0f;
+            o.v0[3] = t[9]; // the colour's bits
+            o.e1[3] = o.e2[3] = 0.0f;
+        }
+        return true;
+    }
+
+    namespace
+    {
+        // 10 bits spread to every third bit
+        uint32_t spread3(uint32_t v)
+        {
+            v &= 0x3FFu;
+            v = (v | (v << 16)) & 0x030000FFu;
+            v = (v | (v << 8)) & 0x0300F00Fu;
+            v = (v | (v << 4)) & 0x030C30C3u;
+            v = (v | (v << 2)) & 0x09249249u;
+            return v;
+        }
+
+        struct FastBuild
+        {
+            const std::vector<Aabb> &boxes;
+            const std::vector<uint32_t> &order;
+            std::vector<BvhNode> &nodes;
+            // the node for order[first .. first + count): a leaf of up to 4, else halves; returns its bounds
+            Aabb build(uint32_t at, uint32_t first, uint32_t count)
+            {
+                Aabb b;
+                if (count <= 4)
+                {
+                    for (uint32_t i = first; i < first + count; ++i)
+                        b.grow(boxes[order[i]]);
+                    nodes[at].a = first;
+                    nodes[at].b = kLeaf | count;
+                }
+                else
+                {
+                    const uint32_t left = static_cast<uint32_t>(nodes.size());
+                    nodes.push_back({});
+                    nodes.push_back({});
+                    nodes[at].a = left;
+                    nodes[at].b = left + 1;
+                    const uint32_t half = count / 2;
+                    b.grow(build(left, first, half));
+                    b.grow(build(left + 1, first + half, count - half));
+                }
+                std::memcpy(nodes[at].bmin, b.lo, 12);
+                std::memcpy(nodes[at].bmax, b.hi, 12);
+                return b;
+            }
+        };
+    }
+
+    bool buildBlasFast(const std::vector<float> &tris, Blas &out)
+    {
+        const uint32_t n = static_cast<uint32_t>(tris.size() / kTriFloats);
+        out.nodes.clear();
+        out.tris.clear();
+        out.bounds = Aabb{};
+        if (!n)
+            return false;
+        std::vector<Aabb> boxes(n);
+        Aabb centres;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            for (int v = 0; v < 3; ++v)
+                boxes[i].grow(&tris[i * kTriFloats + v * 3]);
+            const float c[3] = {centroid(boxes[i], 0), centroid(boxes[i], 1), centroid(boxes[i], 2)};
+            centres.grow(c);
+        }
+        // triangles along a Morton curve over their centres: neighbours in the list are neighbours in space
+        std::vector<uint64_t> keyed(n);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            uint32_t code = 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const float extent = centres.hi[k] - centres.lo[k];
+                const float t = extent > 1e-6f ? (centroid(boxes[i], k) - centres.lo[k]) / extent : 0.0f;
+                code |= spread3(static_cast<uint32_t>(std::clamp(t, 0.0f, 1.0f) * 1023.0f)) << k;
+            }
+            keyed[i] = (static_cast<uint64_t>(code) << 32) | i;
+        }
+        std::sort(keyed.begin(), keyed.end());
+        std::vector<uint32_t> order(n);
+        for (uint32_t i = 0; i < n; ++i)
+            order[i] = static_cast<uint32_t>(keyed[i]);
+        out.nodes.reserve(n / 2 + 2);
+        out.nodes.push_back({});
+        FastBuild fb{boxes, order, out.nodes};
+        out.bounds = fb.build(0, 0, n);
+        out.tris.resize(n);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const float *t = &tris[order[i] * kTriFloats];
+            BvhTri &o = out.tris[i];
+            for (int k = 0; k < 3; ++k)
+            {
+                o.v0[k] = t[k];
+                o.e1[k] = t[3 + k] - t[k];
+                o.e2[k] = t[6 + k] - t[k];
+            }
+            o.v0[3] = t[9];
+            o.e1[3] = o.e2[3] = 0.0f;
         }
         return true;
     }

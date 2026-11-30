@@ -19,7 +19,9 @@ namespace rtl
     static_assert(sizeof(BvhNode) == 32);
     constexpr uint32_t kLeaf = 0x80000000u;
 
-    // 48 bytes: one triangle as Moller-Trumbore takes it (v0, v1 - v0, v2 - v0); w unused
+    // 48 bytes: one triangle as Moller-Trumbore takes it (v0, v1 - v0, v2 - v0); v0[3] holds the triangle's colour (the
+    // bits of an RGBA8, the mean of its vertices' colours; 0: none - lit models, peds), for the bounce light; the
+    // other w unused
     struct BvhTri
     {
         float v0[4];
@@ -71,8 +73,11 @@ namespace rtl
     void buildBvh(const std::vector<Aabb> &boxes, uint32_t maxLeaf, Bvh &out);
 
     // A triangle strip (the PS2's: n vertices, n - 2 triangles, alternating winding; degenerate ones dropped) as
-    // triangles, from vertices `stride` bytes apart with the position (float3) first
-    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris /* 9 per */);
+    // triangles, from vertices `stride` bytes apart with the position (float3) first: kTriFloats floats each, the three
+    // positions and the bits of the triangle's colour (the mean of `colours`, RGBA8 per vertex; 0 without)
+    constexpr uint32_t kTriFloats = 10;
+    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris,
+                        const uint32_t *colours = nullptr);
 
     // A mesh's BLAS: triangles reordered for the leaves, nodes with relative indices
     struct Blas
@@ -81,7 +86,9 @@ namespace rtl
         std::vector<BvhTri> tris;
         Aabb bounds;
     };
-    bool buildBlas(const std::vector<float> &tris9, Blas &out);
+    bool buildBlas(const std::vector<float> &tris /* kTriFloats per */, Blas &out);
+    // The same, fast and plainer (Morton order, halves; no SAH): for what is built again every frame (the peds)
+    bool buildBlasFast(const std::vector<float> &tris /* kTriFloats per */, Blas &out);
 
     // node / leaf indices moved by the pool offsets
     void relocate(std::vector<BvhNode> &nodes, uint32_t nodeBase, uint32_t itemBase);

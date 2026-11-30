@@ -16,6 +16,7 @@
 #include "runtime/gs/gs_draw_source.h"
 #include "debug/rsl_shadow.h"
 #include "game/vcs_hle_world.h"
+#include "game/vcs_lighting.h"
 #include "render/rt/rt_lighting.h"
 
 #include <algorithm>
@@ -1987,6 +1988,7 @@ namespace
     // moved to absolute coordinates
     void rtWorld(GSNativeDraw &d, const uint8_t *vu, bool fold)
     {
+        vcs::lighting::flushPointLights(); // the lights the game added since, into this frame (game/vcs_lighting.h)
         Vec4 m[4];
         if (fold)
             foldMatrix(vu, 0, m);

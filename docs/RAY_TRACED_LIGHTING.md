@@ -4,9 +4,10 @@ An option (Graphics > Ray-traced lighting, default Off) that lights the 3D scene
 triangles, on any GPU: software ray tracing in compute shaders, no DXR / Vulkan ray-tracing extensions, no vendor SDK.
 D3D11 (feature level 11_0), Vulkan 1.3 and Metal (Apple Silicon) run the same HLSL.
 
-Status (2026-11-30): first delivery - **sun / moon shadows and sky occlusion**, in two modes. Not yet: one-bounce
-global illumination, point lights (street lamps, headlights), alpha-tested shadows (foliage casts solid shadows), a
-full denoiser. See "Next" at the end.
+Status (2026-12-01): **sun / moon shadows and sky occlusion** in both modes (first delivery, 2026-11-30); in Full also
+**the game's lamps** (street lamps, headlights, tail lights) as ray-traced lights with shadows, **one bounce** of light
+and the game's own brightness kept (second delivery). Not yet: alpha-tested shadows (foliage casts solid shadows), a
+variance-guided denoiser. See "Next" at the end.
 
 | Setting (vcs.ini key, environment) | Values | Default |
 |---|---|---|
@@ -14,10 +15,13 @@ full denoiser. See "Next" at the end.
 | Ray tracing quality (`display.rt_quality`, `VCS_RT_QUALITY`) | 0 Low, 1 Medium, 2 High, 3 Ultra | Medium |
 | Original light kept (Full) (`display.rt_original_light`, `VCS_RT_ORIGINAL`) | 0-100 % | 25 % |
 
-All three apply live. Debug switches: `VCS_RT_DEBUG=1..6` (sun visibility, sky visibility, normals, albedo, baked light,
+All three apply live. Debug switches: `VCS_RT_DEBUG=1..8` (sun visibility, sky visibility, normals, albedo, baked light,
 G-buffer coverage - green where the replay holds the pixel, red where the depth fallback runs, blue fading at the
-radius), `VCS_RT_LOG=1` (instances, BLAS builds, pool use and CPU cost every 5 s), `VCS_RT_POOL_MB` (BVH pool, default
-96), `VCS_RT_LIGHTLOG=1` (the game's light block as it changes, game-internals.md 6p).
+radius, 7 the lamps' light, 8 the bounce), `VCS_RT_LOG=1` (instances, BLAS builds, pool use, the game's lights, the
+peds' BLASes and CPU cost every 5 s), `VCS_RT_POOL_MB` (BVH pool, default 96), `VCS_RT_LIGHTLOG=1` (the game's light
+block as it changes, game-internals.md 6p), `VCS_RT_ABLATE=mask` (parts left out, for measuring: 1 the lamps' shadow
+rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays; the rig's
+`rt <mode> <quality> <view> <mask>` sets it for a run).
 
 ## Why this design
 
@@ -77,25 +81,57 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
    is one), so the static world packets with one matrix are an **object**: one BLAS over all their triangles, built on
    a worker thread and kept while the object was seen in the last 10 s (so a building just behind the camera still
    casts its shadow); packets new since its last build are traced as instances of their own until the next. Moving
-   things (rigid lit models, env-mapped vehicles) are a BLAS per packet mesh (built on first use, at most 400 a frame);
-   skinned peds are rebuilt every frame into the pool's tail (within 60 m). A TLAS over it all every frame. The draws'
-   matrices are relative to the world cell the streaming follows (game-internals.md 6p): the handler adds the cell's
-   origin, so all of this is in the map's own coordinates.
+   things (rigid lit models, env-mapped vehicles) are a BLAS per packet mesh (built on first use, at most 400 a frame).
+   Skinned peds come anew every frame (their vertices are the frame's): the packets of one ped - the same matrix, within
+   3 m of the first - are one BLAS, built every frame by a fast builder (Morton order, halves; `buildBlasFast`) into the
+   pool's tail, within 30 / 40 / 60 / 60 m by quality. (A BLAS per packet was ~1000 SAH builds a frame in a crowd, 13 ms
+   of CPU; one SAH BLAS over all the peds 20 ms, and a box over the whole street that every ray entered; a BLAS per ped
+   with the fast builder: ~1.4 ms for 20 000 triangles.) A TLAS over it all every frame. The draws' matrices are relative
+   to the world cell the streaming follows (game-internals.md 6p): the handler adds the cell's origin, so all of this is
+   in the map's own coordinates.
 6. **Rays** (`cs_trace`, one thread per traced pixel): the surface from the scene's depth (`pixelToWorld`, the camera
    derived from a draw's window and world matrices), one sun ray inside a 1-degree cone (soft edges) and one
    cosine-weighted sky ray of a few metres (occlusion). Low / Medium trace one pixel of every 2x2 block, a different one
-   each frame.
+   each frame. In Full also:
+   - **Lamps**: the game's own light list - street lamps, headlights, tail lights (CPointLights::AddLight, hooked:
+     `vcs_lighting.cpp`; game-internals.md 6p), handed to the renderer in order with the frame's draws
+     (`GSNativeDraw::RtLights`). The game keeps only the 32 lights within 22 m of the camera; the hook takes every one it
+     is given (~550 a frame at night in the city), and the street lamps stay for 8 s after the game last gave them (a
+     lamp is given only while it is drawn: one just behind the camera still lights the street). At most 128, nearest
+     first, that reach into the traced radius. Each traced pixel adds them all up - `(1 - d^2/r^2)^2 / (1 + 4 d^2/r^2) *
+     N.L`: an inverse square softened to 1/2 at half the reach, windowed to 0 at it; headlights a cone from the car's
+     front (the game puts them at its centre) - and gives the strongest few a shadow ray to a point of the bulb (Low 1,
+     Medium 1, High 2, Ultra 3); the rest count unshadowed. Light units: the game's 0..1 colour x 255 x 0.9 (street
+     lamps), 0.35 (headlights), 0.25 (a vehicle's other lights).
+   - **Bounce** (`cs_bounce`, Medium and up): one traced pixel of each block a frame in turn - one full-resolution pixel
+     of each 4 x 4 - sends a cosine-weighted ray up to 12 / 20 / 30 m to the nearest hit (a closest-hit traversal,
+     nearer child first). What it hit gives back its colour - the triangle's: the mean of its vertices' colours (the
+     prelit world's paint, kept in `BvhTri::v0.w`; grey for lit models), as a hue at a reflectance of 0.3 - lit by the
+     sun (a shadow ray of up to 60 m), the sky and the lamps (unshadowed). A pass of its own, one thread per bounce ray:
+     inside `cs_trace` the few bouncing threads held up their whole warp (a quarter of the rays saved only 43 %).
+   Both are colours in light units (0..255, 128 the GS's 1.0).
 7. **History** (`cs_temporal`): reprojected through the last frame's camera, kept where the distance agrees, blended
-   over 10 (sun) / 20 (sky) frames. **Filter** (`cs_filter`): one or two a-trous steps weighted by distance.
+   over 10 (sun) / 20 (sky) / 4 (lamps: headlights move) frames, the bounce over 8 of its samples (one every 4 frames
+   at a pixel). **Filter** (`cs_filter`): one or two a-trous steps weighted by distance, the lamps and the bounce by
+   normal too; the bounce gets one step more than the rest.
 8. **Composite** into the scene target (alpha untouched: the GS's later blends read it), one full-screen triangle per
    blend:
    - multiply (`dst * src`): the game's light with the sun's share shadowed and the sky's share occluded,
      `ratio = (ambient * sky + sun * N.L * shadow) / (ambient + sun * N.L)` in the game's own light colours - Shadows &
      sky everywhere, Full where the pixel isn't held;
-   - add, then reverse-subtract (Full, held lit pixels): the difference between the surface lit by the rays,
-     `0.5 * (ambient * sky + sun * N.L * shadow)` mixed with the baked light by "Original light kept", and the surface
-     as the game lit it, both through the GS's `tex * col / 128` and the fog factor. Two passes because a UNORM target
-     clamps a negative source.
+   - add, then reverse-subtract (Full, held lit pixels): the difference between the surface lit by the rays and the
+     surface as the game lit it, both through the GS's `tex * col / 128` and the fog factor. Lit by the rays:
+     `paint * k * luma(0.5 * (ambient * sky + sun * N.L * shadow)) + paintTrue * (lamps + k * bounce)`, mixed with the
+     baked light by "Original light kept". `paint` is the baked colour at a brightness of 1 (its hue: the world's painted
+     colour; no channel above 1.5, or a deep blue glows); the sun and sky give a brightness only (their tint is in the
+     baked colours). `paintTrue` is `paint` with the hue of the game's ambient taken out (blue at night), for the lamps
+     and the bounce, which bring their own colour: a white headlight on a grey road is grey. `k` keeps **the game's own
+     brightness**: the game's prelit world is far darker at night than its light block for models says (the yard at
+     Fort Baxter came out twice as bright as the game's, pale blue), so `cs_trace` sums over the held pixels the game's
+     baked brightness and the rays' unshadowed sun and sky brightness (per group in group-shared memory, then one atomic
+     add per group), and the composite scales the sun, sky and bounce by their ratio (0.25 .. 2). The rays decide where
+     the light falls, the game how bright its world is; the lamps keep their own strength, so they stand out at night.
+     Two passes because a UNORM target clamps a negative source.
    Blending per sample keeps MSAA.
 
 ## What the rays see
@@ -103,20 +139,22 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
 Only what the game drew in the last seconds near the camera: the VU culls packets outside the view, so a tall building
 behind the camera that was never on screen casts no shadow until it has been. Static placements stay for 10 s after
 they leave the view. Alpha-tested geometry (foliage, fences) is solid for the rays. Peds are in (rebuilt every frame),
-vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry).
+vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry). The lamps are the lights the game itself
+adds (its 2D effects with a range, vehicles' lights): neon, lit windows and lights painted into the world are not
+lights for the rays ("Original light kept" mixes them back).
 
 ## Files
 
 | File | What |
 |---|---|
 | `src/render/rt/rt_lighting.h/.cpp` | settings, the mesh mirror, BLAS pool (slots by size class, LRU eviction), TLAS, camera maths, passes |
-| `src/render/rt/rt_bvh.h/.cpp` | binned-SAH BVH builder, strips to triangles, a CPU ray cast |
+| `src/render/rt/rt_bvh.h/.cpp` | binned-SAH BVH builder, the fast one for the peds (Morton order), strips to triangles (+ their colour), a CPU ray cast |
 | `src/render/rt/rt_shaders.h/.cpp` | the compiled shaders per backend |
-| `src/render/shaders/rt.hlsl` | trace, temporal, filter, composite |
+| `src/render/shaders/rt.hlsl` | trace (sun, sky, lamps, exposure sums), bounce, temporal, filter, composite |
 | `src/render/shaders/gs_draw.hlsl` (`GBUFFER=1`) | the G-buffer replay |
-| `src/game/vcs_lighting.cpp` | the settings |
+| `src/game/vcs_lighting.cpp` | the settings; the AddLight hook (the game's lights) |
 | `src/game/vcs_hle_world.cpp` | world matrices, light block, RT-only geometry |
-| `third_party/.../gs_hw.cpp` (`rtFrameStart` ... `rtRelight`, `SubmitRtGeometry`) | recording and the replay |
+| `third_party/.../gs_hw.cpp` (`rtFrameStart` ... `rtRelight`, `SubmitRtGeometry`) | recording (+ the frame's lights, `RtLights`) and the replay (only draws within the rays' reach) |
 | `src/rhi/*` | compute, storage textures / buffers, half-float formats, extra colour targets (all backends) |
 
 ## Measurements
@@ -146,6 +184,26 @@ it - the numbers are ±30 %). Internal resolution 3x = 1920x1344 (2.6 MP, about 
 - At the game's own 30 fps cap the frame times did not move in any mode at 1x-3x; 6x High doubled the GPU frame.
 - Vulkan (a `VCS_RHI_VULKAN=ON` build, `VCS_RHI=vulkan`) draws the same pictures (rays, coverage, composite).
 
+**Second delivery (lamps, bounce; 2026-12-01).** A steadier bench: the game's own densities (`VCS_TRAFFIC` / `VCS_PEDS`
+/ `VCS_DRAW_DISTANCE=100`; the user's 300 % made the scene change between windows), frames uncapped (`VCS_FPS=240`,
+`VCS_VSYNC=0`: at a 30 fps cap the GPU clocks down and the timestamps stretch), each configuration in turn three times
+in 10 s windows, the median. City (-675, 1425) from a car, 3x (1920x1344), the player's car's headlights on at night:
+
+| Mode, quality | 22:00 trace | 22:00 all RT passes | 12:00 trace | 12:00 all RT passes | G-buffer |
+|---|---|---|---|---|---|
+| Shadows & sky, Medium | 3.0 | 4.1 | 2.9 | 4.1 | - |
+| Full, Low (lamps, no bounce) | 4.1 | 5.4 | 2.1 | 3.5 | 1.7-2.3 |
+| Full, Medium | 4.6 (+ bounce 1.3) | 7.8 | 2.5 | 5.5 | 2.4-2.6 |
+| Full, High | 18.5 | 24.5 | 10.1 | 16.3 | 2.5-3.3 |
+
+- On the way there (22:00, Full Medium): 11.1 ms with the bounce inside `cs_trace` -> 6.9 with its own pass; the
+  lamps' shadow rays ~0.8 ms (one each), the lamps' sums and the extra targets ~1.5. Group-shared traversal stacks
+  (interleaved by thread) made the trace 25 % slower on the 1080 Ti: the stacks stay local arrays.
+- CPU (`VCS_RT_LOG`): 1.3-2.1 ms a frame for the scene at the game's densities (the peds' BLASes 0.3-0.9 ms of it); at
+  300 % pedestrians ~3.5 ms (20 000 ped triangles: 1.4 ms).
+- Frames uncapped: Shadows & sky 12.7 ms, Full Medium 17-18 ms - Full's CPU side (the replay's draws) is most of the
+  difference; the replay now skips draws wholly beyond the rays' reach.
+
 ## Checks done
 
 - **Off is the authentic frame**: nothing is recorded or run (no `RtRecord`, no replay-only draw, no pass, the depth
@@ -154,19 +212,25 @@ it - the numbers are ±30 %). Internal resolution 3x = 1920x1344 (2.6 MP, about 
 - **The camera** worked out from the draws equals TheCamera's position at every spot tried (rig `rt` command).
 - **The relight point**: `VCS_RT_LOG` shows it at the bloom's downsample with 0 native draws into the scene after it.
 - **D3D11 debug layer** (`PS2X_RHI_DEBUG=1`): no errors with the option on.
-- `tools/rt_check.py`: every mode and debug view at Fort Baxter and two city spots, noon / 19:00 / 23:00.
+- `tools/rt_check.py`: every mode and debug view at Fort Baxter and two city spots, noon / 19:00 / 23:00; with `--car`
+  (headlights) and the lamps' / bounce views at noon and 22:00, on D3D11 and Vulkan (2026-12-01).
+- **The game's lights**: the hook's arguments match the entries AddLight writes into the game's own list (rig `peek` of
+  `0x7169F0` at night: a car's headlight and tail light, Fort Baxter's yard lamps; game-internals.md 6p). Off, the hook
+  only calls the game's function (nothing is read or kept).
+- **Off is still the authentic frame**: `gs_draw.hlsl` is untouched by the second delivery; only `rt_*` outputs in
+  `compiled/` changed.
 - **Not checked**: Metal (no Mac in this session: written to the same contract, compiled shaders committed; if a
   shader or pipeline fails there the renderer reports it and the option locks itself), the Vulkan validation layer (not
   installed here), Linux, MSAA with the option on, the launcher's settings, long play (memory over hours).
 
 ## Next
 
-- Speed: a wider BVH (4 children) and a short stack in groupshared memory for the traversal; the peds as one BLAS
-  each (now one per packet); the replay's constants in one buffer for all its draws.
-
-- One-bounce diffuse GI: per-triangle mean albedo in the pool, a world-space radiance cache (hashed grid), one ray per
-  traced pixel.
-- Point lights: the coronas (`CCoronas::Update` `FUN_0027C308`) and the per-object point lights (CPointLights) as lights
-  with sampled shadow rays (one light per pixel by weighted reservoir sampling).
+- Speed: a wider BVH (4 children) for the traversal; High at full resolution is 4x Medium's rays - a High that traces
+  half the pixels with more rays each may suit the bounce better; the replay's CPU cost (a constant buffer and a draw
+  per replayed packet).
+- The bounce: a world-space radiance cache (hashed grid) instead of a ray per 16 pixels; a few dark specks along hard
+  edges where a pixel has neither a sample nor history yet (the filter weighs them out by distance).
+- Lamps: one shadow ray picked by weighted reservoir sampling among all the lamps at a pixel (now the strongest few get
+  one, the rest none); the coronas (`FUN_0027C308`, game-internals.md 6p) for neon and lights the game doesn't add.
 - Alpha-tested shadows: a small alpha mask per mesh in an atlas.
 - A better denoiser (variance-guided, SVGF-like) and smooth normals for the prelit world (per packet).

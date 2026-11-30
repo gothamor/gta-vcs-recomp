@@ -27,6 +27,7 @@ namespace rtl
         std::atomic<int> g_original{25};
         std::atomic<bool> g_supported{true};
         std::atomic<int> g_debugView{-1}; // -1: VCS_RT_DEBUG
+        std::atomic<int> g_ablate{-1};    // -1: VCS_RT_ABLATE
         std::atomic<float> g_camera[3];
 
         int envInt(const char *name, int fallback)
@@ -124,7 +125,18 @@ namespace rtl
             uint32_t params[4];
             float tune[4];
             float tune2[4];
+            uint32_t lightInfo[4];
+            float tune3[4];
+            float tune4[4];
         };
+
+        struct GpuLight // rt.hlsl Light
+        {
+            float posRadius[4];
+            float colour[4];
+            float dir[4];
+        };
+        static_assert(sizeof(GpuLight) == 48);
 
         struct GpuInstance // rt.hlsl Instance
         {
@@ -184,6 +196,8 @@ namespace rtl
         struct Mesh
         {
             std::vector<float> positions; // float3 per vertex, in the mesh's own order
+            std::vector<uint32_t> colours; // RGBA8 per vertex (the prelit world's), or none
+            Aabb extent;                   // the positions' box (object space)
             // the BLAS (built at the first instance that needs it, for that strip length)
             bool built = false, failed = false;
             uint32_t builtCount = 0;
@@ -220,15 +234,18 @@ namespace rtl
             float radius;      // rays only within this distance of the camera
             float skyRange;    // the sky rays' length
             uint32_t filterSteps;
+            uint32_t lampShadows; // Full: the lamps with a shadow ray per pixel (the strongest there)
+            float bounceRange;    // Full: the bounce rays' length (0: no bounce)
+            float pedRange;       // peds (rebuilt every frame) within this distance
         };
         Preset preset(int q)
         {
             switch (q)
             {
-            case QualityLow: return {2, 100.0f, 4.0f, 1};
-            case QualityHigh: return {1, 250.0f, 8.0f, 2};
-            case QualityUltra: return {1, 400.0f, 10.0f, 2};
-            default: return {2, 160.0f, 6.0f, 2};
+            case QualityLow: return {2, 100.0f, 4.0f, 1, 1, 0.0f, 30.0f};
+            case QualityHigh: return {1, 250.0f, 8.0f, 2, 2, 20.0f, 60.0f};
+            case QualityUltra: return {1, 400.0f, 10.0f, 2, 3, 30.0f, 60.0f};
+            default: return {2, 160.0f, 6.0f, 2, 1, 12.0f, 40.0f};
             }
         }
 
@@ -274,14 +291,20 @@ namespace rtl
                 bd.size = static_cast<size_t>(items) * sizeof(BvhTri);
                 bd.name = "rt triangles";
                 m_triBuffer = m_dev.createBuffer(bd);
+                bd.stride = 4;
+                bd.size = 16;
+                bd.writable = true;
+                bd.name = "rt exposure";
+                m_exposure = m_dev.createBuffer(bd);
+                bd.writable = false;
                 bd.size = sizeof(FrameConstants);
                 bd.usage = rhi::BufferUsage::Constant;
                 bd.dynamic = true;
                 bd.stride = 0;
                 bd.name = "rt frame constants";
                 m_constants = m_dev.createBuffer(bd);
-                m_filterConstants[0] = m_dev.createBuffer(bd);
-                m_filterConstants[1] = m_dev.createBuffer(bd);
+                for (auto &fcb : m_filterConstants)
+                    fcb = m_dev.createBuffer(bd);
                 rhi::ComputePipelineDesc cd;
                 cd.groupSize[0] = cd.groupSize[1] = 8;
                 for (int ms = 0; ms < 2; ++ms)
@@ -289,6 +312,9 @@ namespace rtl
                     cd.compute = sh.trace[ms];
                     cd.name = "rt trace";
                     m_trace[ms] = m_dev.createComputePipeline(cd);
+                    cd.compute = sh.bounce[ms];
+                    cd.name = "rt bounce";
+                    m_bounce[ms] = m_dev.createComputePipeline(cd);
                     cd.compute = sh.temporal[ms];
                     cd.name = "rt temporal";
                     m_temporal[ms] = m_dev.createComputePipeline(cd);
@@ -323,9 +349,9 @@ namespace rtl
                 rhi::SamplerDesc sd;
                 sd.filter = rhi::Filter::Linear;
                 m_linear = m_dev.createSampler(sd);
-                bool ok = m_nodeBuffer && m_triBuffer && m_constants && m_filter && m_linear;
+                bool ok = m_nodeBuffer && m_triBuffer && m_exposure && m_constants && m_filter && m_linear;
                 for (int i = 0; i < 2; ++i)
-                    ok = ok && m_trace[i] && m_temporal[i];
+                    ok = ok && m_trace[i] && m_bounce[i] && m_temporal[i];
                 for (auto &row : m_composite)
                     for (auto &p : row)
                         ok = ok && p;
@@ -349,6 +375,16 @@ namespace rtl
                 m.positions.resize(static_cast<size_t>(count) * 3u);
                 for (uint32_t i = 0; i < count; ++i)
                     std::memcpy(&m.positions[i * 3u], bytes + static_cast<size_t>(i) * stride, 12);
+                m.extent = Aabb{};
+                for (uint32_t i = 0; i < count; ++i)
+                    m.extent.grow(&m.positions[i * 3u]);
+                m.colours.clear();
+                if (stride == 32) // the prelit world (gs_draw.hlsl WorldIn: the colour's bytes at 24)
+                {
+                    m.colours.resize(count);
+                    for (uint32_t i = 0; i < count; ++i)
+                        std::memcpy(&m.colours[i], bytes + static_cast<size_t>(i) * stride + 24u, 4);
+                }
             }
 
             void meshDeleted(uint64_t key) override
@@ -426,7 +462,7 @@ namespace rtl
             bool wantsReplay() const override
             {
                 const int v = debugView();
-                return mode() == ModeFull || (v >= 3 && v <= 6);
+                return mode() == ModeFull || (v >= 3 && v <= 8);
             }
 
             GBuffer gbuffer() override
@@ -451,6 +487,14 @@ namespace rtl
                 return c;
             }
 
+            bool replayWanted(uint64_t meshKey, const float world[12]) const override
+            {
+                auto it = m_meshes.find(meshKey);
+                if (it == m_meshes.end() || !it->second.extent.valid())
+                    return true;
+                return distanceTo(worldBounds(it->second.extent, world)) <= preset(quality()).radius;
+            }
+
             void relight(FrameView &view) override
             {
                 const auto t0 = Clock::now();
@@ -459,6 +503,10 @@ namespace rtl
                 const uint32_t w = view.color->desc().width, h = view.color->desc().height;
                 const bool ms = view.depth->desc().samples > 1u;
                 buildScene(view, ps);
+                const bool full = mode() == ModeFull;
+                const uint32_t lights = full ? buildLights(view) : 0u;
+                if (!m_lightBuffer) // bound either way
+                    upload(m_lightBuffer, sizeof(GpuLight), nullptr, 0, "rt lights");
                 const double sceneMs = msSince(t0);
 
                 // ---- constants ----
@@ -495,6 +543,16 @@ namespace rtl
                 fc.tune2[1] = 20.0f;                                 // ... sky
                 fc.tune2[2] = 1.0f;
                 fc.tune2[3] = 0.04f;                                 // ray bias (world units, grows with distance)
+                fc.lightInfo[0] = lights;
+                fc.lightInfo[1] = std::min<uint32_t>(ps.lampShadows, 4u);
+                fc.lightInfo[2] = full && ps.bounceRange > 0.0f ? 1u : 0u;
+                // a bounce ray for one full-resolution pixel of each 4 x 4 a frame, whatever the trace scale
+                fc.lightInfo[3] = (((ablate() & 16) ? 8u : 4u) / ps.scale) | (static_cast<uint32_t>(ablate()) << 8);
+                fc.tune3[0] = ps.bounceRange;
+                fc.tune3[1] = 1.0f;                                  // bounce strength
+                fc.tune3[2] = 4.0f;                                  // history samples: the lamps (headlights move)
+                fc.tune3[3] = 8.0f;                                  // ... the bounce, in its samples (one every 4 frames)
+                fc.tune4[0] = static_cast<float>(1u << (ps.filterSteps - 1u)); // the largest step for sun / sky / lamps
                 m_dev.updateBuffer(*m_constants, &fc, sizeof(fc));
                 ensureTraceTargets(tw, th);
 
@@ -512,34 +570,68 @@ namespace rtl
                 b.buffers[1] = m_triBuffer.get();
                 b.buffers[2] = m_instBuffer.get();
                 b.buffers[3] = m_tlasBuffer.get();
+                b.buffers[4] = m_lightBuffer.get();
                 b.storageTextures[0] = m_traced.get();
+                b.storageTextures[1] = m_tracedLocal.get();
+                b.storageTextures[2] = m_tracedBounce.get();
+                b.storageBuffers[0] = m_exposure.get();
+                {
+                    const uint32_t zero[2] = {0u, 0u};
+                    m_dev.updateBufferRange(*m_exposure, 0, zero, sizeof(zero));
+                }
                 const uint32_t gx = (tw + 7u) / 8u, gy = (th + 7u) / 8u;
                 m_dev.pushMarker("rt trace");
                 m_dev.dispatch(*m_trace[ms ? 1 : 0], b, gx, gy);
                 m_dev.popMarker();
-                rhi::ComputeBindings t = b;
-                t.storageTextures[0] = nullptr;
+                if (fc.lightInfo[2] && !(ablate() & 8))
+                {
+                    b.storageBuffers[0] = nullptr; // (cs_bounce has no exposure sums)
+                    const uint32_t block = std::max(1u, fc.lightInfo[3] & 0xFFu);
+                    const uint32_t bw = (tw + block - 1u) / block, bh = (th + block - 1u) / block;
+                    m_dev.pushMarker("rt bounce");
+                    m_dev.dispatch(*m_bounce[ms ? 1 : 0], b, (bw + 7u) / 8u, (bh + 7u) / 8u);
+                    m_dev.popMarker();
+                }
+                rhi::ComputeBindings t;
+                t.constants[0] = m_constants.get();
+                t.textures[0] = view.depth;
+                t.textures[1] = m_tracedLocal.get();
+                t.textures[2] = m_historyLocal[m_historyIndex ^ 1].get();
+                t.textures[3] = m_tracedBounce.get();
+                t.textures[4] = m_historyBounce[m_historyIndex ^ 1].get();
                 t.textures[5] = m_traced.get();
                 t.textures[6] = m_history[m_historyIndex ^ 1].get();
                 t.samplers[0] = m_linear.get();
-                t.storageTextures[1] = m_history[m_historyIndex].get();
+                t.storageTextures[0] = m_history[m_historyIndex].get();
+                t.storageTextures[1] = m_historyLocal[m_historyIndex].get();
+                t.storageTextures[2] = m_historyBounce[m_historyIndex].get();
                 m_dev.pushMarker("rt temporal");
                 m_dev.dispatch(*m_temporal[ms ? 1 : 0], t, gx, gy);
                 m_dev.popMarker();
                 rhi::Texture *src = m_history[m_historyIndex].get();
+                rhi::Texture *srcLocal = m_historyLocal[m_historyIndex].get();
+                rhi::Texture *srcBounce = m_historyBounce[m_historyIndex].get();
                 m_historyIndex ^= 1;
                 m_dev.pushMarker("rt filter");
-                for (uint32_t i = 0; i < ps.filterSteps; ++i)
+                // the bounce gets one step more than the rest (it is the noisiest)
+                const uint32_t steps = ps.filterSteps + (fc.lightInfo[2] ? 1u : 0u);
+                for (uint32_t i = 0; i < steps; ++i)
                 {
                     FrameConstants f2 = fc;
                     f2.tune2[2] = static_cast<float>(1u << i);
-                    m_dev.updateBuffer(*m_filterConstants[i & 1], &f2, sizeof(f2));
+                    m_dev.updateBuffer(*m_filterConstants[i % 3u], &f2, sizeof(f2));
                     rhi::ComputeBindings fb;
-                    fb.constants[0] = m_filterConstants[i & 1].get();
+                    fb.constants[0] = m_filterConstants[i % 3u].get();
                     fb.textures[5] = src;
-                    fb.storageTextures[2] = m_filtered[i & 1].get();
+                    fb.textures[6] = srcLocal;
+                    fb.textures[7] = srcBounce;
+                    fb.storageTextures[0] = m_filtered[i & 1].get();
+                    fb.storageTextures[1] = m_filteredLocal[i & 1].get();
+                    fb.storageTextures[2] = m_filteredBounce[i & 1].get();
                     m_dev.dispatch(*m_filter, fb, gx, gy);
                     src = m_filtered[i & 1].get();
+                    srcLocal = m_filteredLocal[i & 1].get();
+                    srcBounce = m_filteredBounce[i & 1].get();
                 }
                 m_dev.popMarker();
 
@@ -555,6 +647,9 @@ namespace rtl
                 m_dev.setTexture(3, m_normal.get(), nullptr);
                 m_dev.setTexture(4, gbDepth, nullptr);
                 m_dev.setTexture(5, src, nullptr);
+                m_dev.setTexture(6, srcLocal, nullptr);
+                m_dev.setTexture(7, srcBounce, nullptr);
+                m_dev.setBuffer(5, m_exposure.get()); // t13
                 auto composite = [&](int k) {
                     m_dev.setPipeline(*m_composite[k][ms ? 1 : 0]);
                     m_dev.draw(3, 0);
@@ -571,6 +666,7 @@ namespace rtl
                     }
                 }
                 m_dev.endPass();
+                m_dev.setBuffer(5, nullptr); // (written by the next frame's trace)
                 m_dev.popMarker();
 
                 for (int k = 0; k < 3; ++k)
@@ -587,8 +683,17 @@ namespace rtl
                     if (Clock::now() - m_statAt > std::chrono::seconds(5))
                     {
                         m_statAt = Clock::now();
-                        std::fprintf(stderr, "[rt] this frame's draws: %zu, %zu world matrices (the most draws on one: %u)\n",
-                                     view.instances.size(), m_lastMatrices, m_lastBiggest);
+                        std::fprintf(stderr, "[rt] this frame's draws: %zu, %zu world matrices (the most draws on one: %u); lights: "
+                                             "%zu from the game, %u traced (%zu lamps kept)\n",
+                                     view.instances.size(), m_lastMatrices, m_lastBiggest, view.pointLights.size(), lights,
+                                     m_keptLamps.size());
+                        std::fprintf(stderr, "[rt] peds (transient): %.0f packets in %.0f BLASes, %.0f triangles a frame, their BLAS %.2f ms; the draws' "
+                                             "loop %.2f ms a frame\n",
+                                     double(m_statTransientPackets) / double(m_statFrames),
+                                     double(m_statTransientGroups) / double(m_statFrames), double(m_statTransientTris) / double(m_statFrames),
+                                     m_statTransientBuildMs / double(m_statFrames), m_statTransientMs / double(m_statFrames));
+                        m_statTransientPackets = m_statTransientTris = m_statTransientGroups = 0;
+                        m_statTransientMs = m_statTransientBuildMs = 0.0;
                         std::fprintf(stderr, "[rt] %llu frames: %zu instances (%zu objects), %zu meshes, %u BLAS built, BVH pool %u / %u "
                                              "triangles, CPU %.2f ms scene + %.2f ms submit per frame; camera %.1f %.1f %.1f; sun %.2f %.2f %.2f\n",
                                      static_cast<unsigned long long>(m_statFrames), m_lastInstances, m_objects.size(), m_meshes.size(),
@@ -668,10 +773,17 @@ namespace rtl
             {
                 const uint32_t st = rhi::UsageStorage | rhi::UsageSampled;
                 makeTarget(m_traced, tw, th, rhi::Format::RGBA16F, st, "rt traced");
-                makeTarget(m_history[0], tw, th, rhi::Format::RGBA16F, st, "rt history 0");
-                makeTarget(m_history[1], tw, th, rhi::Format::RGBA16F, st, "rt history 1");
-                makeTarget(m_filtered[0], tw, th, rhi::Format::RGBA16F, st, "rt filtered 0");
-                makeTarget(m_filtered[1], tw, th, rhi::Format::RGBA16F, st, "rt filtered 1");
+                makeTarget(m_tracedLocal, tw, th, rhi::Format::RGBA16F, st, "rt traced lamps");
+                makeTarget(m_tracedBounce, tw, th, rhi::Format::RGBA16F, st, "rt traced bounce");
+                for (int i = 0; i < 2; ++i)
+                {
+                    makeTarget(m_history[i], tw, th, rhi::Format::RGBA16F, st, "rt history");
+                    makeTarget(m_historyLocal[i], tw, th, rhi::Format::RGBA16F, st, "rt history lamps");
+                    makeTarget(m_historyBounce[i], tw, th, rhi::Format::RGBA16F, st, "rt history bounce");
+                    makeTarget(m_filtered[i], tw, th, rhi::Format::RGBA16F, st, "rt filtered");
+                    makeTarget(m_filteredLocal[i], tw, th, rhi::Format::RGBA16F, st, "rt filtered lamps");
+                    makeTarget(m_filteredBounce[i], tw, th, rhi::Format::RGBA16F, st, "rt filtered bounce");
+                }
                 if (m_reset)
                 {
                     // the history starts empty (w = 0 samples): cs_temporal takes nothing from it
@@ -790,7 +902,8 @@ namespace rtl
                     if (mesh == m_meshes.end())
                         continue;
                     const uint32_t n = std::min<uint32_t>(m.drawCount, static_cast<uint32_t>(mesh->second.positions.size() / 3u));
-                    stripTriangles(reinterpret_cast<const uint8_t *>(mesh->second.positions.data()), 12, n, one);
+                    stripTriangles(reinterpret_cast<const uint8_t *>(mesh->second.positions.data()), 12, n, one,
+                                   mesh->second.colours.empty() ? nullptr : mesh->second.colours.data());
                     job.tris9.insert(job.tris9.end(), one.begin(), one.end());
                     job.members.push_back(mk);
                 }
@@ -855,7 +968,8 @@ namespace rtl
                 releaseBlas(m);
                 m.builtCount = drawCount;
                 const uint32_t n = std::min<uint32_t>(drawCount, static_cast<uint32_t>(m.positions.size() / 3u));
-                stripTriangles(reinterpret_cast<const uint8_t *>(m.positions.data()), 12, n, m_tris9);
+                stripTriangles(reinterpret_cast<const uint8_t *>(m.positions.data()), 12, n, m_tris9,
+                               m.colours.empty() ? nullptr : m.colours.data());
                 Blas blas;
                 if (!buildBlas(m_tris9, blas))
                 {
@@ -956,6 +1070,7 @@ namespace rtl
                 m_transientNodes.clear();
                 m_transientTris.clear();
                 std::unordered_set<uint64_t> placed;
+                const auto tTransient = Clock::now();
                 for (const Instance &in : view.instances)
                 {
                     if (!in.meshKey)
@@ -967,21 +1082,34 @@ namespace rtl
                         std::memcpy(p, in.vertices, 12);
                         transformPoint(in.world, p, q);
                         const double dx = q[0] - m_camera[0], dy = q[1] - m_camera[1], dz = q[2] - m_camera[2];
-                        if (dx * dx + dy * dy + dz * dz > 60.0 * 60.0)
+                        if (dx * dx + dy * dy + dz * dz > static_cast<double>(ps.pedRange) * ps.pedRange)
                             continue;
+                        // into the group of the packets before it when they are one ped's (the same matrix - skinned
+                        // peds all share one - and within 3 m of the group's first): a small BLAS per ped, built below.
+                        // A BLAS per packet was a thousand builds a frame in a crowd and as many TLAS leaves; one over
+                        // all the peds a box over the whole street that every ray had to enter.
+                        const uint64_t mk = matrixKey(in.world);
+                        bool join = m_transientUsed > 0 && m_transientGroups[m_transientUsed - 1].key == mk;
+                        if (join)
+                        {
+                            const float *f = m_transientGroups[m_transientUsed - 1].first;
+                            const float ex = q[0] - f[0], ey = q[1] - f[1], ez = q[2] - f[2];
+                            join = ex * ex + ey * ey + ez * ez < 9.0f;
+                        }
+                        if (!join)
+                        {
+                            if (m_transientUsed == m_transientGroups.size())
+                                m_transientGroups.emplace_back();
+                            TransientGroup &fresh = m_transientGroups[m_transientUsed++]; // (its vectors reused)
+                            fresh.key = mk;
+                            fresh.tris.clear();
+                            std::memcpy(fresh.world, in.world, sizeof(fresh.world));
+                            std::memcpy(fresh.first, q, sizeof(fresh.first));
+                        }
+                        TransientGroup &grp = m_transientGroups[m_transientUsed - 1];
                         stripTriangles(in.vertices, in.stride, in.drawCount, m_tris9);
-                        Blas blas;
-                        if (!buildBlas(m_tris9, blas))
-                            continue;
-                        const uint32_t nodeAt = m_staticItems + static_cast<uint32_t>(m_transientNodes.size());
-                        const uint32_t triAt = m_staticItems + static_cast<uint32_t>(m_transientTris.size());
-                        if (m_transientNodes.size() + blas.nodes.size() > m_transientItems ||
-                            m_transientTris.size() + blas.tris.size() > m_transientItems)
-                            continue;
-                        relocate(blas.nodes, nodeAt, triAt);
-                        m_transientNodes.insert(m_transientNodes.end(), blas.nodes.begin(), blas.nodes.end());
-                        m_transientTris.insert(m_transientTris.end(), blas.tris.begin(), blas.tris.end());
-                        addInstance(in.world, nodeAt, blas.bounds, ps.radius);
+                        grp.tris.insert(grp.tris.end(), m_tris9.begin(), m_tris9.end());
+                        ++m_statTransientPackets;
                         continue;
                     }
                     auto it = m_meshes.find(in.meshKey);
@@ -1006,6 +1134,32 @@ namespace rtl
                     if (ensureBlas(m, in.drawCount))
                         addInstance(in.world, m.nodeAt, m.bounds, ps.radius);
                 }
+                const auto tBuilds = Clock::now();
+                for (size_t gi = 0; gi < m_transientUsed; ++gi)
+                {
+                    TransientGroup &grp = m_transientGroups[gi];
+                    if (grp.tris.empty())
+                        continue;
+                    m_statTransientTris += grp.tris.size() / kTriFloats;
+                    Blas blas;
+                    const bool ok = buildBlasFast(grp.tris, blas);
+                    grp.tris.clear();
+                    if (!ok)
+                        continue;
+                    const uint32_t nodeAt = m_staticItems + static_cast<uint32_t>(m_transientNodes.size());
+                    const uint32_t triAt = m_staticItems + static_cast<uint32_t>(m_transientTris.size());
+                    if (m_transientNodes.size() + blas.nodes.size() > m_transientItems ||
+                        m_transientTris.size() + blas.tris.size() > m_transientItems)
+                        continue;
+                    relocate(blas.nodes, nodeAt, triAt);
+                    m_transientNodes.insert(m_transientNodes.end(), blas.nodes.begin(), blas.nodes.end());
+                    m_transientTris.insert(m_transientTris.end(), blas.tris.begin(), blas.tris.end());
+                    addInstance(grp.world, nodeAt, blas.bounds, ps.radius);
+                }
+                m_statTransientGroups += m_transientUsed;
+                m_transientUsed = 0;
+                m_statTransientBuildMs += msSince(tBuilds);
+                m_statTransientMs += msSince(tTransient);
                 // the static objects seen in the last seconds (also those behind the camera, off to the side)
                 const double keep = 10.0;
                 for (auto it = m_objects.begin(); it != m_objects.end();)
@@ -1068,6 +1222,84 @@ namespace rtl
                 upload(m_tlasBuffer, sizeof(BvhNode), tlas.nodes.data(), tlas.nodes.size(), "rt tlas");
             }
 
+            // The game's lights as the rays' lamps: the frame's, and the street lamps seen in the last seconds (the game
+            // adds a lamp's light only while the lamp is drawn: one just behind the camera still lights the street).
+            // Those that reach into the traced radius, nearest first, at most kMaxLights. Returns how many.
+            uint32_t buildLights(const FrameView &view)
+            {
+                constexpr size_t kMaxLights = 128;
+                constexpr double kKeep = 8.0;
+                const double now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+                std::vector<const PointLight *> all;
+                for (const PointLight &l : view.pointLights)
+                {
+                    if (l.flags & 1u) // a lamp: kept by where it is (to 10 cm)
+                    {
+                        uint64_t key = 0xCBF29CE484222325ull;
+                        for (float v : l.pos)
+                            key = (key ^ static_cast<uint64_t>(std::llround(static_cast<double>(v) * 10.0))) * 0x100000001B3ull;
+                        KeptLamp &k = m_keptLamps[key];
+                        k.light = l;
+                        k.seen = now;
+                    }
+                    else
+                        all.push_back(&l);
+                }
+                for (auto it = m_keptLamps.begin(); it != m_keptLamps.end();)
+                {
+                    if (now - it->second.seen > kKeep)
+                        it = m_keptLamps.erase(it);
+                    else
+                        all.push_back(&(it++)->second.light);
+                }
+                const float reach = preset(quality()).radius;
+                std::vector<std::pair<float, const PointLight *>> near;
+                for (const PointLight *l : all)
+                {
+                    const float c = l->colour[0] + l->colour[1] + l->colour[2];
+                    if (l->radius <= 0.0f || c <= 0.01f || !std::isfinite(c + l->pos[0] + l->pos[1] + l->pos[2]))
+                        continue;
+                    double d2 = 0.0;
+                    for (int k = 0; k < 3; ++k)
+                        d2 += (l->pos[k] - m_camera[k]) * (l->pos[k] - m_camera[k]);
+                    const float d = static_cast<float>(std::sqrt(d2));
+                    if (d - l->radius > reach)
+                        continue;
+                    near.push_back({d, l});
+                }
+                std::sort(near.begin(), near.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                if (near.size() > kMaxLights)
+                    near.resize(kMaxLights);
+                m_gpuLights.clear();
+                // light units (0..255, 128 = the GS's 1.0) at the light: the game's 0..1 colour x 255 x strength - street
+                // lamps 0.9, headlights 0.35, a vehicle's other lights (tail, brake: small, close to the body) 0.25
+                for (const auto &[d, l] : near)
+                {
+                    const float strength = (l->flags & 1u) ? 0.9f : l->type == 1u ? 0.35f : 0.25f;
+                    GpuLight g{};
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        g.posRadius[k] = l->pos[k];
+                        g.colour[k] = l->colour[k] * 255.0f * strength;
+                    }
+                    g.posRadius[3] = l->radius;
+                    const float dl = std::sqrt(l->dir[0] * l->dir[0] + l->dir[1] * l->dir[1] + l->dir[2] * l->dir[2]);
+                    if (l->type == 1u && dl > 1e-3f) // a headlight: the game puts it at the car's centre; from the front
+                    {
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            g.dir[k] = l->dir[k] / dl;
+                            g.posRadius[k] += g.dir[k] * 2.6f;
+                        }
+                        g.colour[3] = 1.0f;
+                        g.dir[3] = 0.6f; // the cone's edge (~53 degrees off its axis)
+                    }
+                    m_gpuLights.push_back(g);
+                }
+                upload(m_lightBuffer, sizeof(GpuLight), m_gpuLights.data(), m_gpuLights.size(), "rt lights");
+                return static_cast<uint32_t>(m_gpuLights.size());
+            }
+
             // A per-frame structured buffer, grown in steps (the shader follows the TLAS from its root: the tail is never read)
             void upload(std::unique_ptr<rhi::Buffer> &buf, size_t stride, const void *data, size_t count, const char *name)
             {
@@ -1112,11 +1344,33 @@ namespace rtl
             std::vector<BvhTri> m_transientTris;
             std::vector<GpuInstance> m_gpuInstances;
             std::vector<Aabb> m_instanceBoxes;
-            std::unique_ptr<rhi::Buffer> m_nodeBuffer, m_triBuffer, m_instBuffer, m_tlasBuffer, m_constants, m_filterConstants[2];
-            std::unique_ptr<rhi::Pipeline> m_trace[2], m_temporal[2], m_filter, m_composite[4][2];
+            std::unique_ptr<rhi::Buffer> m_nodeBuffer, m_triBuffer, m_instBuffer, m_tlasBuffer, m_lightBuffer, m_exposure, m_constants,
+                m_filterConstants[3];
+            std::unique_ptr<rhi::Pipeline> m_trace[2], m_bounce[2], m_temporal[2], m_filter, m_composite[4][2];
             std::unique_ptr<rhi::Sampler> m_linear;
             std::unique_ptr<rhi::Texture> m_albedo, m_baked, m_normal, m_gbDepth;
             std::unique_ptr<rhi::Texture> m_traced, m_history[2], m_filtered[2];
+            std::unique_ptr<rhi::Texture> m_tracedLocal, m_historyLocal[2], m_filteredLocal[2];
+            std::unique_ptr<rhi::Texture> m_tracedBounce, m_historyBounce[2], m_filteredBounce[2];
+            struct KeptLamp
+            {
+                PointLight light;
+                double seen = 0.0;
+            };
+            std::unordered_map<uint64_t, KeptLamp> m_keptLamps; // street lamps seen lately (by position)
+            std::vector<GpuLight> m_gpuLights;
+            struct TransientGroup
+            {
+                uint64_t key = 0;     // its matrix's
+                float world[12] = {};
+                float first[3] = {};  // its first packet's first vertex (world)
+                std::vector<float> tris;
+            };
+            std::vector<TransientGroup> m_transientGroups; // this frame's: the first m_transientUsed
+            size_t m_transientUsed = 0;
+            uint64_t m_statTransientGroups = 0;
+            uint64_t m_statTransientPackets = 0, m_statTransientTris = 0;
+            double m_statTransientMs = 0.0, m_statTransientBuildMs = 0.0;
             int m_historyIndex = 0;
             bool m_reset = true;
             Lights m_lights;
@@ -1145,11 +1399,17 @@ namespace rtl
         for (int k = 0; k < 3; ++k)
             out[k] = g_camera[k].load(std::memory_order_relaxed);
     }
-    void setDebugView(int v) { g_debugView.store(std::clamp(v, 0, 6), std::memory_order_relaxed); }
+    void setDebugView(int v) { g_debugView.store(std::clamp(v, 0, 8), std::memory_order_relaxed); }
+    void setAblate(int mask) { g_ablate.store(std::clamp(mask, 0, 255), std::memory_order_relaxed); }
+    int ablate()
+    {
+        const int v = g_ablate.load(std::memory_order_relaxed);
+        return v >= 0 ? v : std::clamp(envInt("VCS_RT_ABLATE", 0), 0, 255);
+    }
     int debugView()
     {
         const int v = g_debugView.load(std::memory_order_relaxed);
-        return v >= 0 ? v : std::clamp(envInt("VCS_RT_DEBUG", 0), 0, 6);
+        return v >= 0 ? v : std::clamp(envInt("VCS_RT_DEBUG", 0), 0, 8);
     }
 
     std::unique_ptr<Lighting> Lighting::create(rhi::Device &device)

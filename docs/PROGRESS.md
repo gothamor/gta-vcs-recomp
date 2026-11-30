@@ -1000,6 +1000,15 @@ dropped on uploads (lazy render-target patching).
   & sky), High 3.4-9 ms. Off: the same shaders' bytes, nothing recorded. Not checked: Metal (no Mac here), MSAA with it
   on, hours of play. Found on the way (game-internals.md 6p): light 0 of the lit models' block is the sun; the draws'
   matrices are relative to the current world cell.
+  - **Second delivery** (2026-12-01, "Start next phase"): in Full, the game's own lights - street lamps, headlights, tail
+    lights from CPointLights::AddLight (hooked; the game keeps only 32 within 22 m, the hook takes all ~550 a frame) - as
+    ray-traced lights with shadow rays; one bounce of light (its own pass, `cs_bounce`, a ray per 16 pixels a frame; the
+    triangles' colours from the prelit world's vertex colours); the game's own brightness kept (an exposure match summed
+    in the trace: at night Full had come out twice as bright as the game). Peds now one BLAS each by a fast builder (CPU
+    21 -> 3.5 ms at 300 % pedestrians). Cost at 1920x1344, city at the game's densities: Full Medium 7.8 ms (22:00) /
+    5.5 ms (noon) of GPU for all the passes + the G-buffer ~2.5 ms; Shadows & sky Medium 4.1. Checked on D3D11 and
+    Vulkan (`rt_check.py --car --debug`). Found on the way (game-internals.md 6p): AddLight's arguments and list, the
+    corona table.
 
 ## Milestone 9 - Linux (started 2026-10-30)
 
@@ -1159,8 +1168,8 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_TIMING=0\|1`, `VCS_FPS=30\|60\|120\|144\|-1\|0` | game timing original / frame-rate independent; frame rate cap (-1 display refresh, 0 unlimited) |
 | `VCS_TIMESTEP=N` | independent timing: exactly 1/N s per game frame, unpaced (frame-dependence tests) |
 | `VCS_SKIP_MOVIES=0\|1` | play / skip the intro movies (Display > Skip intro movies); test tools default to 1 |
-| `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view]]` switches it for a run |
-| `VCS_RT_DEBUG=1..6`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage), its log (scene, BVH pool, where the relight went in), its BVH pool size (96 MB), the game's light block as it changes |
+| `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view [parts left out]]]` switches it for a run |
+| `VCS_RT_DEBUG=1..8`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays) |
 | `PS2X_MC_BACKUP=0` | no automatic card backup (`<data>/backups/auto-*.zip`) before the game deletes or overwrites a card file |
 | `VCS_MOVIE_LOG=1` | movie playback: sound pushed / queued / played vs the pictures, every second |
 | `VCS_MOVIE_DUMP=<dir>` | before each movie plays, every 30th picture into `<dir>/<MOVIE>_<n>.ppm` (`tools/movie_check.py`) |

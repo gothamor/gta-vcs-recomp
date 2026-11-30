@@ -478,6 +478,7 @@ namespace
         std::vector<NativeDrawCmd> nativeDraws;
         std::vector<RtRecord> rtInstances; // [gta-recomp] the ray-traced lighting's scene (empty while it is off)
         rtl::Lights rtLights;              // [gta-recomp] ... the lit models' light block, the frame's last
+        std::vector<rtl::PointLight> rtPointLights; // [gta-recomp] ... the game's lights (lamps, headlights)
         std::vector<uint8_t> nativeBytes; // transient native vertices
         uint64_t nativeVertices = 0;
         bool had3d = false; // [gta-recomp] any depth-tested or native draw (widescreen presentation)
@@ -2882,6 +2883,7 @@ namespace
                 break;
             }
             view.lights = f.rtLights;
+            view.pointLights = f.rtPointLights;
             view.instances.reserve(f.rtInstances.size());
             for (const RtRecord &r : f.rtInstances)
             {
@@ -2929,6 +2931,9 @@ namespace
                 if (r < 0)
                     continue;
                 const NativeDrawCmd &n = f.nativeDraws[idx];
+                const RtRecord &rec = f.rtInstances[r];
+                if (!rec.transient && !m_rt->replayWanted(rec.meshKey, rec.world))
+                    continue; // all of it beyond the rays' reach
                 // on the scene's depth: 32 Z24 units nearer, so the C++ clipper's depth (a few units off the GPU's) passes
                 const rtl::ReplayConstants rc = m_rt->replayConstants(f.rtInstances[r].world, m_rtOnSceneDepth ? 32.0f * n.constants[126] : 0.0f);
                 m_dev.updateBuffer(*m_rtCb, &rc, sizeof(rc));
@@ -4695,6 +4700,7 @@ namespace
             f.nativeDraws.clear();
             f.rtInstances.clear(); // [gta-recomp]
             f.rtLights = {};
+            f.rtPointLights.clear();
             f.nativeBytes.clear();
             f.nativeVertices = 0;
             f.had3d = false;
@@ -4829,6 +4835,22 @@ namespace
         // [gta-recomp] GSRasterBackend::SubmitRtGeometry: a mesh and an instance for the rays, nothing drawn
         void SubmitRtGeometry(const GSNativeDraw &draw) override
         {
+            if (rtl::recording() && draw.kind == GSNativeDraw::RtLights && draw.vertices && draw.vertexStride == sizeof(GSRtLight))
+            {
+                const auto *in = static_cast<const GSRtLight *>(draw.vertices);
+                for (uint32_t i = 0; i < draw.vertexCount; ++i)
+                {
+                    rtl::PointLight l;
+                    std::memcpy(l.pos, in[i].pos, sizeof(l.pos));
+                    l.radius = in[i].radius;
+                    std::memcpy(l.colour, in[i].colour, sizeof(l.colour));
+                    std::memcpy(l.dir, in[i].dir, sizeof(l.dir));
+                    l.type = in[i].type;
+                    l.flags = in[i].flags;
+                    m_frame->rtPointLights.push_back(l);
+                }
+                return;
+            }
             if (!rtl::recording() || !draw.hasWorld || !draw.vertices || !draw.vertexCount || draw.vertexStride < 12)
                 return;
             Frame &f = *m_frame;

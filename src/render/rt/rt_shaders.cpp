@@ -8,6 +8,8 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/gs_gbuf_ps.h"
 #include "dxbc/rt_trace_cs.h"
 #include "dxbc/rt_trace_ms_cs.h"
+#include "dxbc/rt_bounce_cs.h"
+#include "dxbc/rt_bounce_ms_cs.h"
 #include "dxbc/rt_temporal_cs.h"
 #include "dxbc/rt_temporal_ms_cs.h"
 #include "dxbc/rt_filter_cs.h"
@@ -27,6 +29,8 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/gs_gbuf_ps.h"
 #include "spirv/rt_trace_cs.h"
 #include "spirv/rt_trace_ms_cs.h"
+#include "spirv/rt_bounce_cs.h"
+#include "spirv/rt_bounce_ms_cs.h"
 #include "spirv/rt_temporal_cs.h"
 #include "spirv/rt_temporal_ms_cs.h"
 #include "spirv/rt_filter_cs.h"
@@ -46,6 +50,8 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/gs_gbuf_ps.h"
 #include "msl/rt_trace_cs.h"
 #include "msl/rt_trace_ms_cs.h"
+#include "msl/rt_bounce_cs.h"
+#include "msl/rt_bounce_ms_cs.h"
 #include "msl/rt_temporal_cs.h"
 #include "msl/rt_temporal_ms_cs.h"
 #include "msl/rt_filter_cs.h"
@@ -63,7 +69,28 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 namespace render
 {
 #define VCS_RT_SHADER(name) rhi::ShaderCode{name, sizeof(name)}
-#define VCS_RT_SHADERS(S)                                                                                                        RtShaders s;                                                                                                                 s.worldGbufVS = VCS_RT_SHADER(kGsWorldGbufVS##S);                                                                            s.litGbufVS = VCS_RT_SHADER(kGsLitGbufVS##S);                                                                                s.gbufPS = VCS_RT_SHADER(kGsGbufPS##S);                                                                                      s.trace[0] = VCS_RT_SHADER(kRtTraceCS##S);                                                                                   s.trace[1] = VCS_RT_SHADER(kRtTraceMsCS##S);                                                                                 s.temporal[0] = VCS_RT_SHADER(kRtTemporalCS##S);                                                                             s.temporal[1] = VCS_RT_SHADER(kRtTemporalMsCS##S);                                                                           s.filter = VCS_RT_SHADER(kRtFilterCS##S);                                                                                    s.fullscreenVS = VCS_RT_SHADER(kRtFullscreenVS##S);                                                                          s.composite[0][0] = VCS_RT_SHADER(kRtComposite0PS##S);                                                                       s.composite[0][1] = VCS_RT_SHADER(kRtComposite0MsPS##S);                                                                     s.composite[1][0] = VCS_RT_SHADER(kRtComposite1PS##S);                                                                       s.composite[1][1] = VCS_RT_SHADER(kRtComposite1MsPS##S);                                                                     s.composite[2][0] = VCS_RT_SHADER(kRtComposite2PS##S);                                                                       s.composite[2][1] = VCS_RT_SHADER(kRtComposite2MsPS##S);                                                                     s.composite[3][0] = VCS_RT_SHADER(kRtComposite3PS##S);                                                                       s.composite[3][1] = VCS_RT_SHADER(kRtComposite3MsPS##S);                                                                     return s
+#define VCS_RT_SHADERS(S)                                                                           \
+    RtShaders s;                                                                                    \
+    s.worldGbufVS = VCS_RT_SHADER(kGsWorldGbufVS##S);                                               \
+    s.litGbufVS = VCS_RT_SHADER(kGsLitGbufVS##S);                                                   \
+    s.gbufPS = VCS_RT_SHADER(kGsGbufPS##S);                                                         \
+    s.trace[0] = VCS_RT_SHADER(kRtTraceCS##S);                                                      \
+    s.trace[1] = VCS_RT_SHADER(kRtTraceMsCS##S);                                                    \
+    s.bounce[0] = VCS_RT_SHADER(kRtBounceCS##S);                                                    \
+    s.bounce[1] = VCS_RT_SHADER(kRtBounceMsCS##S);                                                  \
+    s.temporal[0] = VCS_RT_SHADER(kRtTemporalCS##S);                                                \
+    s.temporal[1] = VCS_RT_SHADER(kRtTemporalMsCS##S);                                              \
+    s.filter = VCS_RT_SHADER(kRtFilterCS##S);                                                       \
+    s.fullscreenVS = VCS_RT_SHADER(kRtFullscreenVS##S);                                             \
+    s.composite[0][0] = VCS_RT_SHADER(kRtComposite0PS##S);                                          \
+    s.composite[0][1] = VCS_RT_SHADER(kRtComposite0MsPS##S);                                        \
+    s.composite[1][0] = VCS_RT_SHADER(kRtComposite1PS##S);                                          \
+    s.composite[1][1] = VCS_RT_SHADER(kRtComposite1MsPS##S);                                        \
+    s.composite[2][0] = VCS_RT_SHADER(kRtComposite2PS##S);                                          \
+    s.composite[2][1] = VCS_RT_SHADER(kRtComposite2MsPS##S);                                        \
+    s.composite[3][0] = VCS_RT_SHADER(kRtComposite3PS##S);                                          \
+    s.composite[3][1] = VCS_RT_SHADER(kRtComposite3MsPS##S);                                        \
+    return s
 
     namespace
     {

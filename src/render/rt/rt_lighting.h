@@ -9,8 +9,8 @@
 //  2. Where the frame's 3D ends (the first draw reading the scene target: the frame copy, bloom), the renderer replays
 //     the scene target's depth-writing native draws into a G-buffer (albedo, baked light + fog, normal, depth) with the
 //     same vertex shaders and texturing (gs_draw.hlsl GBUFFER=1).
-//  3. relight(): the instances' BVHs, rays from the scene's depth (sun, sky), a temporal + spatial filter, and a
-//     composite into the scene target that changes only the lighting of the 3D pixels.
+//  3. relight(): the instances' BVHs, rays from the scene's depth (sun, sky; Full: the lamps and a bounce), a
+//     temporal + spatial filter, and a composite into the scene target that changes only the lighting of the 3D pixels.
 // Off: none of it runs and nothing is recorded (the frame is the authentic one, bit for bit).
 #pragma once
 
@@ -43,9 +43,14 @@ namespace rtl
     int quality();
     void setOriginalLight(int percent); // Full: how much of the game's own lighting stays (night windows, lamps)
     int originalLight();
-    // 0 off; 1 sun visibility, 2 sky visibility, 3 normals, 4 albedo, 5 baked light, 6 G-buffer coverage (VCS_RT_DEBUG)
+    // 0 off; 1 sun visibility, 2 sky visibility, 3 normals, 4 albedo, 5 baked light, 6 G-buffer coverage, 7 the lamps'
+    // light, 8 the bounce (VCS_RT_DEBUG)
     void setDebugView(int view);
     int debugView();
+    // parts left out, for measuring (VCS_RT_ABLATE): 1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce
+    // hit's lamps, 8 the bounce, 16 a quarter of the bounce rays (one pixel of each 8 x 8 a frame)
+    void setAblate(int mask);
+    int ablate();
     // the camera position the last relight worked out (the game's world coordinates as the draws give them)
     void lastCamera(float out[3]);
     // false when the renderer can't (no compute on this device): the settings menu locks the option
@@ -73,6 +78,17 @@ namespace rtl
         float ambient[3] = {};
     };
 
+    // A light from the game's list (CPointLights::AddLight: street lamps, headlights, tail lights; game-internals.md 6p)
+    struct PointLight
+    {
+        float pos[3] = {};    // the game's map coordinates
+        float radius = 0.0f;  // its reach
+        float colour[3] = {}; // 0..1 (the game's, with its time-cycle scale)
+        float dir[3] = {};    // a spot's direction (headlights)
+        uint32_t type = 0;    // the game's: 0 point, 1 directional (a headlight)
+        uint32_t flags = 0;   // the game's last argument: 1 an object's light (street lamps), 0 a vehicle's
+    };
+
     // The scene target of a frame and how its pixels map to the PS2's (gs_hw.cpp DrawConstants)
     struct FrameView
     {
@@ -91,6 +107,7 @@ namespace rtl
         bool replayOnSceneDepth = false;
         Lights lights;
         std::vector<Instance> instances;
+        std::vector<PointLight> pointLights;
     };
 
     struct GBuffer
@@ -115,7 +132,8 @@ namespace rtl
         // null when the device has no compute (supported() turns false)
         static std::unique_ptr<Lighting> create(rhi::Device &device);
 
-        // the renderer's mesh cache, mirrored (positions only, CPU): main thread, as the meshes are made / dropped
+        // the renderer's mesh cache, mirrored (positions, and the prelit world's colours: 32-byte vertices, the colour
+        // at 24; CPU): main thread, as the meshes are made / dropped
         virtual void meshCreated(uint64_t key, uint32_t stride, uint32_t count, const uint8_t *bytes) = 0;
         virtual void meshDeleted(uint64_t key) = 0;
         virtual size_t meshCount() const = 0;
@@ -128,6 +146,9 @@ namespace rtl
         // depth alone, so its replay is only cleared (unless a debug view shows it)
         virtual bool wantsReplay() const = 0;
         virtual ReplayConstants replayConstants(const float world[12], float depthBias) const = 0;
+        // Is any of a mesh placed by `world` within the rays' reach this frame (after begin)? The replay skips the rest:
+        // the composite leaves those pixels to the game's own lighting
+        virtual bool replayWanted(uint64_t meshKey, const float world[12]) const = 0;
         // Step 3 (outside any pass; leaves none open)
         virtual void relight(FrameView &view) = 0;
     };

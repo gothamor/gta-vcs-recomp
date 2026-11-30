@@ -1808,6 +1808,25 @@ before the GS: there is no per-pixel lighting anywhere.
 - **Near ground is clipped**: packets near the camera mostly go through the VU's clipper (6h), so they reach the GS as
   primitives, not as native draws; the ray-traced lighting sends them a second time as replay-only native draws
   (`GSNativeDraw::gbufferOnly`).
+- **Point lights** (2026-12-01, for the ray-traced lighting's lamps): `FUN_0040E1D0` is CPointLights::AddLight. Arguments
+  (EE EABI, checked against the entries it writes): radius `f12`, colour `f13`-`f15` (0..1), type `a0` (0 point, 1
+  directional - a headlight -, 2 darken, 3 / 4 fog only; the fog-only ones come with radius 0), position `a1` and
+  direction `a2` (pointers to float4), fog `a3`, and `t0` 1 for an object's light, 0 for a vehicle's. It keeps a light
+  only within 22 m of the camera (TheCamera's position `0x6F4500`, the box test first), fading its colour from 16.5 m,
+  at most 32: the list at `0x7169F0`, 0x40 bytes each - position +0, direction +0x10, radius +0x20, colour +0x24..+0x2C,
+  type byte +0x30, fog byte +0x31, `t0` +0x34 -, the count at `0x4CD340`. Seen at night (rig, `peek`): a player's car
+  gives a headlight (type 1, radius 20, white, at the car's centre pointing forward) and a tail light (type 0, radius 7,
+  (0.6, 0, 0), 4 m behind the centre); Fort Baxter's yard lamps radius 18, (0.99, 0.98, 0.93).
+  - The object lights come from `FUN_0027E430` (CEntity's lights, per 2D effect of the model; upright entities only,
+    `up.z >= 0.96`): a light effect with a range (+0x1C of the effect) adds a type-0 light of that range, its colour
+    the effect's bytes / 256 x the time cycle's `+0x3300` of `*0x486838` (0 by day: lamps go dark), and registers a
+    corona (`FUN_0027DD80`). So a street lamp's light exists for the game only while the lamp is processed and within
+    22 m; the ray-traced lighting hooks AddLight and takes every call, before the 22 m test.
+  - **Coronas** (CCoronas::Update `FUN_0027C308`, CRegisteredCorona::Update `FUN_0027BFF8`): 56 slots of 0x90 at
+    `0x512560`. +0x10 position, +0x20 id (0 = free), +0x2C size, +0x34 draw distance, +0x40..+0x42 colour bytes, +0x43
+    the wanted intensity, +0x44 the current one (faded by step x 15 a frame), +0x45 registered this frame, +0x48 flags
+    (1 line-of-sight test, 2 off, 4 keep). At 23:00 downtown: street lamp coronas (orange (255, 148, 52), size 3, 100 m),
+    headlights (size 1.25-1.35, 300 m), rooftop aircraft lights (red, 250 m) and a few with a 2000 m distance.
 
 ## 7. Textures: `.XTX`
 

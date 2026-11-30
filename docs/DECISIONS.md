@@ -1598,3 +1598,24 @@ option in the settings. Research and plan the same day (docs/RAY_TRACED_LIGHTING
 - **World coordinates**: the game's matrices are relative to the current world cell (game-internals.md 6p); the handler
   adds the cell's origin so the rays' scene is in absolute coordinates (kept instances, the history).
 - Metal: written to the same RHI contract but not built here (no Mac in this session) - the Mac check is to do.
+
+## 2026-12-01 - Ray-traced lighting, second delivery: the game's lamps, one bounce, the game's brightness (Claude's)
+
+The user chose "Start next phase" after the first delivery's report. Choices made on the way:
+- **Lamps are the game's own lights**: CPointLights::AddLight hooked (game-internals.md 6p) - every light the game adds,
+  before its 22 m cut, in order with the frame's draws (`GSNativeDraw::RtLights`). Not the coronas: they have no reach
+  and include neon and aircraft lights; AddLight gives a reach and a type (headlights are spots). Street lamps are kept
+  8 s after the game last gave them (it gives a lamp only while drawn). Strengths tuned by eye at night (lamps 0.9,
+  headlights 0.35, other vehicle lights 0.25 of the game's 0..1 x 255) with a softened inverse-square fall-off: the
+  plain smooth window lit a rider 6 m in front of a car white.
+- **Lamps and bounce in Full only**: Shadows & sky keeps the game's light, whose night colours already hold its lamps.
+- **The bounce as its own pass**, one ray per 4 x 4 pixels a frame: inside the trace the few bouncing threads held up
+  their warps. Its source is the hit triangle's colour (the prelit world's vertex colours, kept in the BVH) lit by sun,
+  sky and lamps - no radiance cache yet.
+- **The game's brightness kept in Full** (an exposure match): the rays' sun and sky are scaled by the ratio of the
+  game's baked brightness to theirs over the frame's held pixels. Without it night in Full was twice the game's
+  brightness (its prelit world is far darker than its light block for models). The rays keep deciding where the light
+  falls. The lamps are not scaled.
+- **Peds one BLAS each** by a fast Morton-order builder: per packet was ~1000 builds a frame in a crowd; one SAH BLAS
+  over all of them cost 20 ms and every ray entered its street-wide box.
+- **Rejected after measuring**: traversal stacks in group-shared memory (25 % slower on the 1080 Ti).

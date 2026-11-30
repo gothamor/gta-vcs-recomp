@@ -14,6 +14,7 @@ struct GSNativeDraw
     {
         VcsWorld = 1, // render/shaders/gs_draw.hlsl vs_world: prelit world (float3 pos, float3 uv, uint rgba; 32 bytes)
         VcsLit = 2,   // vs_lit: skinned + lit models (float3 skinned pos, float3 uv, float3 normal, pad; 48 bytes)
+        RtLights = 3, // [gta-recomp] SubmitRtGeometry only: the frame's lights, `vertexCount` GSRtLight at `vertices`
     };
     uint32_t kind = 0;
     bool transient = false;         // vertices change from draw to draw: sent with the frame, not cached
@@ -35,6 +36,18 @@ struct GSNativeDraw
     // the ray-traced lighting's G-buffer replay only (a packet drawn another way: the C++ clipper's kicks): not drawn,
     // PRIM not written
     bool gbufferOnly = false;
+};
+
+// [gta-recomp] A light for the ray-traced lighting (docs/RAY_TRACED_LIGHTING.md), as a game's light list has it
+// (GSNativeDraw::RtLights)
+struct GSRtLight
+{
+    float pos[3];    // world
+    float radius;    // reach
+    float colour[3]; // 0..1
+    float dir[3];    // a spot light's direction, 0 for a point light
+    uint32_t type;   // the game's light type
+    uint32_t flags;  // the game's own (VCS: 1 an object's light - a street lamp)
 };
 
 class GSRasterBackend
@@ -61,6 +74,7 @@ public:
     // [gta-recomp] Geometry only the ray-traced lighting sees (docs/RAY_TRACED_LIGHTING.md): a packet drawn some other
     // way (as GS primitives: env-mapped vehicles, clipped world packets) with its object-space positions (float3 at the
     // start of each vertex), strip length and world matrix (hasWorld). Nothing is drawn and no GS state changes.
+    // kind RtLights: the frame's lights instead (GSRtLight).
     virtual void SubmitRtGeometry(const GSNativeDraw &draw)
     {
         (void)draw;

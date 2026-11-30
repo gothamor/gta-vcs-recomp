@@ -51,6 +51,8 @@ gs_draw.hlsl vs_lit vs_5_0 kGsLitGbufVS gs_lit_gbuf_vs.h GBUFFER=1
 gs_draw.hlsl ps_gbuffer ps_5_0 kGsGbufPS gs_gbuf_ps.h GBUFFER=1 SAMPLE_MODE=0 SHADER_DEPTH=0
 rt.hlsl cs_trace cs_5_0 kRtTraceCS rt_trace_cs.h
 rt.hlsl cs_trace cs_5_0 kRtTraceMsCS rt_trace_ms_cs.h DEPTH_MS=1
+rt.hlsl cs_bounce cs_5_0 kRtBounceCS rt_bounce_cs.h
+rt.hlsl cs_bounce cs_5_0 kRtBounceMsCS rt_bounce_ms_cs.h DEPTH_MS=1
 rt.hlsl cs_temporal cs_5_0 kRtTemporalCS rt_temporal_cs.h
 rt.hlsl cs_temporal cs_5_0 kRtTemporalMsCS rt_temporal_ms_cs.h DEPTH_MS=1
 rt.hlsl cs_filter cs_5_0 kRtFilterCS rt_filter_cs.h

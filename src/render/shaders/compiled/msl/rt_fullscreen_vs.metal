@@ -1,9 +1,48 @@
 #pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
 
 #include <metal_stdlib>
 #include <simd/simd.h>
 
 using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
 
 struct FullOut
 {
@@ -23,6 +62,9 @@ struct RtFrame
     uint4 params;
     float4 tune;
     float4 tune2;
+    uint4 lightInfo;
+    float4 tune3;
+    float4 tune4;
 };
 
 struct BvhNode
@@ -64,6 +106,28 @@ struct g_insts
     Instance _data[1];
 };
 
+struct Light
+{
+    float4 posRadius;
+    float4 colour;
+    float4 dir;
+};
+
+struct g_lights
+{
+    Light _data[1];
+};
+
+struct g_exposure
+{
+    uint _data[1];
+};
+
+struct g_exposureIn
+{
+    uint _data[1];
+};
+
 struct vcs_main_out
 {
     float4 gl_Position [[position]];
@@ -81,6 +145,7 @@ FullOut _main(thread const uint& id)
 vertex vcs_main_out vcs_main(uint gl_VertexIndex [[vertex_id]])
 {
     vcs_main_out out = {};
+    threadgroup spvUnsafeArray<uint, 2> gs_exposure;
     uint id = gl_VertexIndex;
     uint param = id;
     out.gl_Position = _main(param).pos;
