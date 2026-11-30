@@ -10,6 +10,8 @@
 #include "runtime/ps2_control.h" // [gta-recomp] keys: physical or injected
 
 #include "render/gs_shaders.h" // [gta-recomp] D3D11 (RHI) execution
+#include "render/rt/rt_lighting.h" // [gta-recomp] the ray-traced lighting (docs/RAY_TRACED_LIGHTING.md)
+#include "render/rt/rt_shaders.h"
 #include "rhi/rhi.h"
 #include "runtime/ps2_hle_survey.h"
 
@@ -432,7 +434,22 @@ namespace
         uint64_t key = 0;
         uint32_t stride = 0, count = 0;
         std::vector<uint8_t> bytes;
+        bool rtOnly = false; // [gta-recomp] geometry for the ray-traced lighting only (SubmitRtGeometry): no vertex buffer
     };
+
+    // [gta-recomp] The ray-traced lighting (render/rt/rt_lighting.h): a piece of the frame's scene for the rays - a native
+    // draw's mesh (or its transient vertices) or RT-only geometry - with its world matrix
+    struct RtRecord
+    {
+        int32_t native = -1; // the NativeDrawCmd it came with (-1: SubmitRtGeometry)
+        uint64_t meshKey = 0;
+        uint32_t drawCount = 0, transientOffset = 0, stride = 0;
+        bool transient = false, persistent = false;
+        float world[12] = {};
+    };
+    // Bumped by the executor when it makes its rtl::Lighting: the GS stage sends every mesh again (MeshDelete + MeshCreate
+    // as they are next drawn), so the new mirror has them all
+    std::atomic<uint32_t> g_rtEpoch{0};
 
     struct NativeDrawCmd
     {
@@ -440,6 +457,7 @@ namespace
         uint64_t meshKey = 0;
         uint32_t kind = 0, drawCount = 0;
         bool transient = false;
+        bool gbufferOnly = false;     // [gta-recomp] the ray-traced lighting's replay only (GSNativeDraw::gbufferOnly)
         uint32_t transientOffset = 0; // bytes into the frame's nativeBytes
         float constants[128] = {};    // the kind's 124 + (XYOFFSET x, y in pixels, Z scale, 0)
     };
@@ -458,6 +476,8 @@ namespace
         std::vector<MeshCreate> meshes;
         std::vector<uint64_t> meshDeletes;
         std::vector<NativeDrawCmd> nativeDraws;
+        std::vector<RtRecord> rtInstances; // [gta-recomp] the ray-traced lighting's scene (empty while it is off)
+        rtl::Lights rtLights;              // [gta-recomp] ... the lit models' light block, the frame's last
         std::vector<uint8_t> nativeBytes; // transient native vertices
         uint64_t nativeVertices = 0;
         bool had3d = false; // [gta-recomp] any depth-tested or native draw (widescreen presentation)
@@ -867,6 +887,7 @@ namespace
             m_drawCb = m_dev.createBuffer({sizeof(DrawConstants), rhi::BufferUsage::Constant, true, "gs draw constants"});
             m_quadCb = m_dev.createBuffer({sizeof(QuadConstants), rhi::BufferUsage::Constant, true, "gs quad constants"});
             m_worldCb = m_dev.createBuffer({128u * sizeof(float), rhi::BufferUsage::Constant, true, "gs native draw constants"});
+            m_rtCb = m_dev.createBuffer({sizeof(rtl::ReplayConstants), rhi::BufferUsage::Constant, true, "rt replay constants"}); // [gta-recomp]
             m_point = m_dev.createSampler({rhi::Filter::Nearest, rhi::Wrap::Clamp, rhi::Wrap::Clamp});
             m_linear = m_dev.createSampler({rhi::Filter::Linear, rhi::Wrap::Clamp, rhi::Wrap::Clamp});
             for (int u = 0; u < 2; ++u) // [gta-recomp] the GS bilinear's texels by Gather, per wrap mode (U, V: repeat / clamp)
@@ -932,9 +953,16 @@ namespace
             }
             std::lock_guard<std::mutex> sourcesLock(g_drawSourcesMutex); // [gta-recomp] DrawSources
             DrawSources &sources = g_drawSources;
+            rtFrameStart(); // [gta-recomp] the ray-traced lighting
             for (size_t ci = 0; ci < f.cmds.size(); ++ci)
             {
                 const Cmd &c = f.cmds[ci];
+                // [gta-recomp] the ray-traced lighting goes in where the scene's 3D ends: before the first draw that reads it
+                if (c.type == CmdType::Draw && rtSceneRead(f, ci))
+                {
+                    rtTrace(f, ci, "a draw reads the scene");
+                    rtRelight(f);
+                }
                 // [gta-recomp] VCS's bloom / trails chains as native passes (nativePost): the commands it took are done
                 if (c.type == CmdType::Draw)
                     if (const size_t taken = nativePost(f, ci, logDraws))
@@ -1086,15 +1114,25 @@ namespace
                 case CmdType::MeshCreate:
                 {
                     const MeshCreate &m = f.meshes[c.index];
-                    m_meshes[m.key] = m_dev.createBuffer({m.bytes.size(), rhi::BufferUsage::Vertex, false, "gs native mesh"}, m.bytes.data());
+                    if (!m.rtOnly)
+                        m_meshes[m.key] = m_dev.createBuffer({m.bytes.size(), rhi::BufferUsage::Vertex, false, "gs native mesh"}, m.bytes.data());
+                    if (m_rt) // [gta-recomp] the ray-traced lighting's mirror (positions)
+                        m_rt->meshCreated(m.key, m.stride, m.count, m.bytes.data());
                     break;
                 }
                 case CmdType::MeshDelete:
                     m_meshes.erase(f.meshDeletes[c.index]);
+                    if (m_rt) // [gta-recomp]
+                        m_rt->meshDeleted(f.meshDeletes[c.index]);
                     break;
                 case CmdType::NativeDraw:
                 {
                     const NativeDrawCmd &n = f.nativeDraws[c.index];
+                    if (n.gbufferOnly) // [gta-recomp] drawn by its GS primitives: only the ray-traced lighting replays it
+                    {
+                        rtNote(c.index, n);
+                        break;
+                    }
                     if (logDraws)
                         std::fprintf(stderr, "[draw] native kind=%u n=%u mesh=%016llx fbp=%u zbp=%u tme=%u abe=%u fge=%u\n", n.kind, n.drawCount,
                                      (unsigned long long)n.meshKey, n.s.fbp, n.s.zbp, n.s.tme, n.s.abe, n.s.fge);
@@ -1114,9 +1152,15 @@ namespace
                         endPass();
                         m_dev.popMarker();
                     }
+                    rtNote(c.index, n); // [gta-recomp]
                     break;
                 }
                 }
+            }
+            if (m_rt && !m_rtDone) // [gta-recomp] nothing read the scene: at the frame's end
+            {
+                rtTrace(f, f.cmds.size(), "the frame's end");
+                rtRelight(f);
             }
             sources.endFrame();
             endPass();
@@ -1355,6 +1399,11 @@ namespace
             p.color = color;
             p.depth = depth;
             p.depthOnly = color == nullptr;
+            if (m_rtReplaying && color == m_rtGbuffer.albedo) // [gta-recomp] the G-buffer replay: its other targets too
+            {
+                p.extraColor[0] = m_rtGbuffer.baked;
+                p.extraColor[1] = m_rtGbuffer.normal;
+            }
             m_dev.beginPass(p);
             m_inPass = true;
             m_passColor = color;
@@ -1415,6 +1464,8 @@ namespace
             d.height = std::max(1u, px(static_cast<float>(h), s.y));
             d.format = depth ? rhi::Format::D32F : rhi::Format::RGBA8;
             d.usage = depth ? rhi::UsageDepth : (rhi::UsageRenderTarget | rhi::UsageSampled);
+            if (depth && rtl::recording()) // [gta-recomp] the ray-traced lighting reads the scene's depth
+                d.usage |= rhi::UsageSampled;
             d.name = depth ? "gs depth" : "gs target";
             // [gta-recomp] a colour target of this size given back by a drop or a growth (spareTarget), cleared below like
             // a new one: VCS drops its effect buffers every frame (a CLUT uploaded into them), and each re-creation was a
@@ -1525,7 +1576,9 @@ namespace
         {
             const bool frame = m_frameScale.x > 0.0f && s == m_frameScale;
             Depth &d = m_depth[zbp | (frame ? 0x80000000u : 0u) | (samples > 1u ? 0x40000000u : 0u)];
-            if (d.tex && d.w >= w && d.h >= h && d.scale == s)
+            // [gta-recomp] made again readable when the ray-traced lighting is turned on (once)
+            const bool readable = !d.tex || !rtl::recording() || (d.tex->desc().usage & rhi::UsageSampled);
+            if (d.tex && d.w >= w && d.h >= h && d.scale == s && readable)
                 return d;
             d.w = std::max(d.w, w);
             d.h = std::max(d.h, h);
@@ -1618,6 +1671,8 @@ namespace
         rhi::Pipeline &drawPipeline(const GsBlend &b, uint8_t mask, bool depthTest, uint32_t ztst, bool zwrite, uint8_t mode,
                                     uint8_t sample = 0)
         {
+            if (m_rtReplaying) // [gta-recomp] the ray-traced lighting's G-buffer replay
+                return rtReplayPipeline(depthTest, ztst, zwrite, mode);
             const bool dual = b.enable && (b.src == rhi::BlendFactor::Src1Alpha || b.src == rhi::BlendFactor::InvSrc1Alpha ||
                                            b.dst == rhi::BlendFactor::Src1Alpha || b.dst == rhi::BlendFactor::InvSrc1Alpha);
             const uint32_t key = (b.enable ? 1u : 0u) | (static_cast<uint32_t>(b.src) << 1) | (static_cast<uint32_t>(b.dst) << 5) |
@@ -2638,6 +2693,8 @@ namespace
                 m_dev.setConstants(0, *m_drawCb);
                 if (native)
                     m_dev.setConstants(1, *m_worldCb);
+                if (m_rtReplaying) // [gta-recomp]
+                    m_dev.setConstants(2, *m_rtCb);
                 m_dev.setTexture(0, tex, hwSampler);
                 m_dev.draw(count, first);
             };
@@ -2657,6 +2714,235 @@ namespace
             submit(drawPipeline(b, mask, depthOn, s.ztst, zwrite, s.mode, drawSampleMode(c)));
         }
 
+        // ---- [gta-recomp] the ray-traced lighting (render/rt/rt_lighting.h, docs/RAY_TRACED_LIGHTING.md) ------------------
+        // At a frame's start: the renderer made when the option is on (the GS stage then sends its meshes again), dropped
+        // when it is off (its memory with it); the frame's scene not found yet
+        void rtFrameStart()
+        {
+            if (rtl::recording() && !m_rt && !m_rtFailed)
+            {
+                m_rt = rtl::Lighting::create(m_dev);
+                if (m_rt)
+                    g_rtEpoch.fetch_add(1, std::memory_order_acq_rel);
+                else
+                    m_rtFailed = true;
+            }
+            else if (!rtl::recording() && m_rt)
+            {
+                endPass();
+                m_rt.reset();
+            }
+            m_rtDone = !m_rt;
+            m_rtScene = ~0u;
+            m_rtReplay.clear();
+        }
+
+        // A native draw just drawn: the first depth-tested one names the scene target; the depth-writing ones into it are
+        // what the G-buffer replays
+        // VCS_RT_LOG=1: where the relight went in (every 5 s), and how many native draws into the scene came after it
+        void rtTrace(const Frame &f, size_t ci, const char *why)
+        {
+            static const bool on = std::getenv("VCS_RT_LOG") != nullptr;
+            if (!on || m_rtReplay.empty())
+                return;
+            static auto at = ps2x::hostNow();
+            if (ps2x::hostNow() - at < std::chrono::seconds(5))
+                return;
+            at = ps2x::hostNow();
+            size_t natives = 0, scene = 0;
+            for (size_t i = 0; i < ci && i < f.cmds.size(); ++i)
+                natives += f.cmds[i].type == CmdType::NativeDraw;
+            std::string what;
+            if (ci < f.cmds.size() && f.cmds[ci].type == CmdType::Draw)
+            {
+                const HwState &s = f.draws[f.cmds[ci].index].s;
+                char b[128];
+                std::snprintf(b, sizeof(b), " (fbp %u reads fbp %u, %ux%u, abe %u)", s.fbp, s.rtFbp, s.tw, s.th, s.abe);
+                what = b;
+            }
+            for (size_t i = ci; i < f.cmds.size(); ++i)
+                if (f.cmds[i].type == CmdType::NativeDraw && f.nativeDraws[f.cmds[i].index].s.fbp == m_rtScene)
+                    ++scene;
+            std::fprintf(stderr, "[rt] relight at command %zu of %zu: %s%s; %zu native draws before, %zu into the scene after; "
+                                 "%zu replayed\n",
+                         ci, f.cmds.size(), why, what.c_str(), natives, scene, m_rtReplay.size());
+        }
+
+        void rtNote(uint32_t index, const NativeDrawCmd &n)
+        {
+            if (m_rtDone)
+                return;
+            const HwState &s = n.s;
+            const bool depthOn = s.zte != 0u && !(s.ztst == 1u && s.zmsk);
+            if (m_rtScene == ~0u && depthOn)
+                m_rtScene = s.fbp;
+            if (s.fbp == m_rtScene && depthOn && !s.zmsk)
+                m_rtReplay.push_back(index);
+        }
+
+        // Is the scene's 3D done? VCS reads its frame target mid-frame twice before that (game-internals.md 6g): the
+        // self-copy over the sky (140 -> 140) and the reflection map's sample (140 -> a corner of 420, then sun sprites,
+        // then the vehicles and the peds' second pass). The 3D ends where the post effects start: the bloom's
+        // downsample (140 -> 420, followed by its untextured threshold draw into 420) or the trails' (into a 512-wide
+        // buffer); without either, at the frame's end
+        bool rtSceneRead(const Frame &f, size_t ci) const
+        {
+            if (m_rtDone || m_rtScene == ~0u)
+                return false;
+            const HwState &s = f.draws[f.cmds[ci].index].s;
+            if (!s.tme || !s.texIsRt || s.rtFbp != m_rtScene || s.fbp == m_rtScene || s.abe)
+                return false;
+            if (s.fbw >= 8u)
+                return true;
+            const DrawCmd *next = drawAt(f, ci + 1);
+            return next && next->s.fbp == s.fbp && !next->s.tme && blendIs(next->s, 2u, 0u, 2u, 1u);
+        }
+
+        rhi::Pipeline &rtReplayPipeline(bool depthTest, uint32_t ztst, bool zwrite, uint8_t mode)
+        {
+            if (m_rtOnSceneDepth) // against the scene's finished depth: the visible surface only, nothing written
+            {
+                ztst = 2u;
+                zwrite = false;
+                depthTest = true;
+            }
+            const uint32_t key = (depthTest ? 1u : 0u) | ((ztst & 3u) << 1) | ((zwrite ? 1u : 0u) << 3) | (uint32_t(mode & 7u) << 4);
+            std::unique_ptr<rhi::Pipeline> &p = m_rtReplayPipelines[key];
+            if (!p)
+            {
+                const render::RtShaders &sh = render::rtShaders(m_dev.backend());
+                rhi::PipelineDesc d;
+                d.vertex = mode == 4 ? sh.litGbufVS : sh.worldGbufVS;
+                d.pixel = sh.gbufPS;
+                if (mode == 4)
+                {
+                    d.attributes = {{"POSITION", 0, rhi::VertexFormat::Float3, 0},
+                                    {"TEXCOORD", 0, rhi::VertexFormat::Float3, 12},
+                                    {"NORMAL", 0, rhi::VertexFormat::Float3, 24}};
+                    d.stride = 48;
+                }
+                else
+                {
+                    d.attributes = {{"POSITION", 0, rhi::VertexFormat::Float3, 0},
+                                    {"TEXCOORD", 0, rhi::VertexFormat::Float3, 12},
+                                    {"COLOR", 0, rhi::VertexFormat::UInt1, 24}};
+                    d.stride = 32;
+                }
+                d.topology = rhi::Topology::TriangleStrip;
+                d.depthClip = false;
+                d.extraTargets = 2;
+                d.depth.test = depthTest;
+                d.depth.write = depthTest && zwrite;
+                d.depth.func = ztst == 1 ? rhi::Compare::Always : ztst == 2 ? rhi::Compare::GreaterEqual : rhi::Compare::Greater;
+                d.name = "rt gbuffer replay";
+                p = m_dev.createPipeline(d);
+            }
+            return *p;
+        }
+
+        // Where the scene's 3D ends: the G-buffer replay, then the rays and the composite (rtl::Lighting::relight)
+        void rtRelight(const Frame &f)
+        {
+            m_rtDone = true;
+            if (!m_rt || m_rtReplay.empty() || f.rtInstances.empty())
+                return;
+            auto rtIt = m_rts.find(m_rtScene);
+            if (rtIt == m_rts.end() || !rtIt->second.color)
+                return;
+            Rt &rt = rtIt->second;
+            const NativeDrawCmd &first = f.nativeDraws[m_rtReplay.front()];
+            const bool frame = m_frameScale.x > 0.0f && rt.scale == m_frameScale;
+            auto dIt = m_depth.find(first.s.zbp | (frame ? 0x80000000u : 0u) | (rt.samples > 1u ? 0x40000000u : 0u));
+            if (dIt == m_depth.end() || !dIt->second.tex || !(dIt->second.tex->desc().usage & rhi::UsageSampled) ||
+                dIt->second.tex->desc().width != rt.color->desc().width || dIt->second.tex->desc().height != rt.color->desc().height)
+                return;
+            // the native draws' records
+            m_rtRecordOf.assign(f.nativeDraws.size(), -1);
+            for (size_t i = 0; i < f.rtInstances.size(); ++i)
+                if (f.rtInstances[i].native >= 0 && static_cast<size_t>(f.rtInstances[i].native) < m_rtRecordOf.size())
+                    m_rtRecordOf[f.rtInstances[i].native] = static_cast<int32_t>(i);
+            rtl::FrameView view;
+            view.color = rt.color.get();
+            view.depth = dIt->second.tex.get();
+            view.targetPs2[0] = static_cast<float>(rt.color->desc().width) / rt.scale.x;
+            view.targetPs2[1] = static_cast<float>(rt.color->desc().height) / rt.scale.y;
+            view.pixelOffset = pixelCentreOffset();
+            for (uint32_t idx : m_rtReplay)
+            {
+                const int32_t r = m_rtRecordOf[idx];
+                if (r < 0)
+                    continue;
+                const NativeDrawCmd &n = f.nativeDraws[idx];
+                std::memcpy(view.window, n.constants, sizeof(view.window));
+                std::memcpy(view.world, f.rtInstances[r].world, sizeof(view.world));
+                view.xyOffset[0] = n.constants[124];
+                view.xyOffset[1] = n.constants[125];
+                view.zScale = n.constants[126];
+                view.haveCamera = true;
+                break;
+            }
+            view.lights = f.rtLights;
+            view.instances.reserve(f.rtInstances.size());
+            for (const RtRecord &r : f.rtInstances)
+            {
+                rtl::Instance in;
+                in.meshKey = r.transient ? 0u : r.meshKey;
+                in.vertices = r.transient ? f.nativeBytes.data() + r.transientOffset : nullptr;
+                in.stride = r.stride;
+                in.drawCount = r.drawCount;
+                in.persistent = r.persistent;
+                std::memcpy(in.world, r.world, sizeof(in.world));
+                view.instances.push_back(in);
+            }
+            view.replayOnSceneDepth = rt.samples <= 1u && !std::getenv("VCS_RT_OWN_DEPTH");
+            endPass();
+            if (!m_rt->begin(view))
+                return;
+            // the G-buffer: the scene's depth-writing native draws again, with their own vertex shaders and texturing
+            m_rtGbuffer = m_rt->gbuffer();
+            m_dev.pushMarker("rt gbuffer");
+            rhi::PassDesc clear;
+            clear.color = m_rtGbuffer.albedo;
+            clear.extraColor[0] = m_rtGbuffer.baked;
+            clear.extraColor[1] = m_rtGbuffer.normal;
+            m_rtOnSceneDepth = view.replayOnSceneDepth;
+            rhi::Texture *replayDepth = m_rtOnSceneDepth ? view.depth : m_rtGbuffer.depth;
+            clear.depth = replayDepth;
+            clear.clearColor = true;
+            clear.clearRgba[3] = 0.0f;
+            clear.clearDepth = !m_rtOnSceneDepth;
+            clear.clearDepthValue = 0.0f;
+            m_dev.beginPass(clear);
+            m_inPass = true;
+            m_passColor = m_rtGbuffer.albedo;
+            m_passDepth = replayDepth;
+            LayerTarget layer;
+            layer.color = m_rtGbuffer.albedo;
+            layer.depth = replayDepth;
+            layer.scaleX = rt.scale.x;
+            layer.scaleY = rt.scale.y;
+            layer.opaque = false;
+            m_rtReplaying = true;
+            for (uint32_t idx : m_rt->wantsReplay() ? m_rtReplay : std::vector<uint32_t>{})
+            {
+                const int32_t r = m_rtRecordOf[idx];
+                if (r < 0)
+                    continue;
+                const NativeDrawCmd &n = f.nativeDraws[idx];
+                // on the scene's depth: 32 Z24 units nearer, so the C++ clipper's depth (a few units off the GPU's) passes
+                const rtl::ReplayConstants rc = m_rt->replayConstants(f.rtInstances[r].world, m_rtOnSceneDepth ? 32.0f * n.constants[126] : 0.0f);
+                m_dev.updateBuffer(*m_rtCb, &rc, sizeof(rc));
+                draw(n.s, 0, n.drawCount, &n, &layer);
+            }
+            m_rtReplaying = false;
+            endPass();
+            m_dev.popMarker();
+            m_rt->relight(view);
+            m_inPass = false; // relight's passes ended
+            m_passColor = m_passDepth = nullptr;
+            rt.dirty = true;
+        }
+
         // a draw that samples its own target reads a copy (D3D cannot sample a bound render target)
         rhi::Texture *feedbackCopy(rhi::Texture &target)
         {
@@ -2673,6 +2959,15 @@ namespace
         uint32_t m_scale;
         bool m_ready = false;
         std::unique_ptr<rhi::Buffer> m_vb, m_drawCb, m_quadCb, m_worldCb;
+        // [gta-recomp] the ray-traced lighting (rtFrameStart ... rtRelight)
+        std::unique_ptr<rtl::Lighting> m_rt;
+        bool m_rtFailed = false, m_rtDone = true, m_rtReplaying = false, m_rtOnSceneDepth = false;
+        uint32_t m_rtScene = ~0u;
+        std::vector<uint32_t> m_rtReplay;
+        std::vector<int32_t> m_rtRecordOf;
+        rtl::GBuffer m_rtGbuffer;
+        std::unique_ptr<rhi::Buffer> m_rtCb;
+        std::unordered_map<uint32_t, std::unique_ptr<rhi::Pipeline>> m_rtReplayPipelines;
         std::vector<uint8_t> m_drawCbLast, m_worldCbLast; // [gta-recomp] updateConstants: what the two buffers hold
         std::unordered_map<uint64_t, std::unique_ptr<rhi::Buffer>> m_meshes; // native draws' vertex data
         std::unique_ptr<rhi::Buffer> m_nativeVb; // transient native vertices of the frame
@@ -4398,6 +4693,8 @@ namespace
             f.meshes.clear();
             f.meshDeletes.clear();
             f.nativeDraws.clear();
+            f.rtInstances.clear(); // [gta-recomp]
+            f.rtLights = {};
             f.nativeBytes.clear();
             f.nativeVertices = 0;
             f.had3d = false;
@@ -4440,6 +4737,7 @@ namespace
             extent.y = static_cast<float>(s.scy1); // the scissor bounds what the draw can touch
             noteTarget(s.fbp, s.fbw, s.fpsm, &extent, 1, s.scy1);
             Frame &f = *m_frame;
+            rtResync(); // [gta-recomp]
             uint32_t transientOffset = 0;
             if (draw.transient)
             {
@@ -4475,6 +4773,7 @@ namespace
             nd.kind = draw.kind;
             nd.drawCount = draw.drawCount;
             nd.transient = draw.transient;
+            nd.gbufferOnly = draw.gbufferOnly;
             nd.transientOffset = transientOffset;
             std::memcpy(nd.constants, draw.constants, sizeof(float) * draw.constantCount);
             const float zs = (s.zpsm == GS_PSM_Z32) ? (1.0f / 4294967296.0f)
@@ -4485,10 +4784,80 @@ namespace
             nd.constants[126] = zs;
             f.cmds.push_back({CmdType::NativeDraw, static_cast<uint32_t>(f.nativeDraws.size())});
             f.nativeDraws.push_back(nd);
+            if (draw.hasWorld && rtl::recording()) // [gta-recomp] the ray-traced lighting's scene
+            {
+                RtRecord r;
+                r.native = static_cast<int32_t>(f.nativeDraws.size() - 1u);
+                r.meshKey = draw.meshKey;
+                r.drawCount = draw.drawCount;
+                r.transient = draw.transient;
+                r.transientOffset = transientOffset;
+                r.stride = draw.vertexStride;
+                r.persistent = draw.kind == GSNativeDraw::VcsWorld && !draw.transient;
+                std::memcpy(r.world, draw.world, sizeof(r.world));
+                f.rtInstances.push_back(r);
+            }
+            if (draw.hasLights) // [gta-recomp]
+            {
+                f.rtLights.valid = true;
+                std::memcpy(f.rtLights.dir, draw.lightDir, sizeof(f.rtLights.dir));
+                std::memcpy(f.rtLights.colour, draw.lightColour, sizeof(f.rtLights.colour));
+                std::memcpy(f.rtLights.ambient, draw.ambient, sizeof(f.rtLights.ambient));
+            }
             f.nativeVertices += draw.drawCount;
             f.had3d = true;
             ps2hle::g_gsVerticesRecorded += draw.drawCount;
             return true;
+        }
+
+        // [gta-recomp] The ray-traced lighting's renderer was (re)made: every mesh again, as it is next drawn
+        void rtResync()
+        {
+            const uint32_t epoch = g_rtEpoch.load(std::memory_order_acquire);
+            if (epoch == m_rtEpochSeen)
+                return;
+            m_rtEpochSeen = epoch;
+            Frame &f = *m_frame;
+            for (const auto &[key, age] : m_meshLru)
+            {
+                f.cmds.push_back({CmdType::MeshDelete, static_cast<uint32_t>(f.meshDeletes.size())});
+                f.meshDeletes.push_back(key);
+            }
+            m_meshLru.clear();
+        }
+
+        // [gta-recomp] GSRasterBackend::SubmitRtGeometry: a mesh and an instance for the rays, nothing drawn
+        void SubmitRtGeometry(const GSNativeDraw &draw) override
+        {
+            if (!rtl::recording() || !draw.hasWorld || !draw.vertices || !draw.vertexCount || draw.vertexStride < 12)
+                return;
+            Frame &f = *m_frame;
+            rtResync();
+            auto lru = m_meshLru.find(draw.meshKey);
+            if (lru == m_meshLru.end())
+            {
+                MeshCreate mc;
+                mc.key = draw.meshKey;
+                mc.stride = draw.vertexStride;
+                mc.count = draw.vertexCount;
+                mc.rtOnly = true;
+                const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
+                mc.bytes.assign(bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
+                f.cmds.push_back({CmdType::MeshCreate, static_cast<uint32_t>(f.meshes.size())});
+                f.meshes.push_back(std::move(mc));
+                m_meshLru[draw.meshKey] = m_frameIndex;
+                if (m_meshLru.size() > kMaxMeshes)
+                    evictMeshes();
+            }
+            else
+                lru->second = m_frameIndex;
+            RtRecord r;
+            r.meshKey = draw.meshKey;
+            r.drawCount = draw.drawCount;
+            r.stride = draw.vertexStride;
+            r.persistent = draw.kind == GSNativeDraw::VcsWorld; // clipped world packets; env-mapped vehicles move
+            std::memcpy(r.world, draw.world, sizeof(r.world));
+            f.rtInstances.push_back(r);
         }
 
         void evictMeshes()
@@ -5374,6 +5743,7 @@ namespace
         static constexpr uint32_t kPages = 512u; // 4 MiB / 8 KiB
         static constexpr size_t kMaxTextures = 3000u;
         static constexpr size_t kMaxMeshes = 12000u; // [gta-recomp] native draws' vertex data (~3-10 KB each)
+        uint32_t m_rtEpochSeen = 0; // [gta-recomp] rtResync
 
         uint32_t m_scale;
         bool m_nativeFrame = false; // [gta-recomp] GSHwOptions::nativeFrame

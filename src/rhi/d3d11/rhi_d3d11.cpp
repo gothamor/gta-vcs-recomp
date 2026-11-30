@@ -41,13 +41,18 @@ namespace rhi
             case Format::RGBA8: return DXGI_FORMAT_R8G8B8A8_UNORM;
             case Format::R32F: return DXGI_FORMAT_R32_FLOAT;
             case Format::D32F: return DXGI_FORMAT_R32_TYPELESS; // DSV D32_FLOAT, SRV R32_FLOAT
+            case Format::RGBA16F: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+            case Format::RG16F: return DXGI_FORMAT_R16G16_FLOAT;
+            case Format::R16F: return DXGI_FORMAT_R16_FLOAT;
+            case Format::R8: return DXGI_FORMAT_R8_UNORM;
+            case Format::R32U: return DXGI_FORMAT_R32_UINT;
             default: return DXGI_FORMAT_UNKNOWN;
             }
         }
 
         DXGI_FORMAT shaderViewFormat(Format f) { return f == Format::D32F ? DXGI_FORMAT_R32_FLOAT : resourceFormat(f); }
 
-        uint32_t bytesPerPixel(Format) { return 4; }
+        uint32_t bytesPerPixel(Format f) { return formatBytes(f); }
 
         void setName(ID3D11DeviceChild *object, const char *name)
         {
@@ -196,6 +201,8 @@ namespace rhi
             case BlendFactor::InvSrc1Alpha: return D3D11_BLEND_INV_SRC1_ALPHA;
             case BlendFactor::Constant: return D3D11_BLEND_BLEND_FACTOR;
             case BlendFactor::InvConstant: return D3D11_BLEND_INV_BLEND_FACTOR;
+            case BlendFactor::SrcColor: return D3D11_BLEND_SRC_COLOR;
+            case BlendFactor::DstColor: return D3D11_BLEND_DEST_COLOR;
             }
             return D3D11_BLEND_ONE;
         }
@@ -263,6 +270,7 @@ namespace rhi
             ComPtr<ID3D11ShaderResourceView> srv;
             ComPtr<ID3D11RenderTargetView> rtv;
             ComPtr<ID3D11DepthStencilView> dsv;
+            ComPtr<ID3D11UnorderedAccessView> uav; // UsageStorage
             bool dynamic = false;
         };
 
@@ -271,6 +279,8 @@ namespace rhi
         public:
             explicit D3DBuffer(const BufferDesc &d) { m_desc = d; }
             ComPtr<ID3D11Buffer> buffer;
+            ComPtr<ID3D11ShaderResourceView> srv;  // Storage
+            ComPtr<ID3D11UnorderedAccessView> uav; // Storage, writable
         };
 
         class D3DSampler final : public Sampler
@@ -288,6 +298,7 @@ namespace rhi
             ComPtr<ID3D11BlendState> blend;
             ComPtr<ID3D11DepthStencilState> depth;
             ComPtr<ID3D11RasterizerState> raster;
+            ComPtr<ID3D11ComputeShader> cs; // a compute pipeline (createComputePipeline): nothing else set
             D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
             UINT stride = 0;
         };
@@ -419,6 +430,8 @@ namespace rhi
                     td.BindFlags |= D3D11_BIND_RENDER_TARGET;
                 if (desc.usage & UsageDepth)
                     td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
+                if ((desc.usage & UsageStorage) && !msaa)
+                    td.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
                 if (mips)
                 {
                     // generateMips needs a render target and shader view; level 0 is uploaded after creation
@@ -463,6 +476,14 @@ namespace rhi
                     dv.Format = DXGI_FORMAT_D32_FLOAT;
                     dv.ViewDimension = msaa ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
                     m_device->CreateDepthStencilView(t->texture.Get(), &dv, &t->dsv);
+                }
+                if ((desc.usage & UsageStorage) && !msaa)
+                {
+                    D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+                    uv.Format = resourceFormat(desc.format);
+                    uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+                    if (FAILED(m_device->CreateUnorderedAccessView(t->texture.Get(), &uv, &t->uav)))
+                        std::fprintf(stderr, "[rhi] storage view of '%s' failed\n", desc.name ? desc.name : "?");
                 }
                 if (mips && data)
                 {
@@ -582,13 +603,27 @@ namespace rhi
             std::unique_ptr<Buffer> createBuffer(const BufferDesc &desc, const void *data) override
             {
                 auto b = std::make_unique<D3DBuffer>(desc);
+                const bool storage = desc.usage == BufferUsage::Storage;
+                const bool writable = storage && desc.writable;
                 D3D11_BUFFER_DESC bd{};
                 bd.ByteWidth = static_cast<UINT>(desc.usage == BufferUsage::Constant ? (desc.size + 15u) & ~size_t(15) : desc.size);
-                bd.Usage = desc.dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-                bd.CPUAccessFlags = desc.dynamic ? D3D11_CPU_ACCESS_WRITE : 0u;
+                const bool dynamic = desc.dynamic && !writable;
+                bd.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
+                bd.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0u;
                 bd.BindFlags = desc.usage == BufferUsage::Vertex  ? D3D11_BIND_VERTEX_BUFFER
                                : desc.usage == BufferUsage::Index ? D3D11_BIND_INDEX_BUFFER
+                               : storage                          ? D3D11_BIND_SHADER_RESOURCE
                                                                   : D3D11_BIND_CONSTANT_BUFFER;
+                if (writable)
+                    bd.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+                UINT stride = 0;
+                if (storage)
+                {
+                    stride = std::max(4u, desc.stride);
+                    bd.ByteWidth = std::max<UINT>(stride, bd.ByteWidth / stride * stride);
+                    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                    bd.StructureByteStride = stride;
+                }
                 D3D11_SUBRESOURCE_DATA init{data, 0, 0};
                 if (FAILED(m_device->CreateBuffer(&bd, data ? &init : nullptr, &b->buffer)))
                 {
@@ -596,13 +631,45 @@ namespace rhi
                     return nullptr;
                 }
                 setName(b->buffer.Get(), desc.name);
+                if (storage)
+                {
+                    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+                    sv.Format = DXGI_FORMAT_UNKNOWN;
+                    sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+                    sv.Buffer.FirstElement = 0;
+                    sv.Buffer.NumElements = bd.ByteWidth / stride;
+                    m_device->CreateShaderResourceView(b->buffer.Get(), &sv, &b->srv);
+                    if (writable)
+                    {
+                        D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+                        uv.Format = DXGI_FORMAT_UNKNOWN;
+                        uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                        uv.Buffer.NumElements = bd.ByteWidth / stride;
+                        m_device->CreateUnorderedAccessView(b->buffer.Get(), &uv, &b->uav);
+                    }
+                }
                 return b;
+            }
+
+            void updateBufferRange(Buffer &buffer, size_t offset, const void *data, size_t size) override
+            {
+                auto &b = static_cast<D3DBuffer &>(buffer);
+                if (!data || !size || offset >= b.desc().size)
+                    return;
+                size = std::min(size, b.desc().size - offset);
+                if (b.desc().dynamic && !(b.desc().usage == BufferUsage::Storage && b.desc().writable))
+                {
+                    std::fprintf(stderr, "[rhi] updateBufferRange on a dynamic buffer ('%s')\n", b.desc().name ? b.desc().name : "?");
+                    return;
+                }
+                const D3D11_BOX box{static_cast<UINT>(offset), 0, 0, static_cast<UINT>(offset + size), 1, 1};
+                m_context->UpdateSubresource(b.buffer.Get(), 0, &box, data, 0, 0);
             }
 
             void updateBuffer(Buffer &buffer, const void *data, size_t size) override
             {
                 auto &b = static_cast<D3DBuffer &>(buffer);
-                if (!b.desc().dynamic)
+                if (!b.desc().dynamic || (b.desc().usage == BufferUsage::Storage && b.desc().writable))
                 {
                     m_context->UpdateSubresource(b.buffer.Get(), 0, nullptr, data, 0, 0);
                     return;
@@ -688,6 +755,62 @@ namespace rhi
                 return p;
             }
 
+            // ---- compute ------------------------------------------------------------------------------------------
+            bool supportsCompute() const override { return true; } // cs_5_0 and typed UAV stores of every Format: FL 11_0
+
+            std::unique_ptr<Pipeline> createComputePipeline(const ComputePipelineDesc &desc) override
+            {
+                auto p = std::make_unique<D3DPipeline>();
+                if (FAILED(m_device->CreateComputeShader(desc.compute.data, desc.compute.size, nullptr, &p->cs)))
+                {
+                    std::fprintf(stderr, "[rhi] compute shader of '%s' rejected\n", desc.name ? desc.name : "?");
+                    return nullptr;
+                }
+                return p;
+            }
+
+            void dispatch(Pipeline &pipeline, const ComputeBindings &b, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override
+            {
+                auto &p = static_cast<D3DPipeline &>(pipeline);
+                if (!p.cs || !groupsX || !groupsY || !groupsZ)
+                    return;
+                // the pass's targets come off the output stage while the dispatch may write them as storage, then back
+                m_context->OMSetRenderTargets(0, nullptr, nullptr);
+                ID3D11Buffer *cbs[ComputeBindings::kConstants] = {};
+                for (uint32_t i = 0; i < ComputeBindings::kConstants; ++i)
+                    cbs[i] = b.constants[i] ? static_cast<D3DBuffer *>(b.constants[i])->buffer.Get() : nullptr;
+                ID3D11ShaderResourceView *srvs[ComputeBindings::kTextures + ComputeBindings::kBuffers] = {};
+                for (uint32_t i = 0; i < ComputeBindings::kTextures; ++i)
+                    srvs[i] = b.textures[i] ? static_cast<D3DTexture *>(b.textures[i])->srv.Get() : nullptr;
+                for (uint32_t i = 0; i < ComputeBindings::kBuffers; ++i)
+                    srvs[ComputeBindings::kTextures + i] = b.buffers[i] ? static_cast<D3DBuffer *>(b.buffers[i])->srv.Get() : nullptr;
+                ID3D11SamplerState *samplers[ComputeBindings::kSamplers] = {};
+                for (uint32_t i = 0; i < ComputeBindings::kSamplers; ++i)
+                    samplers[i] = b.samplers[i] ? static_cast<D3DSampler *>(b.samplers[i])->state.Get() : nullptr;
+                ID3D11UnorderedAccessView *uavs[ComputeBindings::kStorageTextures + ComputeBindings::kStorageBuffers] = {};
+                for (uint32_t i = 0; i < ComputeBindings::kStorageTextures; ++i)
+                    uavs[i] = b.storageTextures[i] ? static_cast<D3DTexture *>(b.storageTextures[i])->uav.Get() : nullptr;
+                for (uint32_t i = 0; i < ComputeBindings::kStorageBuffers; ++i)
+                    uavs[ComputeBindings::kStorageTextures + i] =
+                        b.storageBuffers[i] ? static_cast<D3DBuffer *>(b.storageBuffers[i])->uav.Get() : nullptr;
+                // a storage texture still bound as a pixel shader input would be unbound by D3D (with a warning)
+                ID3D11ShaderResourceView *none[8] = {};
+                m_context->PSSetShaderResources(0, 8, none);
+                m_context->CSSetShader(p.cs.Get(), nullptr, 0);
+                m_context->CSSetConstantBuffers(0, ComputeBindings::kConstants, cbs);
+                m_context->CSSetShaderResources(0, ComputeBindings::kTextures + ComputeBindings::kBuffers, srvs);
+                m_context->CSSetSamplers(0, ComputeBindings::kSamplers, samplers);
+                m_context->CSSetUnorderedAccessViews(0, ComputeBindings::kStorageTextures + ComputeBindings::kStorageBuffers, uavs, nullptr);
+                m_context->Dispatch(groupsX, groupsY, groupsZ);
+                // unbound again: what it wrote may be read next as a texture or target
+                ID3D11UnorderedAccessView *noUav[ComputeBindings::kStorageTextures + ComputeBindings::kStorageBuffers] = {};
+                ID3D11ShaderResourceView *noSrv[ComputeBindings::kTextures + ComputeBindings::kBuffers] = {};
+                m_context->CSSetUnorderedAccessViews(0, ComputeBindings::kStorageTextures + ComputeBindings::kStorageBuffers, noUav, nullptr);
+                m_context->CSSetShaderResources(0, ComputeBindings::kTextures + ComputeBindings::kBuffers, noSrv);
+                if (m_passRtvCount || m_passDsv)
+                    m_context->OMSetRenderTargets(m_passRtvCount, m_passRtvCount ? m_passRtvs : nullptr, m_passDsv);
+            }
+
             // ---- drawing ------------------------------------------------------------------------------------------
             void beginPass(const PassDesc &pass) override
             {
@@ -713,9 +836,20 @@ namespace rhi
                 // a target may still be bound as a shader input from an earlier pass
                 ID3D11ShaderResourceView *none[8] = {};
                 m_context->PSSetShaderResources(0, 8, none);
-                m_context->OMSetRenderTargets(rtv ? 1u : 0u, rtv ? &rtv : nullptr, dsv);
+                m_passRtvCount = rtv ? 1u : 0u;
+                m_passRtvs[0] = rtv;
+                for (uint32_t i = 0; rtv && i < 3u; ++i)
+                    if (pass.extraColor[i])
+                    {
+                        m_passRtvs[1u + i] = static_cast<D3DTexture *>(pass.extraColor[i])->rtv.Get();
+                        m_passRtvCount = 2u + i;
+                    }
+                m_passDsv = dsv;
+                m_context->OMSetRenderTargets(m_passRtvCount, m_passRtvCount ? m_passRtvs : nullptr, dsv);
                 if (pass.clearColor && rtv)
-                    m_context->ClearRenderTargetView(rtv, pass.clearRgba);
+                    for (uint32_t i = 0; i < m_passRtvCount; ++i)
+                        if (m_passRtvs[i])
+                            m_context->ClearRenderTargetView(m_passRtvs[i], pass.clearRgba);
                 if (pass.clearDepth && dsv)
                     m_context->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, pass.clearDepthValue, 0);
                 setViewport(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
@@ -730,6 +864,8 @@ namespace rhi
                 if (m_passMarker)
                     popMarker();
                 m_passMarker = false;
+                m_passRtvCount = 0; // a dispatch after the pass binds no targets back (they may be freed by then)
+                m_passDsv = nullptr;
             }
 
             void setViewport(float x, float y, float width, float height) override
@@ -791,6 +927,15 @@ namespace rhi
                 ID3D11Buffer *b = static_cast<D3DBuffer &>(buffer).buffer.Get();
                 m_context->VSSetConstantBuffers(slot, 1, &b);
                 m_context->PSSetConstantBuffers(slot, 1, &b);
+            }
+
+            void setBuffer(uint32_t slot, Buffer *buffer) override
+            {
+                if (slot >= ComputeBindings::kBuffers)
+                    return;
+                ID3D11ShaderResourceView *srv = buffer ? static_cast<D3DBuffer *>(buffer)->srv.Get() : nullptr;
+                m_context->VSSetShaderResources(8 + slot, 1, &srv);
+                m_context->PSSetShaderResources(8 + slot, 1, &srv);
             }
 
             void draw(uint32_t vertexCount, uint32_t firstVertex) override { m_context->Draw(vertexCount, firstVertex); }
@@ -1051,6 +1196,10 @@ namespace rhi
             uint32_t m_width = 0, m_height = 0;
             std::string m_adapterName;
             D3DPipeline *m_pipeline = nullptr;
+            // the open pass's targets as beginPass bound them (put back after a dispatch inside it)
+            ID3D11RenderTargetView *m_passRtvs[4] = {};
+            UINT m_passRtvCount = 0;
+            ID3D11DepthStencilView *m_passDsv = nullptr;
             float m_blendConstant[4] = {0, 0, 0, 0};
             std::unordered_map<const void *, ComPtr<ID3D11VertexShader>> m_vertexShaders; // by bytecode
             std::unordered_map<const void *, ComPtr<ID3D11PixelShader>> m_pixelShaders;

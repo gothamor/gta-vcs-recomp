@@ -1571,3 +1571,30 @@ volk and VMA, on macOS sse2neon). Each replacement was checked against the libra
   / F3 menus; only with a redesign), the Vulkan headers (the API itself), sse2neon (bit-exact SSE on ARM).
 - Cost: ~3,000 lines to keep (most of it the instruction tables), and a recompile prompt once for players (the
   recompiler changed; its output did not, so nothing of the game is rebuilt).
+
+## 2026-11-30 - Ray-traced lighting: software ray tracing in compute, three modes, sun + sky first (the user's request and choices; design Claude's)
+
+The user asked for the game's lighting to be replaced by ray tracing that runs on any GPU (not RTX-only), fast, as an
+option in the settings. Research and plan the same day (docs/RAY_TRACED_LIGHTING.md):
+- **Software ray tracing in compute shaders**, a two-level BVH2 built on the CPU (a BLAS per VU packet mesh, ≤ 254
+  triangles; a TLAS per frame), traversed with a stack in `cs_5_0`. Not hardware ray tracing (DXR / VK_KHR_ray_query:
+  RTX / RDNA2+ only, and nothing on D3D11 or Metal 3 on M1), not AMD Brixelizer GI (D3D12 / Vulkan SM6.6), not
+  voxel cone tracing (light leaks, a voxelisation pass per frame). The one HLSL source runs on D3D11 FL 11_0, Vulkan 1.3
+  and Metal. The RHI gained compute for it (all backends; DECISIONS above: one source, no shader compiler on players'
+  machines - the compute shaders are compiled and committed like the rest).
+- **Hybrid**: visibility stays the game's rasterised picture; rays start from a G-buffer that is the frame's native
+  draws drawn a second time (same vertex shaders, the GS pixel shader's texturing): nothing in the authentic draw path
+  changes, and Off is the authentic frame bit for bit (nothing recorded, no pass).
+- **Modes (the user's choice)**: Off (default), Shadows & sky (the game's lighting kept, ray-traced sun / moon shadows and
+  sky occlusion over it), Full (the lighting replaced; "Original light kept" mixes the game's back in, 25 % by default,
+  for what sun and sky can't give: lit windows, lamps, interiors). In Full the vertex colour keeps its hue and the rays
+  give the brightness: the world's colour is painted into its vertex colours (grass green, its texture grey) - taking
+  the texture alone as the albedo turned the ground grey.
+- **First delivery (the user's choice)**: the compute layer, BVH, G-buffer, sun + sky, the settings; then a report
+  with pictures and numbers before GI, point lights and a fuller denoiser.
+- **A radius** (100-400 m by quality): rays and the BVH only near the camera; the game's lighting fades back in beyond.
+- **The relight goes in where the 3D ends** (the bloom / trails downsample; game-internals.md 6p), so particles, peds'
+  second pass and vehicles are in and no post effect or HUD is.
+- **World coordinates**: the game's matrices are relative to the current world cell (game-internals.md 6p); the handler
+  adds the cell's origin so the rays' scene is in absolute coordinates (kept instances, the history).
+- Metal: written to the same RHI contract but not built here (no Mac in this session) - the Mac check is to do.

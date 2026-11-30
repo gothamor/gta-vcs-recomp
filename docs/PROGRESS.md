@@ -989,6 +989,17 @@ dropped on uploads (lazy render-target patching).
   `PS2X_HW_DUMP_KEY=1` (issue 89: Bandicam's and Steam's key; checked: 0 `[draw]` lines without, 893 with); vcs.exe's
   icon and version information (issue 91: the launcher's icon - since 2026-11-11 its own, the same scene by day in lighter colours -, VERSION through a header only the resource file sees;
   checked: Explorer's details read 0.2.4, "GTA: Vice City Stories PC port").
+- **Ray-traced lighting** (2026-11-30 - 12-01, the user's request; docs/RAY_TRACED_LIGHTING.md, DECISIONS.md): Graphics >
+  **Ray-traced lighting** Off (default) / Shadows & sky / Full, **Ray tracing quality** Low..Ultra (Medium), **Original
+  light kept (Full)** 25 %. Software ray tracing in compute shaders on any GPU (D3D11 FL 11_0, Vulkan, Metal): the RHI
+  gained compute, storage textures / buffers, half-float formats and extra colour targets on every backend; a two-level
+  BVH (object BLASes on a worker thread, a TLAS per frame); the G-buffer as a replay of the frame's native draws on the
+  scene's own depth; sun / moon shadow and sky-occlusion rays, a temporal + a-trous filter, a composite that changes
+  only the 3D pixels' light. First delivery: sun + sky (the user's choice). Checked on D3D11 and Vulkan (GTX 1080 Ti):
+  `tools/rt_check.py` (every mode and debug view, three spots, three hours); cost at 1920x1344 Medium 0.8-2.1 ms (Shadows
+  & sky), High 3.4-9 ms. Off: the same shaders' bytes, nothing recorded. Not checked: Metal (no Mac here), MSAA with it
+  on, hours of play. Found on the way (game-internals.md 6p): light 0 of the lit models' block is the sun; the draws'
+  matrices are relative to the current world cell.
 
 ## Milestone 9 - Linux (started 2026-10-30)
 
@@ -1148,6 +1159,8 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_TIMING=0\|1`, `VCS_FPS=30\|60\|120\|144\|-1\|0` | game timing original / frame-rate independent; frame rate cap (-1 display refresh, 0 unlimited) |
 | `VCS_TIMESTEP=N` | independent timing: exactly 1/N s per game frame, unpaced (frame-dependence tests) |
 | `VCS_SKIP_MOVIES=0\|1` | play / skip the intro movies (Display > Skip intro movies); test tools default to 1 |
+| `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view]]` switches it for a run |
+| `VCS_RT_DEBUG=1..6`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage), its log (scene, BVH pool, where the relight went in), its BVH pool size (96 MB), the game's light block as it changes |
 | `PS2X_MC_BACKUP=0` | no automatic card backup (`<data>/backups/auto-*.zip`) before the game deletes or overwrites a card file |
 | `VCS_MOVIE_LOG=1` | movie playback: sound pushed / queued / played vs the pictures, every second |
 | `VCS_MOVIE_DUMP=<dir>` | before each movie plays, every 30th picture into `<dir>/<MOVIE>_<n>.ppm` (`tools/movie_check.py`) |

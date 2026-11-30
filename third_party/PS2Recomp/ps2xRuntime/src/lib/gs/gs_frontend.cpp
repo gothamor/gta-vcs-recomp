@@ -178,6 +178,7 @@ namespace
         kGsPackedKick = 2,
         kGsNative = 3,
         kGsRegister = 4,
+        kGsRtGeometry = 5, // [gta-recomp] submitRtGeometry
     };
     GS *g_stageGs = nullptr;
 
@@ -208,6 +209,14 @@ namespace
         case kGsRegister:
             gs.writeRegister(static_cast<uint8_t>(c.a), c.b);
             break;
+        case kGsRtGeometry:
+        {
+            GSNativeDraw draw;
+            std::memcpy(&draw, payload, sizeof(draw));
+            draw.vertices = c.a ? payload + sizeof(GSNativeDraw) : nullptr;
+            gs.submitRtGeometry(draw);
+            break;
+        }
         default:
             break;
         }
@@ -2188,7 +2197,7 @@ bool GS::submitNative(uint64_t prim, const GSNativeDraw &draw)
             return false;
         if (!m_backend->AcceptsNative(draw))
         {
-            if (!toGsStage(kGsRegister, nullptr, 0u, GS_REG_PRIM, prim))
+            if (!draw.gbufferOnly && !toGsStage(kGsRegister, nullptr, 0u, GS_REG_PRIM, prim))
                 writeRegister(GS_REG_PRIM, prim);
             return false;
         }
@@ -2199,9 +2208,25 @@ bool GS::submitNative(uint64_t prim, const GSNativeDraw &draw)
     std::lock_guard<ps2x::RecursiveMutex> lock(m_stateMutex);
     if (!m_backend || m_gpuOnly)
         return false;
-    writeRegisterUnlocked(GS_REG_PRIM, prim);
+    if (!draw.gbufferOnly) // [gta-recomp] the ray-traced lighting's replay-only draws leave the GS as it is
+        writeRegisterUnlocked(GS_REG_PRIM, prim);
     const GSPrimitiveBatch batch = buildDrawBatch(0);
     return m_backend->SubmitNative(batch.state, draw);
+}
+
+void GS::submitRtGeometry(const GSNativeDraw &draw)
+{
+    if (ps2_render_worker::gsStage())
+    {
+        if (!m_backend || m_gpuOnly)
+            return;
+        const uint32_t vertexBytes = draw.vertices ? draw.vertexCount * draw.vertexStride : 0u;
+        if (toGsStage(kGsRtGeometry, &draw, sizeof(GSNativeDraw), draw.vertices ? 1u : 0u, 0u, draw.vertices, vertexBytes))
+            return;
+    }
+    std::lock_guard<ps2x::RecursiveMutex> lock(m_stateMutex);
+    if (m_backend && !m_gpuOnly)
+        m_backend->SubmitRtGeometry(draw);
 }
 
 GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const

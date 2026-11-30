@@ -134,6 +134,8 @@ public:
     // [gta-recomp] Packet-level HLE: write PRIM as the skipped kick's GIFtag would, then hand the draw to the backend.
     // False when the backend cannot draw it (nothing changed then).
     bool submitNative(uint64_t prim, const GSNativeDraw &draw);
+    // [gta-recomp] GSRasterBackend::SubmitRtGeometry, in order with the draws (the GS stage when it runs)
+    void submitRtGeometry(const GSNativeDraw &draw);
 
     const uint8_t *lockDisplaySnapshot(uint32_t &outSize);
     void unlockDisplaySnapshot();

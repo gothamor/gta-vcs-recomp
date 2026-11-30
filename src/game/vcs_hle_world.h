@@ -20,4 +20,6 @@ namespace vcs::hleworld
     void setMeshCapture(WorldMesh *capture);
     // the next world packet takes its mesh from here when it has the same vertex count (the replay of the same block)
     void setMeshHint(const WorldMesh *hint);
+    // the game's memory: the ray-traced lighting reads the world cell the draws' matrices are relative to
+    void setRdram(uint8_t *rdram);
 }

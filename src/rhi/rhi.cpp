@@ -7,6 +7,23 @@
 
 namespace rhi
 {
+    uint32_t formatBytes(Format format)
+    {
+        switch (format)
+        {
+        case Format::RGBA8:
+        case Format::R32F:
+        case Format::D32F:
+        case Format::RG16F:
+        case Format::R32U: return 4;
+        case Format::RGBA16F: return 8;
+        case Format::R16F: return 2;
+        case Format::R8: return 1;
+        case Format::Unknown: return 0;
+        }
+        return 0;
+    }
+
     const char *backendName(Backend backend)
     {
         switch (backend)

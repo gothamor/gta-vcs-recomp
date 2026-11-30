@@ -1,0 +1,134 @@
+// Ray-traced lighting (docs/RAY_TRACED_LIGHTING.md): an option that lights the 3D scene with rays against the scene's
+// triangles - sun / moon shadows and sky occlusion - instead of (Full) or on top of (Shadows & sky) the game's baked
+// vertex lighting. Software ray tracing in compute shaders (no ray-tracing hardware): BVHs built on the CPU
+// (rt_bvh.h), traced by render/shaders/rt.hlsl.
+//
+// How a frame goes (the HW GS renderer, gs_hw.cpp, drives it):
+//  1. The GS stage records, with each native draw of the frame, its world matrix and mesh (GSNativeDraw::world), and
+//     geometry drawn some other way (GSRasterBackend::SubmitRtGeometry): the instances.
+//  2. Where the frame's 3D ends (the first draw reading the scene target: the frame copy, bloom), the renderer replays
+//     the scene target's depth-writing native draws into a G-buffer (albedo, baked light + fog, normal, depth) with the
+//     same vertex shaders and texturing (gs_draw.hlsl GBUFFER=1).
+//  3. relight(): the instances' BVHs, rays from the scene's depth (sun, sky), a temporal + spatial filter, and a
+//     composite into the scene target that changes only the lighting of the 3D pixels.
+// Off: none of it runs and nothing is recorded (the frame is the authentic one, bit for bit).
+#pragma once
+
+#include "rhi/rhi.h"
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace rtl
+{
+    enum Mode : int
+    {
+        ModeOff = 0,
+        ModeShadowsSky = 1, // the game's own lighting, with ray-traced sun shadows and sky occlusion over it
+        ModeFull = 2,       // the lighting replaced: sun / moon and sky from the game's light colours, ray traced
+    };
+    enum Quality : int
+    {
+        QualityLow = 0,
+        QualityMedium = 1,
+        QualityHigh = 2,
+        QualityUltra = 3,
+    };
+
+    // The settings (any thread; render/rt/rt_lighting.cpp keeps them in atomics)
+    void setMode(int mode);
+    int mode();
+    void setQuality(int quality);
+    int quality();
+    void setOriginalLight(int percent); // Full: how much of the game's own lighting stays (night windows, lamps)
+    int originalLight();
+    // 0 off; 1 sun visibility, 2 sky visibility, 3 normals, 4 albedo, 5 baked light, 6 G-buffer coverage (VCS_RT_DEBUG)
+    void setDebugView(int view);
+    int debugView();
+    // the camera position the last relight worked out (the game's world coordinates as the draws give them)
+    void lastCamera(float out[3]);
+    // false when the renderer can't (no compute on this device): the settings menu locks the option
+    bool supported();
+    // The GS stage records ray-tracing data (instances, RT-only geometry) while this is true
+    inline bool recording() { return mode() != ModeOff && supported(); }
+
+    // One piece of the scene for the rays: a mesh (by key; its positions came with meshCreated) or this frame's own
+    // vertices (transient: skinned peds), a strip of drawCount vertices, placed by `world`
+    struct Instance
+    {
+        uint64_t meshKey = 0;
+        const uint8_t *vertices = nullptr; // transient: the frame's vertex bytes (position first, `stride` apart)
+        uint32_t stride = 0;
+        uint32_t drawCount = 0;
+        float world[12] = {};
+        bool persistent = false; // static world geometry: kept a while after it leaves the view (off-screen shadows)
+    };
+
+    struct Lights
+    {
+        bool valid = false;
+        float dir[3] = {0.0f, 0.5f, 0.8f}; // towards the sun / moon (world, z up)
+        float colour[3] = {};               // 0..255
+        float ambient[3] = {};
+    };
+
+    // The scene target of a frame and how its pixels map to the PS2's (gs_hw.cpp DrawConstants)
+    struct FrameView
+    {
+        rhi::Texture *color = nullptr; // the scene target (may be multisampled)
+        rhi::Texture *depth = nullptr; // its depth (D32F, sampled; the GS depth: larger is nearer, 0 nothing drawn)
+        float targetPs2[2] = {};       // its size in PS2 pixels
+        float pixelOffset = 0.5f;      // rtOrigin.z: geometry moved by this many PS2 pixels
+        float xyOffset[2] = {};        // GS XYOFFSET in pixels (native constants 124 / 125)
+        float zScale = 1.0f / 16777216.0f;
+        // a reference draw for the camera: its window matrix (native constants 0-15) and world matrix
+        float window[16] = {};
+        float world[12] = {};
+        bool haveCamera = false;
+        // the G-buffer replay tested against the scene's own depth (GEQUAL, no writes: each pixel's visible surface
+        // shaded once) - single-sampled scenes; a multisampled one has the replay's own depth (GBuffer::depth)
+        bool replayOnSceneDepth = false;
+        Lights lights;
+        std::vector<Instance> instances;
+    };
+
+    struct GBuffer
+    {
+        rhi::Texture *albedo = nullptr; // RGBA8: texture colour, a 1 lit surface / 0.5 unlit (decal, untextured)
+        rhi::Texture *baked = nullptr;  // RGBA8: the vertex colour (the game's light) / 255, a the fog factor
+        rhi::Texture *normal = nullptr; // RG16F: world normal, octahedral
+        rhi::Texture *depth = nullptr;  // D32F sampled: the replay's own depth
+    };
+
+    // The replay's per-draw constants (gs_draw.hlsl cbuffer RtDraw, b2)
+    struct ReplayConstants
+    {
+        float world[4][4]; // rows (xyz)
+        float camera[4];   // camera position (xyz); w the depth bias (GS Z / 2^24 units) the replay draws with
+    };
+
+    class Lighting
+    {
+    public:
+        virtual ~Lighting() = default;
+        // null when the device has no compute (supported() turns false)
+        static std::unique_ptr<Lighting> create(rhi::Device &device);
+
+        // the renderer's mesh cache, mirrored (positions only, CPU): main thread, as the meshes are made / dropped
+        virtual void meshCreated(uint64_t key, uint32_t stride, uint32_t count, const uint8_t *bytes) = 0;
+        virtual void meshDeleted(uint64_t key) = 0;
+        virtual size_t meshCount() const = 0;
+
+        // Step 2's set-up: the camera from the view (false: no usable camera this frame - skip it), the G-buffer at the
+        // target's size, the replay's constants for a draw
+        virtual bool begin(FrameView &view) = 0;
+        virtual GBuffer gbuffer() = 0;
+        // Does this frame need the G-buffer's draws? Full does (albedo, baked light); Shadows & sky works from the
+        // depth alone, so its replay is only cleared (unless a debug view shows it)
+        virtual bool wantsReplay() const = 0;
+        virtual ReplayConstants replayConstants(const float world[12], float depthBias) const = 0;
+        // Step 3 (outside any pass; leaves none open)
+        virtual void relight(FrameView &view) = 0;
+    };
+}

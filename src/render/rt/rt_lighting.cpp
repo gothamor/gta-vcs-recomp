@@ -1,0 +1,1164 @@
+// See rt_lighting.h (and docs/RAY_TRACED_LIGHTING.md).
+#include "render/rt/rt_lighting.h"
+
+#include "render/rt/rt_bvh.h"
+#include "render/rt/rt_shaders.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace rtl
+{
+    namespace
+    {
+        std::atomic<int> g_mode{ModeOff};
+        std::atomic<int> g_quality{QualityMedium};
+        std::atomic<int> g_original{25};
+        std::atomic<bool> g_supported{true};
+        std::atomic<int> g_debugView{-1}; // -1: VCS_RT_DEBUG
+        std::atomic<float> g_camera[3];
+
+        int envInt(const char *name, int fallback)
+        {
+            const char *e = std::getenv(name);
+            return e && *e ? std::atoi(e) : fallback;
+        }
+
+        using Clock = std::chrono::steady_clock;
+        double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+        // ---- small double-precision matrices (row vectors: v' = v * M) ----------------------------------------------
+        struct M4
+        {
+            double m[4][4] = {};
+        };
+
+        M4 mul(const M4 &a, const M4 &b)
+        {
+            M4 r;
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                {
+                    double s = 0.0;
+                    for (int k = 0; k < 4; ++k)
+                        s += a.m[i][k] * b.m[k][j];
+                    r.m[i][j] = s;
+                }
+            return r;
+        }
+
+        bool invert(const M4 &in, M4 &out)
+        {
+            double a[4][8];
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 8; ++j)
+                    a[i][j] = j < 4 ? in.m[i][j] : (j - 4 == i ? 1.0 : 0.0);
+            for (int c = 0; c < 4; ++c)
+            {
+                int p = c;
+                for (int r = c + 1; r < 4; ++r)
+                    if (std::fabs(a[r][c]) > std::fabs(a[p][c]))
+                        p = r;
+                if (std::fabs(a[p][c]) < 1e-14)
+                    return false;
+                if (p != c)
+                    for (int j = 0; j < 8; ++j)
+                        std::swap(a[p][j], a[c][j]);
+                const double d = 1.0 / a[c][c];
+                for (int j = 0; j < 8; ++j)
+                    a[c][j] *= d;
+                for (int r = 0; r < 4; ++r)
+                    if (r != c && a[r][c] != 0.0)
+                    {
+                        const double f = a[r][c];
+                        for (int j = 0; j < 8; ++j)
+                            a[r][j] -= f * a[c][j];
+                    }
+            }
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                    out.m[i][j] = a[i][j + 4];
+            return true;
+        }
+
+        M4 fromWorld(const float w[12]) // the object -> world rows as a 4x4 (w column 0, 0, 0, 1)
+        {
+            M4 r;
+            for (int i = 0; i < 4; ++i)
+            {
+                for (int k = 0; k < 3; ++k)
+                    r.m[i][k] = w[i * 3 + k];
+                r.m[i][3] = i == 3 ? 1.0 : 0.0;
+            }
+            return r;
+        }
+
+        void transformPoint(const float w[12], const float p[3], float out[3])
+        {
+            for (int k = 0; k < 3; ++k)
+                out[k] = p[0] * w[k] + p[1] * w[3 + k] + p[2] * w[6 + k] + w[9 + k];
+        }
+
+        // ---- the shaders' constants (rt.hlsl cbuffer RtFrame) ----------------------------------------------------
+        struct FrameConstants
+        {
+            float pixelToWorld[16];
+            float worldToPrev[16];
+            float camera[4];
+            float prevCamera[4];
+            float sunDir[4];
+            float sunColour[4];
+            float ambient[4];
+            uint32_t sizes[4];
+            uint32_t params[4];
+            float tune[4];
+            float tune2[4];
+        };
+
+        struct GpuInstance // rt.hlsl Instance
+        {
+            float toObject[12];
+            uint32_t root;
+            uint32_t pad[3];
+        };
+        static_assert(sizeof(GpuInstance) == 64);
+
+        // ---- a pool of fixed-size slots per power-of-two size class (BLAS nodes / triangles) ---------------------
+        class SlotPool
+        {
+        public:
+            explicit SlotPool(uint32_t capacity) : m_capacity(capacity) {}
+            static uint32_t sizeClass(uint32_t n)
+            {
+                uint32_t c = 0;
+                while ((16u << c) < n)
+                    ++c;
+                return c;
+            }
+            // the first item of a run of at least n, or ~0u
+            uint32_t alloc(uint32_t n)
+            {
+                const uint32_t c = sizeClass(n);
+                if (c >= kClasses)
+                    return ~0u;
+                if (!m_free[c].empty())
+                {
+                    const uint32_t at = m_free[c].back();
+                    m_free[c].pop_back();
+                    m_used += 16u << c;
+                    return at;
+                }
+                if (m_top + (16u << c) > m_capacity)
+                    return ~0u;
+                const uint32_t at = m_top;
+                m_top += 16u << c;
+                m_used += 16u << c;
+                return at;
+            }
+            void free(uint32_t at, uint32_t n)
+            {
+                const uint32_t c = sizeClass(n);
+                m_free[c].push_back(at);
+                m_used -= 16u << c;
+            }
+            uint32_t used() const { return m_used; }
+            uint32_t capacity() const { return m_capacity; }
+
+        private:
+            static constexpr uint32_t kClasses = 18; // 16 .. 2M (an object's BLAS: a whole world sector)
+            uint32_t m_capacity, m_top = 0, m_used = 0;
+            std::vector<uint32_t> m_free[kClasses];
+        };
+
+        struct Mesh
+        {
+            std::vector<float> positions; // float3 per vertex, in the mesh's own order
+            // the BLAS (built at the first instance that needs it, for that strip length)
+            bool built = false, failed = false;
+            uint32_t builtCount = 0;
+            uint32_t nodeAt = ~0u, nodeCount = 0, triAt = ~0u, triCount = 0;
+            Aabb bounds;
+            uint64_t lastUsed = 0;
+        };
+
+        // A static object: the world packets drawn with one world matrix (a sector of the world, a building), merged into
+        // one BLAS - the draws share a handful of matrices (a city frame: ~20 for ~300 draws), and one BVH over an
+        // object's triangles is far better than a TLAS over its overlapping packets. Kept while seen in the last
+        // seconds (shadows of what just left the view), its packets with it. Built on the worker thread; packets new
+        // since its last build are traced as their own instances until the next.
+        struct Object
+        {
+            struct Member
+            {
+                uint64_t meshKey;
+                uint32_t drawCount;
+            };
+            float world[12] = {};
+            std::unordered_map<uint64_t, Member> members; // by meshKey ^ drawCount
+            std::unordered_set<uint64_t> built;           // the members in the BLAS
+            uint64_t version = 0, builtVersion = ~0ull;
+            bool building = false;
+            uint32_t nodeAt = ~0u, nodeCount = 0, triAt = ~0u, triCount = 0;
+            Aabb bounds;
+            double seen = 0.0;
+        };
+
+        struct Preset
+        {
+            uint32_t scale;    // traced pixels: 1 per scale x scale block
+            float radius;      // rays only within this distance of the camera
+            float skyRange;    // the sky rays' length
+            uint32_t filterSteps;
+        };
+        Preset preset(int q)
+        {
+            switch (q)
+            {
+            case QualityLow: return {2, 100.0f, 4.0f, 1};
+            case QualityHigh: return {1, 250.0f, 8.0f, 2};
+            case QualityUltra: return {1, 400.0f, 10.0f, 2};
+            default: return {2, 160.0f, 6.0f, 2};
+            }
+        }
+
+        class LightingImpl final : public Lighting
+        {
+        public:
+            explicit LightingImpl(rhi::Device &dev) : m_dev(dev), m_nodes(0), m_tris(0)
+            {
+                m_worker = std::thread([this] { work(); });
+            }
+
+            ~LightingImpl() override
+            {
+                {
+                    std::lock_guard<std::mutex> lock(m_jobMutex);
+                    m_stop = true;
+                }
+                m_jobCv.notify_all();
+                if (m_worker.joinable())
+                    m_worker.join();
+            }
+
+            bool init()
+            {
+                const render::RtShaders &sh = render::rtShaders(m_dev.backend());
+                if (!m_dev.supportsCompute() || !sh.trace[0].data)
+                    return false;
+                const int mb = std::clamp(envInt("VCS_RT_POOL_MB", 96), 16, 2048);
+                // triangles (48 B) and nodes (32 B) in equal numbers, a tenth of each for the frame's transient meshes
+                const uint32_t items = static_cast<uint32_t>((static_cast<uint64_t>(mb) << 20) / 80u);
+                m_transientItems = std::max(16384u, items / 10u);
+                m_staticItems = items - m_transientItems;
+                m_nodes = SlotPool(m_staticItems);
+                m_tris = SlotPool(m_staticItems);
+                rhi::BufferDesc bd;
+                bd.usage = rhi::BufferUsage::Storage;
+                bd.dynamic = false;
+                bd.stride = sizeof(BvhNode);
+                bd.size = static_cast<size_t>(items) * sizeof(BvhNode);
+                bd.name = "rt blas nodes";
+                m_nodeBuffer = m_dev.createBuffer(bd);
+                bd.stride = sizeof(BvhTri);
+                bd.size = static_cast<size_t>(items) * sizeof(BvhTri);
+                bd.name = "rt triangles";
+                m_triBuffer = m_dev.createBuffer(bd);
+                bd.size = sizeof(FrameConstants);
+                bd.usage = rhi::BufferUsage::Constant;
+                bd.dynamic = true;
+                bd.stride = 0;
+                bd.name = "rt frame constants";
+                m_constants = m_dev.createBuffer(bd);
+                m_filterConstants[0] = m_dev.createBuffer(bd);
+                m_filterConstants[1] = m_dev.createBuffer(bd);
+                rhi::ComputePipelineDesc cd;
+                cd.groupSize[0] = cd.groupSize[1] = 8;
+                for (int ms = 0; ms < 2; ++ms)
+                {
+                    cd.compute = sh.trace[ms];
+                    cd.name = "rt trace";
+                    m_trace[ms] = m_dev.createComputePipeline(cd);
+                    cd.compute = sh.temporal[ms];
+                    cd.name = "rt temporal";
+                    m_temporal[ms] = m_dev.createComputePipeline(cd);
+                }
+                cd.compute = sh.filter;
+                cd.name = "rt filter";
+                m_filter = m_dev.createComputePipeline(cd);
+                // the composite: multiply, add, subtract, debug view (alpha kept: the GS's later blends read it)
+                for (int mode = 0; mode < 4; ++mode)
+                    for (int ms = 0; ms < 2; ++ms)
+                    {
+                        rhi::PipelineDesc pd;
+                        pd.vertex = sh.fullscreenVS;
+                        pd.pixel = sh.composite[mode][ms];
+                        pd.topology = rhi::Topology::Triangles;
+                        pd.blend.writeMask = 7;
+                        pd.blend.enable = mode != 3;
+                        if (mode == 0)
+                        {
+                            pd.blend.srcColor = rhi::BlendFactor::Zero;
+                            pd.blend.dstColor = rhi::BlendFactor::SrcColor;
+                        }
+                        else if (mode == 1 || mode == 2)
+                        {
+                            pd.blend.srcColor = rhi::BlendFactor::One;
+                            pd.blend.dstColor = rhi::BlendFactor::One;
+                            pd.blend.colorOp = mode == 1 ? rhi::BlendOp::Add : rhi::BlendOp::ReverseSubtract;
+                        }
+                        pd.name = "rt composite";
+                        m_composite[mode][ms] = m_dev.createPipeline(pd);
+                    }
+                rhi::SamplerDesc sd;
+                sd.filter = rhi::Filter::Linear;
+                m_linear = m_dev.createSampler(sd);
+                bool ok = m_nodeBuffer && m_triBuffer && m_constants && m_filter && m_linear;
+                for (int i = 0; i < 2; ++i)
+                    ok = ok && m_trace[i] && m_temporal[i];
+                for (auto &row : m_composite)
+                    for (auto &p : row)
+                        ok = ok && p;
+                if (!ok)
+                    std::fprintf(stderr, "[rt] the ray-traced lighting could not be set up on this device\n");
+                else
+                    std::fprintf(stderr, "[rt] ray-traced lighting ready (%s): BVH pool %d MB, %u triangles\n",
+                                 rhi::backendName(m_dev.backend()), mb, items);
+                m_log = envInt("VCS_RT_LOG", 0) != 0;
+                return ok;
+            }
+
+            // ---- the mesh mirror ------------------------------------------------------------------------------------
+            void meshCreated(uint64_t key, uint32_t stride, uint32_t count, const uint8_t *bytes) override
+            {
+                if (!bytes || stride < 12 || !count)
+                    return;
+                Mesh &m = m_meshes[key];
+                releaseBlas(m);
+                m.built = m.failed = false;
+                m.positions.resize(static_cast<size_t>(count) * 3u);
+                for (uint32_t i = 0; i < count; ++i)
+                    std::memcpy(&m.positions[i * 3u], bytes + static_cast<size_t>(i) * stride, 12);
+            }
+
+            void meshDeleted(uint64_t key) override
+            {
+                auto it = m_meshes.find(key);
+                if (it == m_meshes.end())
+                    return;
+                releaseBlas(it->second);
+                m_meshes.erase(it);
+            }
+
+            size_t meshCount() const override { return m_meshes.size(); }
+
+            // ---- the frame -----------------------------------------------------------------------------------------
+            bool begin(FrameView &view) override
+            {
+                if (!view.color || !view.depth || !view.haveCamera)
+                    return false;
+                const uint32_t w = view.color->desc().width, h = view.color->desc().height;
+                // the scene's window matrix through the reference draw's world: world -> window (row vectors)
+                M4 win;
+                for (int i = 0; i < 4; ++i)
+                    for (int j = 0; j < 4; ++j)
+                        win.m[i][j] = view.window[i * 4 + j];
+                M4 worldInv;
+                if (!invert(fromWorld(view.world), worldInv))
+                    return false;
+                const M4 cam = mul(worldInv, win);
+                // target pixel (centre +0.5), depth -> the window position (x, y in PS2 pixels, z the GS Z)
+                const double sx = view.targetPs2[0] / static_cast<double>(w), sy = view.targetPs2[1] / static_cast<double>(h);
+                M4 pix;
+                pix.m[0][0] = sx;
+                pix.m[1][1] = sy;
+                pix.m[2][2] = 1.0 / view.zScale;
+                pix.m[3][0] = view.xyOffset[0] - view.pixelOffset;
+                pix.m[3][1] = view.xyOffset[1] - view.pixelOffset;
+                pix.m[3][3] = 1.0;
+                M4 camInv, pixInv;
+                if (!invert(cam, camInv) || !invert(pix, pixInv))
+                    return false;
+                m_pixelToWorld = mul(pix, camInv);
+                m_worldToPixel = mul(cam, pixInv);
+                // the camera: where the window x, y and w are all 0
+                {
+                    double a[3][4];
+                    const int cols[3] = {0, 1, 3};
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        for (int k = 0; k < 3; ++k)
+                            a[r][k] = cam.m[k][cols[r]];
+                        a[r][3] = -cam.m[3][cols[r]];
+                    }
+                    // Cramer
+                    auto det3 = [](double m00, double m01, double m02, double m10, double m11, double m12, double m20, double m21, double m22) {
+                        return m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) + m02 * (m10 * m21 - m11 * m20);
+                    };
+                    const double D = det3(a[0][0], a[0][1], a[0][2], a[1][0], a[1][1], a[1][2], a[2][0], a[2][1], a[2][2]);
+                    if (std::fabs(D) < 1e-20)
+                        return false;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        double c[3][3];
+                        for (int r = 0; r < 3; ++r)
+                            for (int j = 0; j < 3; ++j)
+                                c[r][j] = j == k ? a[r][3] : a[r][j];
+                        m_camera[k] = det3(c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[2][0], c[2][1], c[2][2]) / D;
+                    }
+                }
+                if (!std::isfinite(m_camera[0] + m_camera[1] + m_camera[2]))
+                    return false;
+                ensureTargets(w, h);
+                return true;
+            }
+
+            bool wantsReplay() const override
+            {
+                const int v = debugView();
+                return mode() == ModeFull || (v >= 3 && v <= 6);
+            }
+
+            GBuffer gbuffer() override
+            {
+                GBuffer g;
+                g.albedo = m_albedo.get();
+                g.baked = m_baked.get();
+                g.normal = m_normal.get();
+                g.depth = m_gbDepth.get();
+                return g;
+            }
+
+            ReplayConstants replayConstants(const float world[12], float depthBias) const override
+            {
+                ReplayConstants c{};
+                for (int r = 0; r < 4; ++r)
+                    for (int k = 0; k < 3; ++k)
+                        c.world[r][k] = world[r * 3 + k];
+                for (int k = 0; k < 3; ++k)
+                    c.camera[k] = static_cast<float>(m_camera[k]);
+                c.camera[3] = depthBias;
+                return c;
+            }
+
+            void relight(FrameView &view) override
+            {
+                const auto t0 = Clock::now();
+                ++m_frame;
+                const Preset ps = preset(quality());
+                const uint32_t w = view.color->desc().width, h = view.color->desc().height;
+                const bool ms = view.depth->desc().samples > 1u;
+                buildScene(view, ps);
+                const double sceneMs = msSince(t0);
+
+                // ---- constants ----
+                FrameConstants fc{};
+                for (int i = 0; i < 4; ++i)
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        fc.pixelToWorld[i * 4 + j] = static_cast<float>(m_pixelToWorld.m[i][j]);
+                        fc.worldToPrev[i * 4 + j] = static_cast<float>(m_havePrev ? m_prevWorldToPixel.m[i][j] : m_worldToPixel.m[i][j]);
+                    }
+                for (int k = 0; k < 3; ++k)
+                {
+                    fc.camera[k] = static_cast<float>(m_camera[k]);
+                    fc.prevCamera[k] = static_cast<float>(m_havePrev ? m_prevCamera[k] : m_camera[k]);
+                }
+                fc.camera[3] = ps.radius;
+                lightConstants(view.lights, fc);
+                fc.ambient[3] = ps.skyRange;
+                const uint32_t tw = (w + ps.scale - 1u) / ps.scale, th = (h + ps.scale - 1u) / ps.scale;
+                fc.sizes[0] = w;
+                fc.sizes[1] = h;
+                fc.sizes[2] = tw;
+                fc.sizes[3] = th;
+                fc.params[0] = static_cast<uint32_t>(m_frame);
+                fc.params[1] = ps.scale;
+                fc.params[2] = view.depth->desc().samples;
+                const int debug = debugView();
+                fc.params[3] = static_cast<uint32_t>(debug);
+                fc.tune[0] = 0.85f;                                  // sky occlusion strength
+                fc.tune[1] = static_cast<float>(originalLight()) / 100.0f;
+                fc.tune[2] = static_cast<float>(mode());
+                fc.tune[3] = 4.0f / 16777216.0f;                     // depth tolerance: 4 Z24 units
+                fc.tune2[0] = 10.0f;                                 // history samples: sun (moves with cars, peds)
+                fc.tune2[1] = 20.0f;                                 // ... sky
+                fc.tune2[2] = 1.0f;
+                fc.tune2[3] = 0.04f;                                 // ray bias (world units, grows with distance)
+                m_dev.updateBuffer(*m_constants, &fc, sizeof(fc));
+                ensureTraceTargets(tw, th);
+
+                // ---- rays, history, filter ----
+                m_dev.pushMarker("rt lighting");
+                rhi::ComputeBindings b;
+                b.constants[0] = m_constants.get();
+                b.textures[0] = view.depth;
+                b.textures[1] = m_albedo.get();
+                b.textures[2] = m_baked.get();
+                b.textures[3] = m_normal.get();
+                rhi::Texture *gbDepth = view.replayOnSceneDepth ? view.depth : m_gbDepth.get();
+                b.textures[4] = gbDepth;
+                b.buffers[0] = m_nodeBuffer.get();
+                b.buffers[1] = m_triBuffer.get();
+                b.buffers[2] = m_instBuffer.get();
+                b.buffers[3] = m_tlasBuffer.get();
+                b.storageTextures[0] = m_traced.get();
+                const uint32_t gx = (tw + 7u) / 8u, gy = (th + 7u) / 8u;
+                m_dev.pushMarker("rt trace");
+                m_dev.dispatch(*m_trace[ms ? 1 : 0], b, gx, gy);
+                m_dev.popMarker();
+                rhi::ComputeBindings t = b;
+                t.storageTextures[0] = nullptr;
+                t.textures[5] = m_traced.get();
+                t.textures[6] = m_history[m_historyIndex ^ 1].get();
+                t.samplers[0] = m_linear.get();
+                t.storageTextures[1] = m_history[m_historyIndex].get();
+                m_dev.pushMarker("rt temporal");
+                m_dev.dispatch(*m_temporal[ms ? 1 : 0], t, gx, gy);
+                m_dev.popMarker();
+                rhi::Texture *src = m_history[m_historyIndex].get();
+                m_historyIndex ^= 1;
+                m_dev.pushMarker("rt filter");
+                for (uint32_t i = 0; i < ps.filterSteps; ++i)
+                {
+                    FrameConstants f2 = fc;
+                    f2.tune2[2] = static_cast<float>(1u << i);
+                    m_dev.updateBuffer(*m_filterConstants[i & 1], &f2, sizeof(f2));
+                    rhi::ComputeBindings fb;
+                    fb.constants[0] = m_filterConstants[i & 1].get();
+                    fb.textures[5] = src;
+                    fb.storageTextures[2] = m_filtered[i & 1].get();
+                    m_dev.dispatch(*m_filter, fb, gx, gy);
+                    src = m_filtered[i & 1].get();
+                }
+                m_dev.popMarker();
+
+                // ---- the composite into the scene target ----
+                rhi::PassDesc pass;
+                pass.color = view.color;
+                pass.name = "rt composite";
+                m_dev.beginPass(pass);
+                m_dev.setConstants(0, *m_constants);
+                m_dev.setTexture(0, view.depth, nullptr);
+                m_dev.setTexture(1, m_albedo.get(), nullptr);
+                m_dev.setTexture(2, m_baked.get(), nullptr);
+                m_dev.setTexture(3, m_normal.get(), nullptr);
+                m_dev.setTexture(4, gbDepth, nullptr);
+                m_dev.setTexture(5, src, nullptr);
+                auto composite = [&](int k) {
+                    m_dev.setPipeline(*m_composite[k][ms ? 1 : 0]);
+                    m_dev.draw(3, 0);
+                };
+                if (debug > 0)
+                    composite(3);
+                else
+                {
+                    composite(0);
+                    if (mode() == ModeFull)
+                    {
+                        composite(1);
+                        composite(2);
+                    }
+                }
+                m_dev.endPass();
+                m_dev.popMarker();
+
+                for (int k = 0; k < 3; ++k)
+                    g_camera[k].store(static_cast<float>(m_camera[k]), std::memory_order_relaxed);
+                m_prevWorldToPixel = m_worldToPixel;
+                for (int k = 0; k < 3; ++k)
+                    m_prevCamera[k] = m_camera[k];
+                m_havePrev = true;
+                if (m_log)
+                {
+                    m_statScene += sceneMs;
+                    m_statTotal += msSince(t0);
+                    ++m_statFrames;
+                    if (Clock::now() - m_statAt > std::chrono::seconds(5))
+                    {
+                        m_statAt = Clock::now();
+                        std::fprintf(stderr, "[rt] this frame's draws: %zu, %zu world matrices (the most draws on one: %u)\n",
+                                     view.instances.size(), m_lastMatrices, m_lastBiggest);
+                        std::fprintf(stderr, "[rt] %llu frames: %zu instances (%zu objects), %zu meshes, %u BLAS built, BVH pool %u / %u "
+                                             "triangles, CPU %.2f ms scene + %.2f ms submit per frame; camera %.1f %.1f %.1f; sun %.2f %.2f %.2f\n",
+                                     static_cast<unsigned long long>(m_statFrames), m_lastInstances, m_objects.size(), m_meshes.size(),
+                                     m_statBuilt, m_tris.used(), m_tris.capacity(), m_statScene / m_statFrames,
+                                     (m_statTotal - m_statScene) / m_statFrames, m_camera[0], m_camera[1], m_camera[2], fc.sunDir[0],
+                                     fc.sunDir[1], fc.sunDir[2]);
+                        m_statScene = m_statTotal = 0.0;
+                        m_statFrames = 0;
+                        m_statBuilt = 0;
+                    }
+                }
+            }
+
+        private:
+            void lightConstants(const Lights &in, FrameConstants &fc)
+            {
+                if (in.valid)
+                    m_lights = in;
+                const Lights &L = m_lights;
+                float d[3] = {L.dir[0], L.dir[1], L.dir[2]};
+                // night: the game's light 0 points below the horizon; its opposite stands for the moon
+                if (d[2] < 0.0f)
+                    for (float &v : d)
+                        v = -v;
+                // never flatter than ~15 degrees (endless shadows at dawn / dusk)
+                const float minZ = 0.26f;
+                const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if (len > 1e-6f)
+                    for (float &v : d)
+                        v /= len;
+                else
+                    d[0] = 0.0f, d[1] = 0.0f, d[2] = 1.0f;
+                if (d[2] < minZ)
+                {
+                    const float h = std::sqrt(std::max(1e-6f, d[0] * d[0] + d[1] * d[1]));
+                    const float s = std::sqrt(1.0f - minZ * minZ) / h;
+                    d[0] *= s;
+                    d[1] *= s;
+                    d[2] = minZ;
+                }
+                for (int k = 0; k < 3; ++k)
+                {
+                    fc.sunDir[k] = d[k];
+                    fc.sunColour[k] = L.colour[k];
+                    fc.ambient[k] = L.ambient[k];
+                }
+                fc.sunDir[3] = 0.99985f; // a cone of ~1 degree: soft shadow edges
+                fc.sunColour[3] = (L.colour[0] + L.colour[1] + L.colour[2]) > 10.0f ? 1.0f : 0.0f;
+            }
+
+            rhi::Texture *makeTarget(std::unique_ptr<rhi::Texture> &t, uint32_t w, uint32_t h, rhi::Format f, uint32_t usage, const char *name)
+            {
+                if (!t || t->desc().width != w || t->desc().height != h)
+                {
+                    rhi::TextureDesc d;
+                    d.width = w;
+                    d.height = h;
+                    d.format = f;
+                    d.usage = usage;
+                    d.name = name;
+                    t = m_dev.createTexture(d);
+                    m_reset = true;
+                }
+                return t.get();
+            }
+
+            void ensureTargets(uint32_t w, uint32_t h)
+            {
+                const uint32_t rt = rhi::UsageRenderTarget | rhi::UsageSampled;
+                makeTarget(m_albedo, w, h, rhi::Format::RGBA8, rt, "rt gbuffer albedo");
+                makeTarget(m_baked, w, h, rhi::Format::RGBA8, rt, "rt gbuffer baked");
+                makeTarget(m_normal, w, h, rhi::Format::RG16F, rt, "rt gbuffer normal");
+                makeTarget(m_gbDepth, w, h, rhi::Format::D32F, rhi::UsageDepth | rhi::UsageSampled, "rt gbuffer depth");
+            }
+
+            void ensureTraceTargets(uint32_t tw, uint32_t th)
+            {
+                const uint32_t st = rhi::UsageStorage | rhi::UsageSampled;
+                makeTarget(m_traced, tw, th, rhi::Format::RGBA16F, st, "rt traced");
+                makeTarget(m_history[0], tw, th, rhi::Format::RGBA16F, st, "rt history 0");
+                makeTarget(m_history[1], tw, th, rhi::Format::RGBA16F, st, "rt history 1");
+                makeTarget(m_filtered[0], tw, th, rhi::Format::RGBA16F, st, "rt filtered 0");
+                makeTarget(m_filtered[1], tw, th, rhi::Format::RGBA16F, st, "rt filtered 1");
+                if (m_reset)
+                {
+                    // the history starts empty (w = 0 samples): cs_temporal takes nothing from it
+                    std::vector<uint16_t> zeros(static_cast<size_t>(tw) * th * 4u, 0);
+                    m_dev.updateTexture(*m_history[0], 0, 0, tw, th, zeros.data());
+                    m_dev.updateTexture(*m_history[1], 0, 0, tw, th, zeros.data());
+                    m_reset = false;
+                }
+            }
+
+            // ---- object BLASes, built on the worker ----------------------------------------------------------------
+            struct Job
+            {
+                uint64_t key = 0, version = 0;
+                std::vector<float> tris9;
+                std::vector<uint64_t> members;
+            };
+            struct Done
+            {
+                uint64_t key = 0, version = 0;
+                Blas blas;
+                std::vector<uint64_t> members;
+                bool ok = false;
+            };
+
+            void work()
+            {
+                for (;;)
+                {
+                    Job job;
+                    {
+                        std::unique_lock<std::mutex> lock(m_jobMutex);
+                        m_jobCv.wait(lock, [this] { return m_stop || !m_jobs.empty(); });
+                        if (m_stop)
+                            return;
+                        job = std::move(m_jobs.front());
+                        m_jobs.pop_front();
+                    }
+                    Done done;
+                    done.key = job.key;
+                    done.version = job.version;
+                    done.members = std::move(job.members);
+                    done.ok = buildBlas(job.tris9, done.blas);
+                    std::lock_guard<std::mutex> lock(m_jobMutex);
+                    m_done.push_back(std::move(done));
+                }
+            }
+
+            static uint64_t matrixKey(const float w[12])
+            {
+                uint64_t h = 0xCBF29CE484222325ull;
+                for (int i = 0; i < 12; ++i) // to a millimetre: the same object before and after a world cell change
+                    h = (h ^ static_cast<uint64_t>(std::llround(static_cast<double>(w[i]) * 1024.0))) * 0x100000001B3ull;
+                return h;
+            }
+
+            void freeSlots(uint32_t &nodeAt, uint32_t &nodeCount, uint32_t &triAt, uint32_t &triCount)
+            {
+                if (nodeAt != ~0u)
+                    m_nodes.free(nodeAt, nodeCount);
+                if (triAt != ~0u)
+                    m_tris.free(triAt, triCount);
+                nodeAt = triAt = ~0u;
+                nodeCount = triCount = 0;
+            }
+
+            // finished builds into the pool
+            void takeBuilds()
+            {
+                std::vector<Done> done;
+                {
+                    std::lock_guard<std::mutex> lock(m_jobMutex);
+                    done.swap(m_done);
+                }
+                for (Done &d : done)
+                {
+                    --m_jobsInFlight;
+                    auto it = m_objects.find(d.key);
+                    if (it == m_objects.end())
+                        continue;
+                    Object &o = it->second;
+                    o.building = false;
+                    if (!d.ok)
+                        continue;
+                    uint32_t nodeAt, triAt;
+                    if (!reserve(static_cast<uint32_t>(d.blas.nodes.size()), static_cast<uint32_t>(d.blas.tris.size()), nodeAt, triAt))
+                        continue;
+                    freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
+                    relocate(d.blas.nodes, nodeAt, triAt);
+                    m_dev.updateBufferRange(*m_nodeBuffer, static_cast<size_t>(nodeAt) * sizeof(BvhNode), d.blas.nodes.data(),
+                                            d.blas.nodes.size() * sizeof(BvhNode));
+                    m_dev.updateBufferRange(*m_triBuffer, static_cast<size_t>(triAt) * sizeof(BvhTri), d.blas.tris.data(),
+                                            d.blas.tris.size() * sizeof(BvhTri));
+                    o.nodeAt = nodeAt;
+                    o.nodeCount = static_cast<uint32_t>(d.blas.nodes.size());
+                    o.triAt = triAt;
+                    o.triCount = static_cast<uint32_t>(d.blas.tris.size());
+                    o.bounds = d.blas.bounds;
+                    o.built.clear();
+                    o.built.insert(d.members.begin(), d.members.end());
+                    o.builtVersion = d.version;
+                    ++m_statObjects;
+                }
+            }
+
+            // an object's triangles to the worker (its members' meshes, all in the object's space)
+            void submitBuild(uint64_t key, Object &o)
+            {
+                Job job;
+                job.key = key;
+                job.version = o.version;
+                std::vector<float> one;
+                for (const auto &[mk, m] : o.members)
+                {
+                    auto mesh = m_meshes.find(m.meshKey);
+                    if (mesh == m_meshes.end())
+                        continue;
+                    const uint32_t n = std::min<uint32_t>(m.drawCount, static_cast<uint32_t>(mesh->second.positions.size() / 3u));
+                    stripTriangles(reinterpret_cast<const uint8_t *>(mesh->second.positions.data()), 12, n, one);
+                    job.tris9.insert(job.tris9.end(), one.begin(), one.end());
+                    job.members.push_back(mk);
+                }
+                if (job.tris9.empty())
+                    return;
+                o.building = true;
+                ++m_jobsInFlight;
+                {
+                    std::lock_guard<std::mutex> lock(m_jobMutex);
+                    m_jobs.push_back(std::move(job));
+                }
+                m_jobCv.notify_one();
+            }
+
+            void releaseBlas(Mesh &m)
+            {
+                if (m.nodeAt != ~0u)
+                    m_nodes.free(m.nodeAt, m.nodeCount);
+                if (m.triAt != ~0u)
+                    m_tris.free(m.triAt, m.triCount);
+                m.nodeAt = m.triAt = ~0u;
+                m.nodeCount = m.triCount = 0;
+                m.built = false;
+            }
+
+            // Space for n nodes / triangles: the least recently used BLASes go until there is
+            bool reserve(uint32_t nodes, uint32_t tris, uint32_t &nodeAt, uint32_t &triAt)
+            {
+                for (int attempt = 0; attempt < 2; ++attempt)
+                {
+                    nodeAt = m_nodes.alloc(nodes);
+                    triAt = nodeAt != ~0u ? m_tris.alloc(tris) : ~0u;
+                    if (nodeAt != ~0u && triAt != ~0u)
+                        return true;
+                    if (nodeAt != ~0u)
+                        m_nodes.free(nodeAt, nodes);
+                    // evict a quarter of the built BLASes not used this frame, oldest first
+                    std::vector<std::pair<uint64_t, Mesh *>> byAge;
+                    for (auto &[key, m] : m_meshes)
+                        if (m.built && m.lastUsed + 1 < m_frame)
+                            byAge.push_back({m.lastUsed, &m});
+                    if (byAge.empty())
+                        return false;
+                    std::sort(byAge.begin(), byAge.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                    const size_t n = std::max<size_t>(1, byAge.size() / 4);
+                    for (size_t i = 0; i < n; ++i)
+                        releaseBlas(*byAge[i].second);
+                }
+                return false;
+            }
+
+            // the mesh's BLAS in the pool (built now if it isn't; false: it can't be)
+            bool ensureBlas(Mesh &m, uint32_t drawCount)
+            {
+                m.lastUsed = m_frame;
+                if (m.built && m.builtCount == drawCount)
+                    return true;
+                if (m.failed && m.builtCount == drawCount)
+                    return false;
+                if (m_buildBudget <= 0)
+                    return false; // next frame
+                releaseBlas(m);
+                m.builtCount = drawCount;
+                const uint32_t n = std::min<uint32_t>(drawCount, static_cast<uint32_t>(m.positions.size() / 3u));
+                stripTriangles(reinterpret_cast<const uint8_t *>(m.positions.data()), 12, n, m_tris9);
+                Blas blas;
+                if (!buildBlas(m_tris9, blas))
+                {
+                    m.failed = true;
+                    return false;
+                }
+                uint32_t nodeAt, triAt;
+                if (!reserve(static_cast<uint32_t>(blas.nodes.size()), static_cast<uint32_t>(blas.tris.size()), nodeAt, triAt))
+                    return false;
+                relocate(blas.nodes, nodeAt, triAt);
+                m_dev.updateBufferRange(*m_nodeBuffer, static_cast<size_t>(nodeAt) * sizeof(BvhNode), blas.nodes.data(),
+                                        blas.nodes.size() * sizeof(BvhNode));
+                m_dev.updateBufferRange(*m_triBuffer, static_cast<size_t>(triAt) * sizeof(BvhTri), blas.tris.data(),
+                                        blas.tris.size() * sizeof(BvhTri));
+                m.nodeAt = nodeAt;
+                m.nodeCount = static_cast<uint32_t>(blas.nodes.size());
+                m.triAt = triAt;
+                m.triCount = static_cast<uint32_t>(blas.tris.size());
+                m.bounds = blas.bounds;
+                m.built = true;
+                m.failed = false;
+                --m_buildBudget;
+                ++m_statBuilt;
+                return true;
+            }
+
+            static bool toObject(const float w[12], float out[12])
+            {
+                M4 inv;
+                if (!invert(fromWorld(w), inv))
+                    return false;
+                // object = world * inv (row vector): row k of the shader's matrix is column k of inv
+                for (int k = 0; k < 3; ++k)
+                {
+                    out[k * 4 + 0] = static_cast<float>(inv.m[0][k]);
+                    out[k * 4 + 1] = static_cast<float>(inv.m[1][k]);
+                    out[k * 4 + 2] = static_cast<float>(inv.m[2][k]);
+                    out[k * 4 + 3] = static_cast<float>(inv.m[3][k]);
+                }
+                return true;
+            }
+
+            static Aabb worldBounds(const Aabb &b, const float w[12])
+            {
+                Aabb out;
+                for (int c = 0; c < 8; ++c)
+                {
+                    const float p[3] = {(c & 1) ? b.hi[0] : b.lo[0], (c & 2) ? b.hi[1] : b.lo[1], (c & 4) ? b.hi[2] : b.lo[2]};
+                    float q[3];
+                    transformPoint(w, p, q);
+                    out.grow(q);
+                }
+                return out;
+            }
+
+            float distanceTo(const Aabb &b) const
+            {
+                double d2 = 0.0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const double v = m_camera[k] < b.lo[k] ? b.lo[k] - m_camera[k] : m_camera[k] > b.hi[k] ? m_camera[k] - b.hi[k] : 0.0;
+                    d2 += v * v;
+                }
+                return static_cast<float>(std::sqrt(d2));
+            }
+
+            static uint64_t placementKey(uint64_t meshKey, const float w[12])
+            {
+                uint64_t h = meshKey ^ 0x9E3779B97F4A7C15ull;
+                uint32_t bits[12];
+                std::memcpy(bits, w, sizeof(bits));
+                for (uint32_t b : bits)
+                    h = (h ^ b) * 0x100000001B3ull;
+                return h;
+            }
+
+            void addInstance(const float world[12], uint32_t root, const Aabb &objectBounds, float radius)
+            {
+                const Aabb wb = worldBounds(objectBounds, world);
+                if (!wb.valid() || distanceTo(wb) > radius)
+                    return;
+                GpuInstance gi{};
+                if (!toObject(world, gi.toObject))
+                    return;
+                gi.root = root;
+                m_gpuInstances.push_back(gi);
+                m_instanceBoxes.push_back(wb);
+            }
+
+            void buildScene(FrameView &view, const Preset &ps)
+            {
+                m_gpuInstances.clear();
+                m_instanceBoxes.clear();
+                m_buildBudget = 400; // BLAS builds a frame at most (a burst after a teleport spreads over frames)
+                takeBuilds();
+                const double now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+                // the transient meshes (skinned peds): built every frame into the pool's tail
+                m_transientNodes.clear();
+                m_transientTris.clear();
+                std::unordered_set<uint64_t> placed;
+                for (const Instance &in : view.instances)
+                {
+                    if (!in.meshKey)
+                    {
+                        if (!in.vertices || in.stride < 12)
+                            continue;
+                        // within reach: the first vertex is enough to tell
+                        float p[3], q[3];
+                        std::memcpy(p, in.vertices, 12);
+                        transformPoint(in.world, p, q);
+                        const double dx = q[0] - m_camera[0], dy = q[1] - m_camera[1], dz = q[2] - m_camera[2];
+                        if (dx * dx + dy * dy + dz * dz > 60.0 * 60.0)
+                            continue;
+                        stripTriangles(in.vertices, in.stride, in.drawCount, m_tris9);
+                        Blas blas;
+                        if (!buildBlas(m_tris9, blas))
+                            continue;
+                        const uint32_t nodeAt = m_staticItems + static_cast<uint32_t>(m_transientNodes.size());
+                        const uint32_t triAt = m_staticItems + static_cast<uint32_t>(m_transientTris.size());
+                        if (m_transientNodes.size() + blas.nodes.size() > m_transientItems ||
+                            m_transientTris.size() + blas.tris.size() > m_transientItems)
+                            continue;
+                        relocate(blas.nodes, nodeAt, triAt);
+                        m_transientNodes.insert(m_transientNodes.end(), blas.nodes.begin(), blas.nodes.end());
+                        m_transientTris.insert(m_transientTris.end(), blas.tris.begin(), blas.tris.end());
+                        addInstance(in.world, nodeAt, blas.bounds, ps.radius);
+                        continue;
+                    }
+                    auto it = m_meshes.find(in.meshKey);
+                    if (it == m_meshes.end())
+                        continue;
+                    if (in.persistent) // static: a member of its object
+                    {
+                        const uint64_t ok = matrixKey(in.world);
+                        Object &o = m_objects[ok];
+                        if (o.members.empty())
+                            std::memcpy(o.world, in.world, sizeof(o.world));
+                        o.seen = now;
+                        const uint64_t mk = in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52);
+                        if (o.members.try_emplace(mk, Object::Member{in.meshKey, in.drawCount}).second)
+                            ++o.version;
+                        continue;
+                    }
+                    const uint64_t pk = placementKey(in.meshKey, in.world);
+                    if (!placed.insert(pk).second)
+                        continue; // the same packet at the same place (drawn twice)
+                    Mesh &m = it->second;
+                    if (ensureBlas(m, in.drawCount))
+                        addInstance(in.world, m.nodeAt, m.bounds, ps.radius);
+                }
+                // the static objects seen in the last seconds (also those behind the camera, off to the side)
+                const double keep = 10.0;
+                for (auto it = m_objects.begin(); it != m_objects.end();)
+                {
+                    Object &o = it->second;
+                    if (now - o.seen > keep && !o.building)
+                    {
+                        freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
+                        it = m_objects.erase(it);
+                        continue;
+                    }
+                    if (o.nodeAt != ~0u)
+                        addInstance(o.world, o.nodeAt, o.bounds, ps.radius);
+                    // packets not in its BLAS yet: on their own
+                    for (const auto &[mk, m] : o.members)
+                        if (!o.built.count(mk))
+                        {
+                            auto mesh = m_meshes.find(m.meshKey);
+                            if (mesh != m_meshes.end() && ensureBlas(mesh->second, m.drawCount))
+                                addInstance(o.world, mesh->second.nodeAt, mesh->second.bounds, ps.radius);
+                        }
+                    if (o.version != o.builtVersion && !o.building && m_jobsInFlight < 2)
+                        submitBuild(it->first, o);
+                    ++it;
+                }
+                if (!m_transientNodes.empty())
+                {
+                    m_dev.updateBufferRange(*m_nodeBuffer, static_cast<size_t>(m_staticItems) * sizeof(BvhNode), m_transientNodes.data(),
+                                            m_transientNodes.size() * sizeof(BvhNode));
+                    m_dev.updateBufferRange(*m_triBuffer, static_cast<size_t>(m_staticItems) * sizeof(BvhTri), m_transientTris.data(),
+                                            m_transientTris.size() * sizeof(BvhTri));
+                }
+                // the TLAS over the instances (leaves of up to 2)
+                Bvh tlas;
+                buildBvh(m_instanceBoxes, 2, tlas);
+                if (tlas.nodes.empty()) // nothing to hit: a root leaf with no instances and an empty box
+                {
+                    BvhNode empty{};
+                    for (int k = 0; k < 3; ++k)
+                        empty.bmin[k] = 1e30f, empty.bmax[k] = -1e30f;
+                    empty.b = kLeaf;
+                    tlas.nodes.push_back(empty);
+                }
+                std::vector<GpuInstance> ordered(m_gpuInstances.size());
+                for (size_t i = 0; i < ordered.size(); ++i)
+                    ordered[i] = m_gpuInstances[tlas.order[i]];
+                m_lastInstances = ordered.size();
+                if (m_log)
+                {
+                    std::unordered_map<uint64_t, uint32_t> byMatrix;
+                    for (const Instance &in : view.instances)
+                        ++byMatrix[placementKey(0, in.world)];
+                    uint32_t biggest = 0;
+                    for (auto &[k, n] : byMatrix)
+                        biggest = std::max(biggest, n);
+                    m_lastMatrices = byMatrix.size();
+                    m_lastBiggest = biggest;
+                }
+                upload(m_instBuffer, sizeof(GpuInstance), ordered.data(), ordered.size(), "rt instances");
+                upload(m_tlasBuffer, sizeof(BvhNode), tlas.nodes.data(), tlas.nodes.size(), "rt tlas");
+            }
+
+            // A per-frame structured buffer, grown in steps (the shader follows the TLAS from its root: the tail is never read)
+            void upload(std::unique_ptr<rhi::Buffer> &buf, size_t stride, const void *data, size_t count, const char *name)
+            {
+                const size_t bytes = std::max<size_t>(count, 1) * stride;
+                if (!buf || buf->desc().size < bytes)
+                {
+                    rhi::BufferDesc bd;
+                    bd.usage = rhi::BufferUsage::Storage;
+                    bd.dynamic = true;
+                    bd.stride = static_cast<uint32_t>(stride);
+                    bd.size = std::max<size_t>(bytes + bytes / 2, 4096 * stride);
+                    bd.name = name;
+                    buf = m_dev.createBuffer(bd);
+                }
+                if (count)
+                    m_dev.updateBuffer(*buf, data, count * stride);
+                else
+                {
+                    std::vector<uint8_t> zero(stride, 0);
+                    m_dev.updateBuffer(*buf, zero.data(), stride);
+                }
+            }
+
+            rhi::Device &m_dev;
+            uint64_t m_frame = 0;
+            bool m_log = false;
+            std::unordered_map<uint64_t, Mesh> m_meshes;
+            std::unordered_map<uint64_t, Object> m_objects;
+            std::thread m_worker;
+            std::mutex m_jobMutex;
+            std::condition_variable m_jobCv;
+            std::deque<Job> m_jobs;
+            std::vector<Done> m_done;
+            bool m_stop = false;
+            int m_jobsInFlight = 0;
+            uint32_t m_statObjects = 0;
+            SlotPool m_nodes, m_tris;
+            uint32_t m_staticItems = 0, m_transientItems = 0;
+            int m_buildBudget = 0;
+            std::vector<float> m_tris9;
+            std::vector<BvhNode> m_transientNodes;
+            std::vector<BvhTri> m_transientTris;
+            std::vector<GpuInstance> m_gpuInstances;
+            std::vector<Aabb> m_instanceBoxes;
+            std::unique_ptr<rhi::Buffer> m_nodeBuffer, m_triBuffer, m_instBuffer, m_tlasBuffer, m_constants, m_filterConstants[2];
+            std::unique_ptr<rhi::Pipeline> m_trace[2], m_temporal[2], m_filter, m_composite[4][2];
+            std::unique_ptr<rhi::Sampler> m_linear;
+            std::unique_ptr<rhi::Texture> m_albedo, m_baked, m_normal, m_gbDepth;
+            std::unique_ptr<rhi::Texture> m_traced, m_history[2], m_filtered[2];
+            int m_historyIndex = 0;
+            bool m_reset = true;
+            Lights m_lights;
+            M4 m_pixelToWorld, m_worldToPixel, m_prevWorldToPixel;
+            double m_camera[3] = {}, m_prevCamera[3] = {};
+            bool m_havePrev = false;
+            // VCS_RT_LOG
+            size_t m_lastInstances = 0, m_lastMatrices = 0;
+            uint32_t m_lastBiggest = 0;
+            uint32_t m_statBuilt = 0;
+            double m_statScene = 0.0, m_statTotal = 0.0;
+            uint64_t m_statFrames = 0;
+            Clock::time_point m_statAt = Clock::now();
+        };
+    }
+
+    void setMode(int m) { g_mode.store(std::clamp(m, 0, 2), std::memory_order_relaxed); }
+    int mode() { return g_mode.load(std::memory_order_relaxed); }
+    void setQuality(int q) { g_quality.store(std::clamp(q, 0, 3), std::memory_order_relaxed); }
+    int quality() { return g_quality.load(std::memory_order_relaxed); }
+    void setOriginalLight(int p) { g_original.store(std::clamp(p, 0, 100), std::memory_order_relaxed); }
+    int originalLight() { return g_original.load(std::memory_order_relaxed); }
+    bool supported() { return g_supported.load(std::memory_order_relaxed); }
+    void lastCamera(float out[3])
+    {
+        for (int k = 0; k < 3; ++k)
+            out[k] = g_camera[k].load(std::memory_order_relaxed);
+    }
+    void setDebugView(int v) { g_debugView.store(std::clamp(v, 0, 6), std::memory_order_relaxed); }
+    int debugView()
+    {
+        const int v = g_debugView.load(std::memory_order_relaxed);
+        return v >= 0 ? v : std::clamp(envInt("VCS_RT_DEBUG", 0), 0, 6);
+    }
+
+    std::unique_ptr<Lighting> Lighting::create(rhi::Device &device)
+    {
+        auto l = std::make_unique<LightingImpl>(device);
+        const bool ok = device.backend() != rhi::Backend::Null && l->init();
+        g_supported.store(ok, std::memory_order_relaxed);
+        if (!ok)
+            return nullptr;
+        return l;
+    }
+}

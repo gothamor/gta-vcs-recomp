@@ -3,8 +3,10 @@
 //
 // - D3D's Y-up NDC through a negative viewport height; depth 0..1 in both; pixel centres at +0.5 in both.
 // - Bindings follow the D3D registers (tools/hlsl_spirv.py): cbuffer bN -> binding N, texture tN -> 16 + N, sampler
-//   sN -> 32 + N, one push-descriptor set. Unbound slots read zeros (a 1x1 black texture, a zero buffer), as D3D's
-//   null views do; so does a texture that is also the pass's target (D3D unbinds it).
+//   sN -> 32 + N, uN -> 48 + N, one push-descriptor set (StructuredBuffer t8..t13: storage buffers at 24..29; compute
+//   pipelines have a layout of their own: storage images u0..u3, storage buffers u4..u7, samplers s0..s3 only - the
+//   push-descriptor limit is 32). Unbound slots read zeros (a 1x1 black texture, a zero buffer), as D3D's null views
+//   do; so does a texture that is also the pass's target (D3D unbinds it).
 // - State (pipeline, buffers, textures, viewport, scissor) stays set across draws and passes, as in D3D11; beginPass
 //   unbinds the textures and resets the viewport and scissor to the target.
 // - Dynamic buffers rewritten whole (WRITE_DISCARD): each update takes a new slice of the frame's upload ring, so
@@ -59,12 +61,17 @@ namespace rhi
         constexpr uint32_t kTextureSlots = 8;    // t0..t7 / s0..s7 (beginPass unbinds 8, as rhi_d3d11.cpp)
         constexpr uint32_t kTextureBinding = 16; // tools/hlsl_spirv.py
         constexpr uint32_t kSamplerBinding = 32;
+        constexpr uint32_t kBufferSlots = 6;      // StructuredBuffer t8..t13 (rhi::ComputeBindings::kBuffers)
+        constexpr uint32_t kBufferBinding = 24;   // = kTextureBinding + 8
+        constexpr uint32_t kStorageBinding = 48;  // uN
+        constexpr uint32_t kComputeSamplers = 4;  // rhi::ComputeBindings::kSamplers
         constexpr VkDeviceSize kRingChunk = 8u << 20;
         constexpr VkDeviceSize kRingAlign = 256; // >= minUniformBufferOffsetAlignment everywhere
         // who reads a buffer the RHI updates by a copy: vertex / index input, constants in both shader stages
         constexpr VkPipelineStageFlags2 kBufferReaders = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        constexpr VkAccessFlags2 kBufferReads = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
+                                                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        constexpr VkAccessFlags2 kBufferReads = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+                                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
 
         // PS2X_RHI_LOG_MEMORY=1: every device memory allocation / free VMA makes, with its size and the time it took
         // (block churn while driving: a new block is a driver buffer made, cleared and mapped on the calling thread)
@@ -166,6 +173,11 @@ namespace rhi
             case Format::RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
             case Format::R32F: return VK_FORMAT_R32_SFLOAT;
             case Format::D32F: return VK_FORMAT_D32_SFLOAT;
+            case Format::RGBA16F: return VK_FORMAT_R16G16B16A16_SFLOAT;
+            case Format::RG16F: return VK_FORMAT_R16G16_SFLOAT;
+            case Format::R16F: return VK_FORMAT_R16_SFLOAT;
+            case Format::R8: return VK_FORMAT_R8_UNORM;
+            case Format::R32U: return VK_FORMAT_R32_UINT;
             default: return VK_FORMAT_UNDEFINED;
             }
         }
@@ -184,6 +196,8 @@ namespace rhi
             case BlendFactor::InvSrc1Alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
             case BlendFactor::Constant: return VK_BLEND_FACTOR_CONSTANT_COLOR;
             case BlendFactor::InvConstant: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+            case BlendFactor::SrcColor: return VK_BLEND_FACTOR_SRC_COLOR;
+            case BlendFactor::DstColor: return VK_BLEND_FACTOR_DST_COLOR;
             }
             return VK_BLEND_FACTOR_ONE;
         }
@@ -405,12 +419,14 @@ namespace rhi
             ~VkPipe() override
             {
                 core->forget(this);
-                if (sharedVariants) // the device's shared pipelines (dynamic depth): destroyed with the device
+                if (sharedVariants && !compute) // the device's shared pipelines (dynamic depth): destroyed with the device
                     return;
                 Core *c = core.get();
                 std::vector<VkPipeline> all;
                 for (auto &[key, p] : variants)
                     all.push_back(p);
+                if (compute)
+                    all.push_back(compute);
                 core->defer([c, all] {
                     for (VkPipeline p : all)
                         vkDestroyPipeline(c->device, p, nullptr);
@@ -422,6 +438,8 @@ namespace rhi
             VkShaderModule vs = VK_NULL_HANDLE, ps = VK_NULL_HANDLE; // owned by the device's module cache
             std::unordered_map<uint64_t, VkPipeline> variants;     // by target formats / samples
             bool sharedVariants = false;                            // variants from the device's shared cache (dynamicDepth)
+            VkPipeline compute = VK_NULL_HANDLE;                    // createComputePipeline (owned)
+            uint32_t groupSize[3] = {1, 1, 1};
         };
 
         // A frame's upload memory: host-visible chunks, reset when the frame slot comes round again
@@ -565,6 +583,8 @@ namespace rhi
                 m_offscreenBack.reset();
                 m_defaultSampler.reset();
                 m_zeroBuffer.reset();
+                m_zeroStorage.reset();
+                m_dummyStorage.reset();
                 m_core->alive = false;
                 m_core->unbind = nullptr;
                 for (uint32_t i = 0; i < kFrames; ++i)
@@ -595,6 +615,10 @@ namespace rhi
                     vkDestroyPipelineLayout(d, m_pipelineLayout, nullptr);
                 if (m_setLayout)
                     vkDestroyDescriptorSetLayout(d, m_setLayout, nullptr);
+                if (m_computePipelineLayout)
+                    vkDestroyPipelineLayout(d, m_computePipelineLayout, nullptr);
+                if (m_computeSetLayout)
+                    vkDestroyDescriptorSetLayout(d, m_computeSetLayout, nullptr);
                 for (auto &[key, pipeline] : m_sharedPipelines)
                     if (pipeline)
                         vkDestroyPipeline(d, pipeline, nullptr);
@@ -635,6 +659,8 @@ namespace rhi
                     usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
                 if (desc.usage & UsageDepth)
                     usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                if ((desc.usage & UsageStorage) && !msaa)
+                    usage |= VK_IMAGE_USAGE_STORAGE_BIT;
                 VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
                 ci.imageType = VK_IMAGE_TYPE_2D;
                 ci.format = t->format;
@@ -711,7 +737,7 @@ namespace rhi
                 barrier(cmd, *t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 if (data)
                 {
-                    const uint32_t pitch = rowPitch ? rowPitch : w * 4u;
+                    const uint32_t pitch = rowPitch ? rowPitch : w * formatBytes(desc.format);
                     uploadRegion(cmd, *t, 0, 0, w, h, data, pitch);
                     if (t->mips > 1)
                         mipChain(cmd, *t);
@@ -742,7 +768,7 @@ namespace rhi
                     return;
                 outsideRendering();
                 barrier(m_cmd, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                uploadRegion(m_cmd, t, x, y, width, height, data, rowPitch ? rowPitch : width * 4u);
+                uploadRegion(m_cmd, t, x, y, width, height, data, rowPitch ? rowPitch : width * formatBytes(t.desc().format));
                 barrier(m_cmd, t, homeLayout(t));
             }
 
@@ -752,7 +778,8 @@ namespace rhi
                 auto &t = static_cast<VkTexture &>(texture);
                 if (!out || !width || !height || t.samples != VK_SAMPLE_COUNT_1_BIT)
                     return false;
-                const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * 4u;
+                const uint32_t bpp = formatBytes(t.desc().format);
+                const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * bpp;
                 VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                 bi.size = size;
                 bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -776,10 +803,10 @@ namespace rhi
                               VK_ACCESS_2_HOST_READ_BIT);
                 flushAndWait();
                 vmaInvalidateAllocation(m_core->allocator, allocation, 0, VK_WHOLE_SIZE);
-                const uint32_t pitch = rowPitch ? rowPitch : width * 4u;
+                const uint32_t pitch = rowPitch ? rowPitch : width * bpp;
                 for (uint32_t row = 0; row < height; ++row)
                     std::memcpy(static_cast<uint8_t *>(out) + static_cast<size_t>(row) * pitch,
-                                static_cast<const uint8_t *>(info.pMappedData) + static_cast<size_t>(row) * width * 4u, width * 4u);
+                                static_cast<const uint8_t *>(info.pMappedData) + static_cast<size_t>(row) * width * bpp, width * bpp);
                 vmaDestroyBuffer(m_core->allocator, staging, allocation);
                 return true;
             }
@@ -872,9 +899,12 @@ namespace rhi
 
             std::unique_ptr<Buffer> createBuffer(const BufferDesc &desc, const void *data) override
             {
-                auto b = std::make_unique<VkBuf>(m_core, desc);
+                BufferDesc d = desc;
+                if (d.usage == BufferUsage::Storage && d.writable)
+                    d.dynamic = false; // written by the GPU: memory of its own
+                auto b = std::make_unique<VkBuf>(m_core, d);
                 const size_t size = std::max<size_t>(desc.size, 4);
-                if (desc.dynamic)
+                if (d.dynamic)
                 {
                     b->shadow.assign(size, 0);
                     b->used = size;
@@ -884,9 +914,10 @@ namespace rhi
                 }
                 VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                 bi.size = (size + 15u) & ~size_t(15);
-                bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | (desc.usage == BufferUsage::Vertex  ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-                                                               : desc.usage == BufferUsage::Index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                                                                                                  : VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+                bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | (desc.usage == BufferUsage::Vertex    ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                                                               : desc.usage == BufferUsage::Index   ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                                                               : desc.usage == BufferUsage::Storage ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                                                                                                    : VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
                 VmaAllocationCreateInfo ai{};
                 ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
                 if (vmaCreateBuffer(m_core->allocator, &bi, &ai, &b->buffer, &b->allocation, nullptr) != VK_SUCCESS)
@@ -930,6 +961,25 @@ namespace rhi
                 outsideRendering();
                 memoryBarrier(m_cmd, kBufferReaders, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
                 copyToBuffer(m_cmd, b, data, size);
+                memoryBarrier(m_cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kBufferReaders, kBufferReads);
+            }
+
+            void updateBufferRange(Buffer &buffer, size_t offset, const void *data, size_t size) override
+            {
+                auto &b = static_cast<VkBuf &>(buffer);
+                if (!data || !size || offset >= b.desc().size)
+                    return;
+                size = std::min(size, b.desc().size - offset);
+                if (b.desc().dynamic)
+                {
+                    std::fprintf(stderr, "[rhi] updateBufferRange on a dynamic buffer ('%s')\n", b.desc().name ? b.desc().name : "?");
+                    return;
+                }
+                outsideRendering();
+                // the GPU's own writes too (a writable storage buffer), and every earlier reader, come before the copy
+                memoryBarrier(m_cmd, kBufferReaders, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                              VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                copyToBuffer(m_cmd, b, data, size, offset);
                 memoryBarrier(m_cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kBufferReaders, kBufferReads);
             }
 
@@ -980,6 +1030,8 @@ namespace rhi
                 m_pass.name = nullptr;
                 m_passColor = nullptr;
                 m_passDepth = pass.depth ? static_cast<VkTexture *>(pass.depth) : nullptr;
+                for (uint32_t i = 0; i < 3u; ++i)
+                    m_passExtra[i] = (!pass.depthOnly && pass.color) ? static_cast<VkTexture *>(pass.extraColor[i]) : nullptr;
                 uint32_t w = m_width, h = m_height;
                 if (pass.depthOnly)
                 {
@@ -1011,6 +1063,9 @@ namespace rhi
                     swapBarrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 if (m_passDepth)
                     barrier(m_cmd, *m_passDepth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+                for (VkTexture *t : m_passExtra)
+                    if (t)
+                        barrier(m_cmd, *t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 // as D3D11's beginPass: textures unbound, viewport and scissor the whole target
                 for (uint32_t i = 0; i < kTextureSlots; ++i)
                 {
@@ -1087,6 +1142,131 @@ namespace rhi
                     return;
                 m_uniforms[slot] = static_cast<VkBuf *>(&buffer);
                 m_descriptorsDirty = true;
+            }
+
+            void setBuffer(uint32_t slot, Buffer *buffer) override
+            {
+                if (slot >= kBufferSlots)
+                    return;
+                m_buffers[slot] = static_cast<VkBuf *>(buffer);
+                m_descriptorsDirty = true;
+            }
+
+            // ---- compute ------------------------------------------------------------------------------------------
+            bool supportsCompute() const override { return m_computePipelineLayout != VK_NULL_HANDLE; }
+
+            std::unique_ptr<Pipeline> createComputePipeline(const ComputePipelineDesc &desc) override
+            {
+                if (!m_computePipelineLayout)
+                    return nullptr;
+                auto p = std::make_unique<VkPipe>(m_core);
+                p->name = desc.name ? desc.name : "";
+                VkShaderModule module = shaderModule(desc.compute);
+                if (!module)
+                {
+                    std::fprintf(stderr, "[rhi] compute shader of '%s' rejected\n", p->name.c_str());
+                    return nullptr;
+                }
+                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+                ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                ci.stage.module = module;
+                ci.stage.pName = "main";
+                ci.layout = m_computePipelineLayout;
+                const VkResult r = vkCreateComputePipelines(m_core->device, m_pipelineCache, 1, &ci, nullptr, &p->compute);
+                if (r != VK_SUCCESS)
+                {
+                    std::fprintf(stderr, "[rhi] compute pipeline '%s' failed (%s)\n", p->name.c_str(), vkResultName(r));
+                    return nullptr;
+                }
+                for (int i = 0; i < 3; ++i)
+                    p->groupSize[i] = desc.groupSize[i];
+                return p;
+            }
+
+            void dispatch(Pipeline &pipeline, const ComputeBindings &b, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override
+            {
+                auto &p = static_cast<VkPipe &>(pipeline);
+                if (!p.compute || !groupsX || !groupsY || !groupsZ)
+                    return;
+                outsideRendering(); // a pass's drawing goes on at its next draw
+                // what it reads: in SHADER_READ_ONLY; what it writes: GENERAL
+                VkDescriptorImageInfo images[kTextureSlots], samplers[kComputeSamplers], storage[4];
+                VkDescriptorBufferInfo ubo[kUniformSlots], buffers[kBufferSlots], rw[4];
+                VkWriteDescriptorSet writes[kUniformSlots + kTextureSlots + kComputeSamplers + kBufferSlots + 8u];
+                uint32_t n = 0;
+                auto write = [&](uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo *bi, const VkDescriptorImageInfo *ii) {
+                    VkWriteDescriptorSet &w = writes[n++];
+                    w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                    w.dstBinding = binding;
+                    w.descriptorCount = 1;
+                    w.descriptorType = type;
+                    w.pBufferInfo = bi;
+                    w.pImageInfo = ii;
+                };
+                auto bufferInfo = [&](VkBuf *buf, VkBuf &fallback) {
+                    VkBuf &use = buf ? *buf : fallback;
+                    VkDeviceSize offset = 0;
+                    VkBuffer handle = bufferOf(use, offset);
+                    const VkDeviceSize range = use.desc().dynamic ? std::max<VkDeviceSize>(use.used, 4) : VK_WHOLE_SIZE;
+                    return VkDescriptorBufferInfo{handle, offset, range};
+                };
+                for (uint32_t i = 0; i < kUniformSlots; ++i)
+                {
+                    VkBuf *u = static_cast<VkBuf *>(b.constants[i]);
+                    VkBuf &use = u ? *u : *m_zeroBuffer;
+                    VkDeviceSize offset = 0;
+                    VkBuffer handle = bufferOf(use, offset);
+                    ubo[i] = {handle, offset, std::max<VkDeviceSize>((use.desc().size + 15u) & ~VkDeviceSize(15), 16)};
+                    write(i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &ubo[i], nullptr);
+                }
+                for (uint32_t i = 0; i < kTextureSlots; ++i)
+                {
+                    VkTexture *t = static_cast<VkTexture *>(b.textures[i]);
+                    if (!t)
+                        t = m_dummyTexture.get();
+                    barrier(m_cmd, *t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    images[i] = {VK_NULL_HANDLE, t->sampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                    write(kTextureBinding + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &images[i]);
+                }
+                for (uint32_t i = 0; i < kComputeSamplers; ++i)
+                {
+                    VkSamp *sm = static_cast<VkSamp *>(b.samplers[i]);
+                    samplers[i] = {(sm ? sm : m_defaultSampler.get())->sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+                    write(kSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &samplers[i]);
+                }
+                for (uint32_t i = 0; i < kBufferSlots; ++i)
+                {
+                    buffers[i] = bufferInfo(static_cast<VkBuf *>(b.buffers[i]), *m_zeroStorage);
+                    write(kBufferBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &buffers[i], nullptr);
+                }
+                VkTexture *written[4] = {};
+                for (uint32_t i = 0; i < 4u; ++i)
+                {
+                    VkTexture *t = static_cast<VkTexture *>(b.storageTextures[i]);
+                    if (t)
+                        written[i] = t;
+                    else
+                        t = m_dummyStorage.get();
+                    barrier(m_cmd, *t, VK_IMAGE_LAYOUT_GENERAL);
+                    storage[i] = {VK_NULL_HANDLE, t->attachmentView, VK_IMAGE_LAYOUT_GENERAL};
+                    write(kStorageBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, nullptr, &storage[i]);
+                }
+                for (uint32_t i = 0; i < 4u; ++i)
+                {
+                    rw[i] = bufferInfo(static_cast<VkBuf *>(b.storageBuffers[i]), *m_zeroStorage);
+                    write(kStorageBinding + 4u + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &rw[i], nullptr);
+                }
+                vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.compute);
+                vkCmdPushDescriptorSetKHR(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_computePipelineLayout, 0, n, writes);
+                vkCmdDispatch(m_cmd, groupsX, groupsY, groupsZ);
+                // its writes before anything later reads or writes them (buffers: by memory; images: their layout change)
+                memoryBarrier(m_cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                for (VkTexture *t : written)
+                    if (t)
+                        barrier(m_cmd, *t, homeLayout(*t));
+                ++m_stats.dispatches;
             }
 
             void draw(uint32_t vertexCount, uint32_t firstVertex) override
@@ -1578,6 +1758,12 @@ namespace rhi
                     bindings.push_back({kTextureBinding + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
                 for (uint32_t i = 0; i < kTextureSlots; ++i)
                     bindings.push_back({kSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+                for (uint32_t i = 0; i < kBufferSlots; ++i)
+                    bindings.push_back({kBufferBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                        nullptr});
+                if (!createComputeLayout())
+                    std::fprintf(stderr, "[rhi] vulkan: no compute (push descriptors: %u of the 30 needed, or storage formats missing)\n",
+                                 m_maxPushDescriptors);
                 VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
                 li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
                 li.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -1591,6 +1777,53 @@ namespace rhi
                     error = "pipeline layout";
                     return false;
                 }
+                return true;
+            }
+
+            // The compute pipelines' layout (rhi::ComputeBindings), when the device can take it: 30 push descriptors and
+            // storage images of every format the renderer writes
+            bool createComputeLayout()
+            {
+                VkPhysicalDevicePushDescriptorPropertiesKHR push{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+                VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                props.pNext = &push;
+                vkGetPhysicalDeviceProperties2(m_core->physical, &props);
+                m_maxPushDescriptors = push.maxPushDescriptors;
+                const uint32_t needed = kUniformSlots + kTextureSlots + kComputeSamplers + kBufferSlots + 8u;
+                if (push.maxPushDescriptors < needed)
+                    return false;
+                for (Format f : {Format::RGBA8, Format::R32F, Format::RGBA16F, Format::RG16F, Format::R16F, Format::R8, Format::R32U})
+                {
+                    VkFormatProperties fp{};
+                    vkGetPhysicalDeviceFormatProperties(m_core->physical, vkFormat(f), &fp);
+                    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+                        return false;
+                }
+                std::vector<VkDescriptorSetLayoutBinding> bindings;
+                const VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
+                for (uint32_t i = 0; i < kUniformSlots; ++i)
+                    bindings.push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, cs, nullptr});
+                for (uint32_t i = 0; i < kTextureSlots; ++i)
+                    bindings.push_back({kTextureBinding + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, cs, nullptr});
+                for (uint32_t i = 0; i < kComputeSamplers; ++i)
+                    bindings.push_back({kSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, cs, nullptr});
+                for (uint32_t i = 0; i < kBufferSlots; ++i)
+                    bindings.push_back({kBufferBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr});
+                for (uint32_t i = 0; i < 4u; ++i)
+                    bindings.push_back({kStorageBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, nullptr});
+                for (uint32_t i = 4; i < 8u; ++i)
+                    bindings.push_back({kStorageBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr});
+                VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+                li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                li.bindingCount = static_cast<uint32_t>(bindings.size());
+                li.pBindings = bindings.data();
+                if (vkCreateDescriptorSetLayout(m_core->device, &li, nullptr, &m_computeSetLayout) != VK_SUCCESS)
+                    return false;
+                VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+                pi.setLayoutCount = 1;
+                pi.pSetLayouts = &m_computeSetLayout;
+                if (vkCreatePipelineLayout(m_core->device, &pi, nullptr, &m_computePipelineLayout) != VK_SUCCESS)
+                    return false;
                 return true;
             }
 
@@ -1637,7 +1870,18 @@ namespace rhi
                 bd.dynamic = false;
                 bd.name = "unbound constants";
                 m_zeroBuffer.reset(static_cast<VkBuf *>(createBuffer(bd, nullptr).release()));
-                if (!m_dummyTexture || !m_defaultSampler || !m_zeroBuffer)
+                bd.usage = BufferUsage::Storage;
+                bd.stride = 16;
+                bd.name = "unbound structured buffer";
+                m_zeroStorage.reset(static_cast<VkBuf *>(createBuffer(bd, nullptr).release()));
+                if (m_computeSetLayout)
+                {
+                    td.format = Format::RGBA16F;
+                    td.usage = UsageStorage;
+                    td.name = "unbound storage texture";
+                    m_dummyStorage.reset(static_cast<VkTexture *>(createTexture(td, nullptr, 0).release()));
+                }
+                if (!m_dummyTexture || !m_defaultSampler || !m_zeroBuffer || !m_zeroStorage)
                 {
                     error = "default resources";
                     return false;
@@ -1992,6 +2236,9 @@ namespace rhi
                     if (m_samplers[i] == object)
                         m_samplers[i] = nullptr, m_descriptorsDirty = true;
                 }
+                for (VkBuf *&b : m_buffers)
+                    if (b == object)
+                        b = nullptr, m_descriptorsDirty = true;
                 if (object == m_pipeline)
                 {
                     m_pipeline = nullptr;
@@ -1999,7 +2246,8 @@ namespace rhi
                 }
                 if (object == m_boundPipe)
                     m_boundPipe = nullptr;
-                if (m_inPass && (object == m_passColor || object == m_passDepth))
+                const bool extra = std::find(m_passExtra.begin(), m_passExtra.end(), object) != m_passExtra.end();
+                if (m_inPass && (object == m_passColor || object == m_passDepth || extra))
                 {
                     // a target destroyed inside its pass: the pass ends here
                     outsideRendering();
@@ -2007,6 +2255,9 @@ namespace rhi
                         m_passColor = nullptr;
                     if (object == m_passDepth)
                         m_passDepth = nullptr;
+                    for (VkTexture *&t : m_passExtra)
+                        if (t == object)
+                            t = nullptr;
                 }
             }
 
@@ -2017,6 +2268,8 @@ namespace rhi
                     return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 if (m_inPass && &t == m_passDepth)
                     return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                if (m_inPass && std::find(m_passExtra.begin(), m_passExtra.end(), &t) != m_passExtra.end())
+                    return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 return t.resting;
             }
 
@@ -2036,7 +2289,11 @@ namespace rhi
             {
                 if (m_rendering || !m_inPass)
                     return;
-                VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                VkRenderingAttachmentInfo colors[4] = {{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
+                                                       {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
+                                                       {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
+                                                       {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}};
+                VkRenderingAttachmentInfo &color = colors[0];
                 VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                 VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
                 ri.renderArea = {{0, 0}, {m_passWidth, m_passHeight}};
@@ -2056,7 +2313,13 @@ namespace rhi
                     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                     std::memcpy(color.clearValue.color.float32, m_pass.clearRgba, sizeof(m_pass.clearRgba));
                     ri.colorAttachmentCount = 1;
-                    ri.pColorAttachments = &color;
+                    ri.pColorAttachments = colors;
+                    for (uint32_t i = 0; i < 3u && m_passColor && m_passExtra[i]; ++i)
+                    {
+                        colors[1 + i] = color;
+                        colors[1 + i].imageView = m_passExtra[i]->attachmentView;
+                        ri.colorAttachmentCount = 2u + i;
+                    }
                 }
                 if (m_passDepth)
                 {
@@ -2072,6 +2335,9 @@ namespace rhi
                     barrier(m_cmd, *m_passColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 if (m_passDepth)
                     barrier(m_cmd, *m_passDepth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+                for (VkTexture *t : m_passExtra)
+                    if (t)
+                        barrier(m_cmd, *t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 vkCmdBeginRendering(m_cmd, &ri);
                 m_rendering = true;
                 m_passStarted = true;
@@ -2093,6 +2359,12 @@ namespace rhi
                     barrier(m_cmd, *m_passColor, m_passColor->resting);
                 if (m_passDepth)
                     barrier(m_cmd, *m_passDepth, m_passDepth->resting);
+                for (VkTexture *&t : m_passExtra)
+                {
+                    if (t)
+                        barrier(m_cmd, *t, t->resting);
+                    t = nullptr;
+                }
                 m_passColor = nullptr;
                 m_passDepth = nullptr;
                 m_passToBackbuffer = false;
@@ -2112,6 +2384,7 @@ namespace rhi
                     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                     bi.size = c.size;
                     bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
                     VmaAllocationCreateInfo ai{};
                     ai.usage = VMA_MEMORY_USAGE_AUTO;
@@ -2167,7 +2440,8 @@ namespace rhi
                 for (uint32_t i = 0; i < kTextureSlots; ++i)
                 {
                     VkTexture *t = m_textures[i];
-                    if (t && (t == m_passColor || t == m_passDepth || t->samples != VK_SAMPLE_COUNT_1_BIT || t->resting != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+                    if (t && (t == m_passColor || t == m_passDepth || t->samples != VK_SAMPLE_COUNT_1_BIT || t->resting != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+                              std::find(m_passExtra.begin(), m_passExtra.end(), t) != m_passExtra.end()))
                         t = nullptr; // D3D unbinds a texture that is also the target: reads zeros
                     sampled[i] = t ? t : m_dummyTexture.get();
                     if (sampled[i]->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
@@ -2186,6 +2460,9 @@ namespace rhi
                         m_descriptorsDirty = true;
                     uniformBuffers[i] = bufferOf(*b, uniformOffsets[i]);
                 }
+                for (VkBuf *b : m_buffers)
+                    if (b && b->desc().dynamic && b->sliceFrame != m_frameSerial)
+                        m_descriptorsDirty = true;
                 if ((m_vertexBuffer && m_vertexBuffer->desc().dynamic && m_vertexBuffer->sliceFrame != m_frameSerial) ||
                     (indexed && m_indexBuffer->desc().dynamic && m_indexBuffer->sliceFrame != m_frameSerial))
                     m_buffersDirty = true;
@@ -2194,7 +2471,10 @@ namespace rhi
                 const VkFormat colorFormat = m_passToBackbuffer ? m_swapFormat : m_passColor ? m_passColor->format : VK_FORMAT_UNDEFINED;
                 const VkFormat depthFormat = m_passDepth ? m_passDepth->format : VK_FORMAT_UNDEFINED;
                 const VkSampleCountFlagBits samples = m_passColor ? m_passColor->samples : m_passDepth ? m_passDepth->samples : VK_SAMPLE_COUNT_1_BIT;
-                VkPipeline pipeline = variant(*m_pipeline, colorFormat, depthFormat, samples);
+                VkFormat extra[3] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+                for (uint32_t i = 0; i < 3u && m_passColor && m_passExtra[i]; ++i)
+                    extra[i] = m_passExtra[i]->format;
+                VkPipeline pipeline = variant(*m_pipeline, colorFormat, depthFormat, samples, extra);
                 if (!pipeline)
                     return false;
                 if (pipeline != m_boundPipeline)
@@ -2280,7 +2560,8 @@ namespace rhi
                     // rest); a new command buffer pushes everything
                     VkDescriptorBufferInfo ubo[kUniformSlots];
                     VkDescriptorImageInfo images[kTextureSlots], samplers[kTextureSlots];
-                    VkWriteDescriptorSet writes[kUniformSlots + 2 * kTextureSlots];
+                    VkDescriptorBufferInfo structured[kBufferSlots];
+                    VkWriteDescriptorSet writes[kUniformSlots + 2 * kTextureSlots + kBufferSlots];
                     uint32_t n = 0;
                     auto write = [&](uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo *b, const VkDescriptorImageInfo *i) {
                         VkWriteDescriptorSet &w = writes[n++];
@@ -2319,6 +2600,20 @@ namespace rhi
                             m_pushed.sampler[i] = samplers[i].sampler;
                             write(kSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &samplers[i]);
                             ++m_stats.writesSampler;
+                        }
+                    }
+                    for (uint32_t i = 0; i < kBufferSlots; ++i)
+                    {
+                        VkBuf &use = m_buffers[i] ? *m_buffers[i] : *m_zeroStorage;
+                        VkDeviceSize offset = 0;
+                        VkBuffer handle = bufferOf(use, offset);
+                        structured[i] = {handle, offset, use.desc().dynamic ? std::max<VkDeviceSize>(use.used, 4) : VK_WHOLE_SIZE};
+                        auto &was = m_pushed.buffer[i];
+                        if (!m_pushed.valid || was.buffer != structured[i].buffer || was.offset != structured[i].offset ||
+                            was.range != structured[i].range)
+                        {
+                            was = structured[i];
+                            write(kBufferBinding + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &structured[i], nullptr);
                         }
                     }
                     if (n)
@@ -2384,9 +2679,13 @@ namespace rhi
                 return m;
             }
 
-            VkPipeline variant(VkPipe &p, VkFormat color, VkFormat depth, VkSampleCountFlagBits samples)
+            VkPipeline variant(VkPipe &p, VkFormat color, VkFormat depth, VkSampleCountFlagBits samples, const VkFormat extra[3])
             {
-                const uint64_t key = static_cast<uint64_t>(color) | (static_cast<uint64_t>(depth) << 24) | (static_cast<uint64_t>(samples) << 48);
+                uint64_t key = static_cast<uint64_t>(color) | (static_cast<uint64_t>(depth) << 24) | (static_cast<uint64_t>(samples) << 48);
+                if (extra[0] != VK_FORMAT_UNDEFINED) // extra targets (the formats the renderer uses are below 256)
+                    key = (static_cast<uint64_t>(color) & 0xFF) | ((static_cast<uint64_t>(depth) & 0xFF) << 8) |
+                          ((static_cast<uint64_t>(samples) & 0xFF) << 16) | ((static_cast<uint64_t>(extra[0]) & 0xFF) << 24) |
+                          ((static_cast<uint64_t>(extra[1]) & 0xFF) << 32) | ((static_cast<uint64_t>(extra[2]) & 0xFF) << 40) | (1ull << 63);
                 auto it = p.variants.find(key);
                 if (it != p.variants.end())
                     return it->second;
@@ -2408,7 +2707,7 @@ namespace rhi
                     const uint8_t blend[] = {d.blend.enable, static_cast<uint8_t>(d.blend.srcColor), static_cast<uint8_t>(d.blend.dstColor),
                                              static_cast<uint8_t>(d.blend.colorOp), static_cast<uint8_t>(d.blend.srcAlpha),
                                              static_cast<uint8_t>(d.blend.dstAlpha), static_cast<uint8_t>(d.blend.alphaOp), d.blend.writeMask,
-                                             d.scissor, d.depthClip};
+                                             d.scissor, d.depthClip, static_cast<uint8_t>(d.extraTargets)};
                     put(blend, sizeof(blend));
                     put(&key, sizeof(key));
                     p.sharedVariants = true;
@@ -2465,9 +2764,22 @@ namespace rhi
                 att.dstAlphaBlendFactor = blendFactor(d.blend.dstAlpha);
                 att.alphaBlendOp = blendOp(d.blend.alphaOp);
                 att.colorWriteMask = d.blend.writeMask & 0xF;
+                // the pass's extra targets: written with the same blend by a pipeline made for them, left alone by others
+                VkPipelineColorBlendAttachmentState atts[4] = {att, att, att, att};
+                VkFormat formats[4] = {color, extra[0], extra[1], extra[2]};
+                uint32_t targets = color != VK_FORMAT_UNDEFINED ? 1u : 0u;
+                for (uint32_t i = 0; targets && i < 3u && extra[i] != VK_FORMAT_UNDEFINED; ++i)
+                {
+                    if (i >= d.extraTargets)
+                    {
+                        atts[1 + i].blendEnable = VK_FALSE;
+                        atts[1 + i].colorWriteMask = 0;
+                    }
+                    targets = 2u + i;
+                }
                 VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-                cb.attachmentCount = color != VK_FORMAT_UNDEFINED ? 1u : 0u;
-                cb.pAttachments = &att;
+                cb.attachmentCount = targets;
+                cb.pAttachments = atts;
                 const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,
                                               VK_DYNAMIC_STATE_BLEND_CONSTANTS,    VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
                                               VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
@@ -2476,7 +2788,7 @@ namespace rhi
                 dy.pDynamicStates = dyn;
                 VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
                 ri.colorAttachmentCount = cb.attachmentCount;
-                ri.pColorAttachmentFormats = &color;
+                ri.pColorAttachmentFormats = formats;
                 ri.depthAttachmentFormat = depth;
                 VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
                 ci.pNext = &ri;
@@ -2593,7 +2905,7 @@ namespace rhi
             void uploadRegion(VkCommandBuffer cmd, VkTexture &t, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data, uint32_t pitch,
                               uint32_t level = 0)
             {
-                const uint32_t row = w * 4u;
+                const uint32_t row = w * std::max(1u, formatBytes(t.desc().format));
                 const Slice s = ringAlloc(static_cast<VkDeviceSize>(row) * h);
                 for (uint32_t i = 0; i < h; ++i)
                     std::memcpy(s.data + static_cast<size_t>(i) * row, static_cast<const uint8_t *>(data) + static_cast<size_t>(i) * pitch, row);
@@ -2605,11 +2917,11 @@ namespace rhi
                 vkCmdCopyBufferToImage(cmd, s.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
             }
 
-            void copyToBuffer(VkCommandBuffer cmd, VkBuf &b, const void *data, size_t size)
+            void copyToBuffer(VkCommandBuffer cmd, VkBuf &b, const void *data, size_t size, size_t offset = 0)
             {
                 const Slice s = ringAlloc(size);
                 std::memcpy(s.data, data, size);
-                const VkBufferCopy copy{s.offset, 0, size};
+                const VkBufferCopy copy{s.offset, offset, size};
                 vkCmdCopyBuffer(cmd, s.buffer, b.buffer, 1, &copy);
             }
 
@@ -2664,8 +2976,8 @@ namespace rhi
                     access = src ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                                  : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
                     return;
-                case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: // sampled by pixel shaders only (rhi.h setTexture)
-                    stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: // sampled by pixel shaders (rhi.h setTexture) and compute
+                    stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
                     access = src ? VK_ACCESS_2_NONE : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
                     return;
                 default:
@@ -2987,6 +3299,9 @@ namespace rhi
             std::string m_adapterName;
             VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
             VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+            VkDescriptorSetLayout m_computeSetLayout = VK_NULL_HANDLE; // createComputeLayout (null: no compute)
+            VkPipelineLayout m_computePipelineLayout = VK_NULL_HANDLE;
+            uint32_t m_maxPushDescriptors = 0;
             VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
             std::unordered_map<const void *, VkShaderModule> m_modules; // by shader bytes (static arrays)
 
@@ -3027,6 +3342,7 @@ namespace rhi
             PassDesc m_pass;
             std::string m_passName;
             VkTexture *m_passColor = nullptr, *m_passDepth = nullptr;
+            std::array<VkTexture *, 3> m_passExtra{}; // PassDesc::extraColor
             bool m_passToBackbuffer = false, m_inPass = false, m_passStarted = false, m_passMarker = false;
             uint32_t m_passWidth = 0, m_passHeight = 0;
 
@@ -3041,6 +3357,7 @@ namespace rhi
             std::array<VkBuf *, kUniformSlots> m_uniforms{};
             std::array<VkTexture *, kTextureSlots> m_textures{};
             std::array<VkSamp *, kTextureSlots> m_samplers{};
+            std::array<VkBuf *, kBufferSlots> m_buffers{}; // setBuffer
             VkViewport m_viewport{};
             VkRect2D m_scissor{};
             float m_blendConstant[4] = {0, 0, 0, 0};
@@ -3054,6 +3371,7 @@ namespace rhi
                 VkDescriptorBufferInfo ubo[kUniformSlots]{};
                 VkImageView view[kTextureSlots]{};
                 VkSampler sampler[kTextureSlots]{};
+                VkDescriptorBufferInfo buffer[kBufferSlots]{};
             } m_pushed;
             bool m_viewportDirty = true, m_scissorDirty = true, m_blendDirty = true;
             struct Emitted // what the command buffer being recorded has (redundant state; reset by beginCommands)
@@ -3073,11 +3391,14 @@ namespace rhi
             std::unique_ptr<VkTexture> m_dummyTexture;
             std::unique_ptr<VkSamp> m_defaultSampler;
             std::unique_ptr<VkBuf> m_zeroBuffer;
+            std::unique_ptr<VkBuf> m_zeroStorage;        // an unbound StructuredBuffer
+            std::unique_ptr<VkTexture> m_dummyStorage;   // an unbound RWTexture2D (compute)
 
             bool m_lostReported = false;
             struct Stats
             {
                 uint64_t frames = 0, draws = 0, passes = 0, suspends = 0, barriers = 0, waits = 0, uploaded = 0, pipelines = 0;
+                uint64_t dispatches = 0;
                 uint64_t descriptorWrites = 0;
                 uint64_t pipelineBinds = 0, pushes = 0;                          // PS2X_HOST_SPIKES
                 uint64_t bindsShader = 0, bindsLayout = 0, bindsState = 0, bindsBlend = 0, bindsDepth = 0; // PS2X_RHI_STATS

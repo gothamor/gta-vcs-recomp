@@ -4,6 +4,7 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_control.h"
 #include "runtime/gs/gs_hw.h" // gsdraws
+#include "render/rt/rt_lighting.h" // the rt command
 
 #include <algorithm>
 #include <atomic>
@@ -262,6 +263,21 @@ namespace vcs::rig
                     return reply("error usage: pause on|off");
                 g_paused.store(args == "on");
                 reply("ok");
+            });
+            // rt <mode> [<quality> [<debug view>]]: the ray-traced lighting for this run (render/rt/rt_lighting.h; vcs.ini
+            // untouched) -> ok <mode> <quality> <debug view> <supported>
+            ps2control::addCommand("rt", [](const std::string &args, ps2control::Reply reply) {
+                const auto w = words(args);
+                if (w.size() >= 1)
+                    rtl::setMode(std::atoi(w[0].c_str()));
+                if (w.size() >= 2)
+                    rtl::setQuality(std::atoi(w[1].c_str()));
+                if (w.size() >= 3)
+                    rtl::setDebugView(std::atoi(w[2].c_str()));
+                float cam[3];
+                rtl::lastCamera(cam);
+                reply(fmt("ok %d %d %d %d %.2f %.2f %.2f", rtl::mode(), rtl::quality(), rtl::debugView(), rtl::supported() ? 1 : 0,
+                          cam[0], cam[1], cam[2]));
             });
             // frames -> ok <game frames since start>
             ps2control::addCommand("frames", [](const std::string &, ps2control::Reply reply) {

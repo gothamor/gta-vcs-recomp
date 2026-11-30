@@ -1765,6 +1765,50 @@ maths, then checked in the game (`tools/world_check.py`, the free camera).
   it, and cars about 175 m ahead vanished while driving (16:9, Draw distance 300%, even at 100% traffic: 6 in 3 min).
   The module skips that removal for a car in view within 160 m x GenerationDistMultiplier x the draw distance.
 
+### 6p. Lighting: what is baked, what is computed, where the sun is (2026-11-30, the ray-traced lighting)
+
+Read for the ray-traced lighting option (docs/RAY_TRACED_LIGHTING.md). Everything the PS2 lights is per vertex,
+before the GS: there is no per-pixel lighting anywhere.
+
+- **Prelit world** (buildings, ground, props drawn with stage table 0x19): one RGBA per vertex, baked by Rockstar, times
+  a per-draw tint - stage 0x2700, `colour = min(c * [0x9c] + [0x9d], [0x9e])` (6d). No normals in the packet at all.
+  Night lights (lit windows, lamp pools) are in those colours too, so they are not separable from the sun's part.
+- **Lit models** (peds, vehicles, some props): 4 directional lights + ambient per vertex (stage 0x4ff). The light block
+  is at VU `0x9C`: rows `+0..2` the directions **in world space** (x / y / z rows, one light per lane), `+3..6` the four
+  colours (0..255), `+7` the ambient, `+8` the clamp; the setup program 0x0478 (slot 0x4e0, `setupLights`) writes the
+  object-space directions to `+9..11` before the draw. Each colour is scaled by the material colour (VU 51) / 510, so a
+  white material at 255 lights at half value: `col = (sun * N.L + ambient) * mat / 510`, then the GS's modulate
+  `tex * col / 128`.
+- **Light 0 is the sun** - found by logging the block (`VCS_RT_LIGHTLOG=1`, `vcs_hle_world.cpp logLightBlock`) while the
+  rig set the time (`set_time`) from 00:00 to 22:00 at Fort Baxter in sunny weather. Lane 0's direction points *towards*
+  the light (`max(0, L . n)`), z up: 06:00 (0.68, 0.68, 0.27), 10:00 (0.42, 0.61, 0.67), 12:00 (-0.01, 0.58, 0.81),
+  16:00 (-0.64, 0.66, 0.40), 18:00 (-0.68, 0.68, 0.27) - from +x to -x over the day, always on the +y side. Its colour follows the time cycle: (251, 230, 194) at 06:00, (236, 236, 159) at noon, (254, 244,
+  182) at 18:00. At night (20:00, 22:00) lane 0 turns into a dim blue light (101, 99, 117) whose direction goes *below*
+  the horizon (z -0.08 at 20:00, -0.39 at 22:00): the time cycle keeps moving the sun's direction and only swaps the
+  colour. The ray-traced lighting takes the opposite of it as the moon.
+- Lanes 1-3 have fixed directions ((-0.90, 0.42, -0.06), (-0.58, -0.79, 0.20), (-0.07, -0.97, 0.25)) and are black
+  by day; at night lane 1 took a warm (56, 50, 16) near Fort Baxter's lamps - point lights folded into the model's
+  directional lights per object (CPointLights, `FUN_0040E1D0`, not mapped yet).
+- Ambient (0..255): 99 at 06:00, 137 at 08:00, 185 at noon, 216 at 18:00 (the warm evening), 68-72 at night.
+- **Shadows**: the game has none but blob / projected ones (not mapped); no stencil use anywhere.
+- **The scene's depth**: GS Z (Z24 / 2^24 in the renderer's D32F), larger is nearer, cleared to 0 - so a pixel with depth
+  0 has no 3D on it (sky, or nothing drawn).
+- **The draws' "world" is relative to the current world cell.** The object matrices at VU 0-3 (and the camera matrices)
+  are not in the map's coordinates: their origin is the origin of the hex cell the streaming follows (6b: 125 x 108.25,
+  `level + 0x248` -> the cell slot, grid x / y at slot +8 / +0xC). Found when the ray-traced lighting's camera, worked
+  out from a draw's window and object matrices, came out at (37.5, -44.5, 15.0) with TheCamera (`0x6F44D0 + 0x30`) at
+  (575.0, 174.6, 15.0): the difference (537.5, 219.1, 0) is cell (23, 20)'s origin, `((23 + 0.5) * 125 - 2400, (20 + 0.5)
+  * 108.25 - 2000)`; moving 75 units in x changed it by a cell (125). With the cell's origin added
+  (`vcs_hle_world.cpp worldOrigin`) the worked-out camera equals TheCamera at every spot tried (rig, `rt` command). The
+  float precision the PS2 gets from this (small coordinates near the camera) is why; z is not moved.
+- **Where the 3D ends in a frame** (6g): the frame target 140 is read twice before the 3D is done - the self-copy over
+  the sky (140 -> 140, depth-tested at z = 0) and the reflection map's sample (140 -> a corner of 420, then sun sprites,
+  then the vehicles and the peds' second pass). The post effects start with the bloom's downsample (140 -> 420, the
+  next draw its untextured threshold into 420) or the trails' (into a 512-wide buffer).
+- **Near ground is clipped**: packets near the camera mostly go through the VU's clipper (6h), so they reach the GS as
+  primitives, not as native draws; the ray-traced lighting sends them a second time as replay-only native draws
+  (`GSNativeDraw::gbufferOnly`).
+
 ## 7. Textures: `.XTX`
 
 Confirmed from `LOADSC*.XTX` (263,372 bytes each, 512x512 8-bit):

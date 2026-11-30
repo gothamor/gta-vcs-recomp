@@ -20,7 +20,13 @@ namespace rhi
         RGBA8,  // 8-bit unorm, R in the lowest byte
         R32F,
         D32F,   // depth
+        RGBA16F, // half floats (the ray-traced lighting's buffers, docs/RAY_TRACED_LIGHTING.md)
+        RG16F,
+        R16F,
+        R8,      // 8-bit unorm
+        R32U,
     };
+    uint32_t formatBytes(Format format); // bytes per pixel (0: Unknown)
 
     enum TextureUsage : uint32_t
     {
@@ -28,6 +34,7 @@ namespace rhi
         UsageRenderTarget = 1u << 1,
         UsageDepth = 1u << 2,
         UsageDynamic = 1u << 3, // rewritten by the CPU often (whole texture)
+        UsageStorage = 1u << 4, // written by compute shaders (RWTexture2D, ComputeBindings::storageTextures)
     };
 
     struct TextureDesc
@@ -56,6 +63,8 @@ namespace rhi
         Vertex,
         Index,
         Constant,
+        Storage, // a structured buffer: StructuredBuffer<T> (tN, N >= 8) in any stage; RWStructuredBuffer<T> (uN, N >= 4) in
+                 // compute shaders when `writable` (not dynamic then)
     };
 
     struct BufferDesc
@@ -64,6 +73,8 @@ namespace rhi
         BufferUsage usage = BufferUsage::Vertex;
         bool dynamic = true; // rewritten by the CPU (whole buffer per update)
         const char *name = nullptr;
+        uint32_t stride = 0;   // Storage: the element's size in bytes (a multiple of 4)
+        bool writable = false; // Storage: written by compute shaders
     };
 
     class Buffer
@@ -122,6 +133,8 @@ namespace rhi
         InvSrc1Alpha,
         Constant,     // the pass's blend constant
         InvConstant,
+        SrcColor,     // the ray-traced lighting's multiply (dst * src)
+        DstColor,
     };
 
     enum class BlendOp : uint8_t
@@ -202,6 +215,33 @@ namespace rhi
         bool scissor = false;
         bool depthClip = true; // false: depth outside 0..1 is not clipped (clip distances still apply)
         const char *name = nullptr;
+        uint32_t extraTargets = 0; // also writes colour targets 1..extraTargets (PassDesc::extraColor; the same blend)
+    };
+
+    // A compute shader (cs_5_0) and its thread group size - the HLSL's [numthreads(x, y, z)], which Metal needs at the
+    // dispatch.
+    struct ComputePipelineDesc
+    {
+        ShaderCode compute;
+        uint32_t groupSize[3] = {8, 8, 1};
+        const char *name = nullptr;
+    };
+
+    // What a dispatch reads and writes, by HLSL register (tools/hlsl_spirv.py / hlsl_msl.py map them per backend):
+    // cbuffer b0..b3, Texture2D (or Texture2DMS) t0..t7 with SamplerState s0..s3, StructuredBuffer t8..t13,
+    // RWTexture2D u0..u3, RWStructuredBuffer u4..u7. Unset slots read zeros; a storage texture must not be the current
+    // pass's target. Only D3D11 FL 11_0's typed UAV loads are allowed: R32F / R32U - read other formats through a
+    // texture slot (another texture, or the same one before the dispatch that writes it).
+    struct ComputeBindings
+    {
+        static constexpr uint32_t kConstants = 4, kTextures = 8, kSamplers = 4, kBuffers = 6, kStorageTextures = 4,
+                                  kStorageBuffers = 4;
+        Buffer *constants[kConstants] = {};
+        Texture *textures[kTextures] = {};
+        Sampler *samplers[kSamplers] = {};
+        Buffer *buffers[kBuffers] = {};                 // t8 + i
+        Texture *storageTextures[kStorageTextures] = {}; // u0 + i
+        Buffer *storageBuffers[kStorageBuffers] = {};   // u4 + i
     };
 
     class Pipeline
@@ -215,6 +255,7 @@ namespace rhi
     struct PassDesc
     {
         Texture *color = nullptr;
+        Texture *extraColor[3] = {}; // colour targets 1..3 (same size as `color`; pipelines with extraTargets write them)
         Texture *depth = nullptr;
         bool depthOnly = false; // no colour target: only `depth`
         bool clearColor = false;
@@ -305,9 +346,21 @@ namespace rhi
 
         virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc &desc, const void *data = nullptr) = 0;
         virtual void updateBuffer(Buffer &buffer, const void *data, size_t size) = 0; // from offset 0, the rest discarded
+        // A part of a static (not dynamic) buffer, in command order; the rest kept
+        virtual void updateBufferRange(Buffer &buffer, size_t offset, const void *data, size_t size) = 0;
 
         virtual std::unique_ptr<Sampler> createSampler(const SamplerDesc &desc) = 0;
         virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc &desc) = 0;
+
+        // ---- compute ----------------------------------------------------------------------------------------------
+        // Compute shaders, storage textures / buffers, the formats past D32F and extra colour targets (all of the
+        // above); false: none of them (createComputePipeline returns null)
+        virtual bool supportsCompute() const = 0;
+        virtual std::unique_ptr<Pipeline> createComputePipeline(const ComputePipelineDesc &desc) = 0;
+        // groupsX * groupsY * groupsZ thread groups. Allowed inside a pass (its drawing is suspended around it, as for
+        // copies). What it writes is seen by everything recorded after it.
+        virtual void dispatch(Pipeline &pipeline, const ComputeBindings &bindings, uint32_t groupsX, uint32_t groupsY,
+                              uint32_t groupsZ = 1) = 0;
 
         // ---- drawing ----------------------------------------------------------------------------------------------
         // beginPass sets the viewport to the whole target and clears the scissor to it.
@@ -321,6 +374,8 @@ namespace rhi
         virtual void setIndexBuffer(Buffer &buffer, bool uint32Indices) = 0;
         virtual void setTexture(uint32_t slot, Texture *texture, Sampler *sampler) = 0; // pixel shader
         virtual void setConstants(uint32_t slot, Buffer &buffer) = 0;                    // vertex + pixel shader
+        // a Storage buffer as StructuredBuffer t(8 + slot) of the vertex and pixel shaders (slot < 6; null unbinds)
+        virtual void setBuffer(uint32_t slot, Buffer *buffer) = 0;
         virtual void draw(uint32_t vertexCount, uint32_t firstVertex = 0) = 0;
         virtual void drawIndexed(uint32_t indexCount, uint32_t firstIndex = 0, int32_t baseVertex = 0) = 0;
 

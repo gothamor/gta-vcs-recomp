@@ -1,0 +1,172 @@
+# Ray-traced lighting
+
+An option (Graphics > Ray-traced lighting, default Off) that lights the 3D scene with rays traced against its own
+triangles, on any GPU: software ray tracing in compute shaders, no DXR / Vulkan ray-tracing extensions, no vendor SDK.
+D3D11 (feature level 11_0), Vulkan 1.3 and Metal (Apple Silicon) run the same HLSL.
+
+Status (2026-11-30): first delivery - **sun / moon shadows and sky occlusion**, in two modes. Not yet: one-bounce
+global illumination, point lights (street lamps, headlights), alpha-tested shadows (foliage casts solid shadows), a
+full denoiser. See "Next" at the end.
+
+| Setting (vcs.ini key, environment) | Values | Default |
+|---|---|---|
+| Ray-traced lighting (`display.rt_lighting`, `VCS_RT`) | 0 Off (original), 1 Shadows & sky, 2 Full | Off |
+| Ray tracing quality (`display.rt_quality`, `VCS_RT_QUALITY`) | 0 Low, 1 Medium, 2 High, 3 Ultra | Medium |
+| Original light kept (Full) (`display.rt_original_light`, `VCS_RT_ORIGINAL`) | 0-100 % | 25 % |
+
+All three apply live. Debug switches: `VCS_RT_DEBUG=1..6` (sun visibility, sky visibility, normals, albedo, baked light,
+G-buffer coverage - green where the replay holds the pixel, red where the depth fallback runs, blue fading at the
+radius), `VCS_RT_LOG=1` (instances, BLAS builds, pool use and CPU cost every 5 s), `VCS_RT_POOL_MB` (BVH pool, default
+96), `VCS_RT_LIGHTLOG=1` (the game's light block as it changes, game-internals.md 6p).
+
+## Why this design
+
+- **The game has no per-pixel lighting** (game-internals.md 6p): the prelit world is one baked colour per vertex, the
+  lit models 4 directional lights + ambient per vertex. Replacing lighting needs what the GPU never had: the surface's
+  colour without its light (albedo), a normal, a position. The renderer already rasterises every native draw itself, so
+  it can draw them again into a G-buffer - visibility stays rasterised, rays start from the G-buffer (a hybrid deferred
+  renderer).
+- **PS2 geometry is small**: a draw is one VU packet of at most 256 vertices (254 triangles). A BLAS per packet mesh is
+  built once on the CPU (binned SAH, under a millisecond for hundreds of them) and kept in one GPU pool; a TLAS over the
+  frame's few thousand instances is rebuilt on the CPU every frame. Two-level BVH2, stack traversal in a compute shader
+  (any-hit for shadow rays).
+- **Vendor-neutral**: AMD's Brixelizer GI (SDF-based, compute) needs D3D12 / Vulkan SM6.6 - not D3D11 or Metal; hardware
+  ray tracing needs RTX / RDNA2+. A plain compute traversal runs on a GTX 1080 Ti, an Intel HD 520 and an M1 alike.
+- **Bounded**: rays only within a radius of the camera (100-400 m by quality); beyond it the game's own lighting fades
+  back in over the last 15 %. That bounds the TLAS, the rays' length and the cost, and hides that the scene for the
+  rays is what the game drew (see "What the rays see").
+
+## A frame
+
+```
+GS stage (recording)                    executor (main thread, gs_hw.cpp)                 rtl::Lighting (rt_lighting.cpp)
+native draw + world matrix ─┐           draws as before ...
+RT-only geometry ───────────┼─► Frame   first draw reading the scene target ─► rtRelight ─► begin: camera matrices
+light block (lit models) ───┘           (frame copy / bloom), or the frame's end      │       G-buffer targets
+                                         G-buffer replay (same VS, GBUFFER PS) ◄──────┘
+                                         relight ───────────────────────────────────────► BLAS builds, TLAS, uploads
+                                                                                          trace ─► temporal ─► filter
+                                                                                          composite into the scene
+```
+
+1. **Recording** (`vcs_hle_world.cpp`, GS stage): each native draw carries its object -> world matrix (VU 0-3 folded
+   with the position scale / offset 42 / 43, as the window matrix is; skinned peds: VU 0-3 as it is) and, for lit
+   models, the light block (`GSNativeDraw::world`, `lightDir / lightColour / ambient`). Packets the game draws as GS
+   primitives - env-mapped vehicles, world packets through the C++ clipper - are sent as RT-only geometry
+   (`GS::submitRtGeometry`): positions and matrix, nothing drawn, no GS register touched. The GS stage keeps them as
+   `RtRecord`s per frame, and RT-only meshes as `MeshCreate { rtOnly }`.
+2. **The mesh mirror**: every mesh the renderer creates is also given to `rtl::Lighting::meshCreated` (positions only,
+   CPU); deletes follow the renderer's LRU. When the option is turned on, the executor makes the renderer and bumps
+   `g_rtEpoch`; the GS stage then sends every mesh again as it is next drawn (`rtResync`).
+3. **Where the 3D ends**: the first native depth-tested draw names the scene target (FBP 140 in VCS). The relight runs
+   before the first draw that reads that target as a texture - the frame copy to FBP 0 or the bloom chain - so the
+   transparent draws, particles and everything 3D are in, and no post effect or HUD is.
+4. **G-buffer replay** (Full only - Shadows & sky works from the depth alone and only clears it): the scene's
+   depth-writing native draws are drawn again with the same vertex shaders (`vs_world` / `vs_lit` built with
+   `GBUFFER=1`: + world position, + world normal for lit models) and the GS pixel shader's own texturing and alpha test
+   (`ps_gbuffer`), into albedo (RGBA8: the texture's colour, alpha 1 lit / 0.5 unlit), baked light (RGBA8: the vertex
+   colour - the game's light - and the fog factor) and normal (RG16F octahedral; the prelit world has none: the
+   triangle's own from the position's derivatives). It is depth-tested against **the scene's own finished depth**
+   (GEQUAL, no writes, the replay pulled 32 Z24 units nearer): only each pixel's visible surface passes - no overdraw,
+   and a pixel the replay wrote is **held** (it is that surface). Near-camera world packets go through the VU's C++
+   clipper as GS primitives; with the option on they also come as replay-only native draws (`gbufferOnly`), or the
+   ground at your feet would not be held. A multisampled scene keeps a depth of its own for the replay (held: within 4
+   Z24 units of the scene's; `VCS_RT_OWN_DEPTH=1` forces that path). Anything else with 3D depth (env-mapped cars,
+   GS-drawn 3D) gets a normal from the depth of its neighbours and the multiply below.
+5. **Scene**: the draws share a handful of world matrices (a city frame: ~20 for ~300 draws - a sector of the world
+   is one), so the static world packets with one matrix are an **object**: one BLAS over all their triangles, built on
+   a worker thread and kept while the object was seen in the last 10 s (so a building just behind the camera still
+   casts its shadow); packets new since its last build are traced as instances of their own until the next. Moving
+   things (rigid lit models, env-mapped vehicles) are a BLAS per packet mesh (built on first use, at most 400 a frame);
+   skinned peds are rebuilt every frame into the pool's tail (within 60 m). A TLAS over it all every frame. The draws'
+   matrices are relative to the world cell the streaming follows (game-internals.md 6p): the handler adds the cell's
+   origin, so all of this is in the map's own coordinates.
+6. **Rays** (`cs_trace`, one thread per traced pixel): the surface from the scene's depth (`pixelToWorld`, the camera
+   derived from a draw's window and world matrices), one sun ray inside a 1-degree cone (soft edges) and one
+   cosine-weighted sky ray of a few metres (occlusion). Low / Medium trace one pixel of every 2x2 block, a different one
+   each frame.
+7. **History** (`cs_temporal`): reprojected through the last frame's camera, kept where the distance agrees, blended
+   over 10 (sun) / 20 (sky) frames. **Filter** (`cs_filter`): one or two a-trous steps weighted by distance.
+8. **Composite** into the scene target (alpha untouched: the GS's later blends read it), one full-screen triangle per
+   blend:
+   - multiply (`dst * src`): the game's light with the sun's share shadowed and the sky's share occluded,
+     `ratio = (ambient * sky + sun * N.L * shadow) / (ambient + sun * N.L)` in the game's own light colours - Shadows &
+     sky everywhere, Full where the pixel isn't held;
+   - add, then reverse-subtract (Full, held lit pixels): the difference between the surface lit by the rays,
+     `0.5 * (ambient * sky + sun * N.L * shadow)` mixed with the baked light by "Original light kept", and the surface
+     as the game lit it, both through the GS's `tex * col / 128` and the fog factor. Two passes because a UNORM target
+     clamps a negative source.
+   Blending per sample keeps MSAA.
+
+## What the rays see
+
+Only what the game drew in the last seconds near the camera: the VU culls packets outside the view, so a tall building
+behind the camera that was never on screen casts no shadow until it has been. Static placements stay for 10 s after
+they leave the view. Alpha-tested geometry (foliage, fences) is solid for the rays. Peds are in (rebuilt every frame),
+vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry).
+
+## Files
+
+| File | What |
+|---|---|
+| `src/render/rt/rt_lighting.h/.cpp` | settings, the mesh mirror, BLAS pool (slots by size class, LRU eviction), TLAS, camera maths, passes |
+| `src/render/rt/rt_bvh.h/.cpp` | binned-SAH BVH builder, strips to triangles, a CPU ray cast |
+| `src/render/rt/rt_shaders.h/.cpp` | the compiled shaders per backend |
+| `src/render/shaders/rt.hlsl` | trace, temporal, filter, composite |
+| `src/render/shaders/gs_draw.hlsl` (`GBUFFER=1`) | the G-buffer replay |
+| `src/game/vcs_lighting.cpp` | the settings |
+| `src/game/vcs_hle_world.cpp` | world matrices, light block, RT-only geometry |
+| `third_party/.../gs_hw.cpp` (`rtFrameStart` ... `rtRelight`, `SubmitRtGeometry`) | recording and the replay |
+| `src/rhi/*` | compute, storage textures / buffers, half-float formats, extra colour targets (all backends) |
+
+## Measurements
+
+GTX 1080 Ti, i7-7700K, D3D11, quick build (not LTO), 2026-11-30/12-01; GPU ms per game frame from `PS2X_GPU_TIMING=1`
+(a scratch script switching the modes with the rig's `rt` command; each window 10 s, so a mode switch inside one blurs
+it - the numbers are ±30 %). Internal resolution 3x = 1920x1344 (2.6 MP, about 1440p's pixel count), 6x = 3840x2688
+(10 MP, above 4K's 8.3).
+
+| Scene | Res | Quality | Mode | Rays (trace) | All RT passes | Frame without RT |
+|---|---|---|---|---|---|---|
+| Fort Baxter, noon | 3x | Medium | Shadows & sky | 0.6 | 0.84 | 2.4 |
+| Fort Baxter, noon | 3x | Medium | Full | 0.64 | 1.06 + G-buffer 1.9 | |
+| Fort Baxter, noon | 3x | High | Shadows & sky | 2.6 | 3.4 | |
+| City (-675, 1425), noon | 3x | Medium | Shadows & sky | 1.8 | 2.1 | 4.0 |
+| City (-675, 1425), noon | 3x | Medium | Full | 1.9 | 2.6 + G-buffer 1.2-6.7 | |
+| City (-675, 1425), noon | 3x | High | Shadows & sky | 8.0 | 9.0 | |
+| Fort Baxter, noon | 6x | Medium | Shadows & sky | 4.6 | 5.6 | 8.3 |
+| Fort Baxter, noon | 6x | High | Shadows & sky | 18 | 21 | |
+
+- The object BLASes halved the rays' cost (city, Medium: 3.8 -> 1.8 ms; Fort Baxter 1.0 -> 0.6).
+- The G-buffer's span is GPU time between two timestamps: the CPU submitting ~300 replayed draws (a constant buffer
+  each) sits inside it, so it reads high (1.2-6.7 ms for the same scene); the replay on the scene's depth shades each
+  pixel about once.
+- CPU (main thread, `VCS_RT_LOG`): 1.0-1.9 ms a frame for the scene (most of it rebuilding the peds' BLASes and the
+  TLAS) + < 0.1 ms submitting, in the quick build.
+- At the game's own 30 fps cap the frame times did not move in any mode at 1x-3x; 6x High doubled the GPU frame.
+- Vulkan (a `VCS_RHI_VULKAN=ON` build, `VCS_RHI=vulkan`) draws the same pictures (rays, coverage, composite).
+
+## Checks done
+
+- **Off is the authentic frame**: nothing is recorded or run (no `RtRecord`, no replay-only draw, no pass, the depth
+  targets as before); the 31 existing `gs_draw.hlsl` shaders compile to the same DXBC bytes as before the change, and
+  the 82 SPIR-V / MSL outputs in `compiled/` are unchanged (only new ones added).
+- **The camera** worked out from the draws equals TheCamera's position at every spot tried (rig `rt` command).
+- **The relight point**: `VCS_RT_LOG` shows it at the bloom's downsample with 0 native draws into the scene after it.
+- **D3D11 debug layer** (`PS2X_RHI_DEBUG=1`): no errors with the option on.
+- `tools/rt_check.py`: every mode and debug view at Fort Baxter and two city spots, noon / 19:00 / 23:00.
+- **Not checked**: Metal (no Mac in this session: written to the same contract, compiled shaders committed; if a
+  shader or pipeline fails there the renderer reports it and the option locks itself), the Vulkan validation layer (not
+  installed here), Linux, MSAA with the option on, the launcher's settings, long play (memory over hours).
+
+## Next
+
+- Speed: a wider BVH (4 children) and a short stack in groupshared memory for the traversal; the peds as one BLAS
+  each (now one per packet); the replay's constants in one buffer for all its draws.
+
+- One-bounce diffuse GI: per-triangle mean albedo in the pool, a world-space radiance cache (hashed grid), one ray per
+  traced pixel.
+- Point lights: the coronas (`CCoronas::Update` `FUN_0027C308`) and the per-object point lights (CPointLights) as lights
+  with sampled shadow rays (one light per pixel by weighted reservoir sampling).
+- Alpha-tested shadows: a small alpha mask per mesh in an atlas.
+- A better denoiser (variance-guided, SVGF-like) and smooth normals for the prelit world (per packet).

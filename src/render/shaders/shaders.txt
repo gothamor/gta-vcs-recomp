@@ -44,3 +44,22 @@ gs_util.hlsl ps_fill_color ps_5_0 kGsFillColorPS gs_fill_color_ps.h
 gs_util.hlsl ps_fill_depth ps_5_0 kGsFillDepthPS gs_fill_depth_ps.h
 ui.hlsl vs_main vs_5_0 kUiVS ui_vs.h
 ui.hlsl ps_main ps_5_0 kUiPS ui_ps.h
+# the ray-traced lighting (render/rt/rt_lighting.h): the G-buffer replay (gs_draw.hlsl GBUFFER=1), the rays, the
+# filters and the composite (rt.hlsl; DEPTH_MS=1 for a multisampled scene; COMPOSITE 0 multiply, 1 add, 2 subtract, 3 debug)
+gs_draw.hlsl vs_world vs_5_0 kGsWorldGbufVS gs_world_gbuf_vs.h GBUFFER=1
+gs_draw.hlsl vs_lit vs_5_0 kGsLitGbufVS gs_lit_gbuf_vs.h GBUFFER=1
+gs_draw.hlsl ps_gbuffer ps_5_0 kGsGbufPS gs_gbuf_ps.h GBUFFER=1 SAMPLE_MODE=0 SHADER_DEPTH=0
+rt.hlsl cs_trace cs_5_0 kRtTraceCS rt_trace_cs.h
+rt.hlsl cs_trace cs_5_0 kRtTraceMsCS rt_trace_ms_cs.h DEPTH_MS=1
+rt.hlsl cs_temporal cs_5_0 kRtTemporalCS rt_temporal_cs.h
+rt.hlsl cs_temporal cs_5_0 kRtTemporalMsCS rt_temporal_ms_cs.h DEPTH_MS=1
+rt.hlsl cs_filter cs_5_0 kRtFilterCS rt_filter_cs.h
+rt.hlsl vs_fullscreen vs_5_0 kRtFullscreenVS rt_fullscreen_vs.h
+rt.hlsl ps_composite ps_5_0 kRtComposite0PS rt_composite0_ps.h COMPOSITE=0
+rt.hlsl ps_composite ps_5_0 kRtComposite1PS rt_composite1_ps.h COMPOSITE=1
+rt.hlsl ps_composite ps_5_0 kRtComposite2PS rt_composite2_ps.h COMPOSITE=2
+rt.hlsl ps_composite ps_5_0 kRtComposite3PS rt_composite3_ps.h COMPOSITE=3
+rt.hlsl ps_composite ps_5_0 kRtComposite0MsPS rt_composite0_ms_ps.h COMPOSITE=0 DEPTH_MS=1
+rt.hlsl ps_composite ps_5_0 kRtComposite1MsPS rt_composite1_ms_ps.h COMPOSITE=1 DEPTH_MS=1
+rt.hlsl ps_composite ps_5_0 kRtComposite2MsPS rt_composite2_ms_ps.h COMPOSITE=2 DEPTH_MS=1
+rt.hlsl ps_composite ps_5_0 kRtComposite3MsPS rt_composite3_ms_ps.h COMPOSITE=3 DEPTH_MS=1

@@ -24,6 +24,17 @@ struct GSNativeDraw
     uint32_t drawCount = 0;         // vertices drawn (a strip)
     float constants[124] = {};      // the vertex program's parameters (layout per kind, gs_draw.hlsl cbuffer Native)
     uint32_t constantCount = 0;
+    // [gta-recomp] For the ray-traced lighting (docs/RAY_TRACED_LIGHTING.md), filled by the HLE handler, unused otherwise:
+    // the object -> world matrix (row vectors: world = x * r0 + y * r1 + z * r2 + r3, xyz of each row; the vertices'
+    // position scale / offset folded in as for the window matrix), and for lit models the game's light block in world
+    // space (lightDir: the direction to light 0, the sun / moon; lightColour: its colour; ambient; 0..255 values)
+    bool hasWorld = false;
+    float world[12] = {};
+    bool hasLights = false;
+    float lightDir[3] = {}, lightColour[3] = {}, ambient[3] = {};
+    // the ray-traced lighting's G-buffer replay only (a packet drawn another way: the C++ clipper's kicks): not drawn,
+    // PRIM not written
+    bool gbufferOnly = false;
 };
 
 class GSRasterBackend
@@ -45,6 +56,14 @@ public:
         (void)state;
         (void)draw;
         return false;
+    }
+
+    // [gta-recomp] Geometry only the ray-traced lighting sees (docs/RAY_TRACED_LIGHTING.md): a packet drawn some other
+    // way (as GS primitives: env-mapped vehicles, clipped world packets) with its object-space positions (float3 at the
+    // start of each vertex), strip length and world matrix (hasWorld). Nothing is drawn and no GS state changes.
+    virtual void SubmitRtGeometry(const GSNativeDraw &draw)
+    {
+        (void)draw;
     }
 
     // [gta-recomp] count vertices of one triangle / strip / fan with the state they are drawn with (GS::submitPackedKick):
