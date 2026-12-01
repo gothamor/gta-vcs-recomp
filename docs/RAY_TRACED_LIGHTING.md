@@ -9,8 +9,9 @@ Status (2026-12-01): **sun / moon shadows and sky occlusion** in both modes (fir
 and the game's own brightness kept (second delivery); in both modes **shadows through the holes of fences and leaves**
 (alpha masks), the packets the VU culls out of view and what was seen kept while within reach (third, 2026-12-01); and
 **the loaded world within reach whether the game drew it or not** - read from the game's own world list, so a building
-behind the camera after a teleport casts its shadow (the world feed, 2026-12-01). Not yet: a variance-guided denoiser.
-See "Next" at the end.
+behind the camera after a teleport casts its shadow (the world feed, 2026-12-01); **a steady scene** - the shadows on
+the ground no longer come and go while moving, and the game's objects (palms, lamp posts) cast from behind the camera
+too (2026-12-01, "The scene, steady"). Not yet: a variance-guided denoiser. See "Next" at the end.
 
 | Setting (vcs.ini key, environment) | Values | Default |
 |---|---|---|
@@ -28,7 +29,9 @@ block as it changes, game-internals.md 6p), `VCS_RT_ABLATE=mask` (parts left out
 rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha
 masks - all solid, 64 the drawn world - only the world feed's packets, 128 the world feed's packets; the rig's `rt <mode>
 <quality> <view> <mask>` sets it for a run - set 64 / 128 from the start, `VCS_RT_ABLATE`, or objects built before stay),
-`VCS_RT_WORLD=0` (no world feed: only what the game draws). The rig's `camera <x> <y> <z>
+`VCS_RT_WORLD=0` (no world feed: only what the game draws). The rig's `rtprobe <x> <y> <z>` sends a sun ray from a
+point through the rays' static objects on the CPU and logs what it hits (object, members, who gives each: fed / drawn
+how long ago) - what casts a shadow that should not be there. The rig's `camera <x> <y> <z>
 <yaw> <pitch>` / `camera off` holds the camera at a pose (the trainer's free camera, `vcs::freecam::place`) for fixed
 views to compare.
 
@@ -88,31 +91,48 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
    GS-drawn 3D) gets a normal from the depth of its neighbours and the multiply below.
 5. **Scene**: the draws share a handful of world matrices (a city frame: ~20 for ~300 draws - a sector of the world
    is one), so the static world packets with one matrix are an **object**: one BLAS over all their triangles, built on
-   a worker thread and kept while seen in the last 10 s - or, while the BVH pool is under three quarters full, for up
-   to 45 s while any of it is within the rays' reach (a building passed a while ago still casts its shadow when the
-   camera turns back). When the game shows another area (`CGame::currArea`: an interior, outdoors) all of it goes:
-   the save starts in the barracks' interior, which stands where the yard is, and its walls shaded the yard. Packets
-   new since an object's last build are traced as instances of their own until the next. Packets the VU would cull
+   two worker threads. An object is found by its matrix **to a tolerance** (a 25 cm grid of its translation, the
+   neighbouring cells looked at, the matrices compared within 1 cm / 0.1 %): the draws' matrices are relative to the
+   world cell the streaming follows plus the cell's origin, and after a cell change the same building's comes out up to
+   0.3 mm apart - keyed by the matrix rounded to 1/1024 m, half of a drive's objects were made again under a new key.
+   **What an object keeps, member by member** (a member: one packet mesh): a packet stays while something gives it -
+   a piece of the game's world lists (the world feed, below) or an object of the game's (the object feed) - or while
+   the game draws it (2 s after; 10 s without the world feed, `VCS_RT_WORLD=0`). Each feeder is a member's *source*: a
+   piece the game hides or no longer lists takes its share at once, and the packet goes when no source is left (two
+   lists can give the same packet). A member's vertices are its own (`MeshData`, shared): the renderer's mesh cache
+   (12 000, a quarter dropped at a time) never takes geometry from an object. Members new since an object's last build
+   are traced as small BLASes of their own (fast builder) within 40 m, further off they wait for the build (a few
+   frames). When the game shows another area (`CGame::currArea`: an interior, outdoors) all of it goes: the save starts
+   in the barracks' interior, which stands where the yard is, and its walls shaded the yard. Packets the VU would cull
    (out of view: the parts of a sector off screen, ~12 % of the world packets) come too, for the rays only
-   (`GSNativeDraw::rtOnly`: recorded with their GS state, not drawn, not replayed). Moving
-   things (rigid lit models, env-mapped vehicles) are a BLAS per packet mesh (built on first use, at most 400 a frame).
+   (`GSNativeDraw::rtOnly`: recorded with their GS state, not drawn, not replayed). **Moving things** (rigid lit models,
+   env-mapped vehicles, and world packets that move: the Ferris wheel and its cabins - the world feed sees their
+   matrices change, or a draw turns up under 0.5 m from where the same mesh was drawn a moment before) are a BLAS per
+   packet mesh, placed anew every frame (fast builder; at most 400 builds a frame); a mesh the renderer drops is kept
+   a while (8192, BLAS and all) as most come back.
    Skinned peds come anew every frame (their vertices are the frame's): the packets of one ped - the same matrix, within
    3 m of the first - are one BLAS, built every frame by a fast builder (Morton order, halves; `buildBlasFast`) into the
    pool's tail, within 30 / 40 / 60 / 60 m by quality. (A BLAS per packet was ~1000 SAH builds a frame in a crowd, 13 ms
    of CPU; one SAH BLAS over all the peds 20 ms, and a box over the whole street that every ray entered; a BLAS per ped
-   with the fast builder: ~1.4 ms for 20 000 triangles.) **The world feed** (`src/game/vcs_rt_world.cpp`): the game
-   draws an entry of the current cell's world list - a geometry resource and its matrix - only when its sphere is in
-   view, so a building behind the camera that was never on screen sent nothing. A before-hook on the world walk goes
-   through that list itself every frame (~700 entries, ~100 within reach at Medium) and, for each entry within the
+   with the fast builder: ~1.4 ms for 20 000 triangles.)
+   **The world feed** (`src/game/vcs_rt_world.cpp`): the game draws an entry of the current cell's world list - a
+   geometry resource and its matrix - only when its sphere is in view, so a building behind the camera that was never
+   on screen sent nothing. A before-hook on the world walk goes through what the walk draws itself every frame - the
+   current cell's list, and while it cross-fades to the next cell (level + 0x264 above 0) that one's too, merged by the
+   entries' ids as the walk merges them (~700-1500 entries, ~130 within reach at Medium) - and, for each entry within the
    rays' reach + 60 m, rebuilds its packets from the game's memory - the world blocks' VIF streams decoded into VU
    qwords exactly as the native draw sees them (game-internals.md 6p), so the same mesh key and vertices - with the
    entry's matrix folded as the draw folds it, its texture (by the raster's address: `gsHwTextureForRaster`) and
-   texture rows. They go to the renderer as geometry for the rays only (`GSNativeDraw::rtFed`), each entry again every
-   4 s while within reach; a fed packet and the drawn one are one member of their object (the drawn one's mask is
-   kept). Fed meshes get no vertex buffer until the game draws them. An entry the game hides (a level of detail
-   swapped) drops what was fed of it. A TLAS over it all every frame. The draws' matrices are relative
-   to the world cell the streaming follows (game-internals.md 6p): the handler adds the cell's origin, so all of this is
-   in the map's own coordinates.
+   texture rows. They go to the renderer as geometry for the rays only (`GSNativeDraw::rtFed`, the packet's bytes with
+   the frame: not a mesh of the renderer's cache), each entry again every 4 s while within reach; a fed packet and the
+   drawn one are one member of their object (the drawn one's mask is kept). An entry the game hides (a level of detail
+   swapped), that moves, or that the lists no longer have (after a second: the cross-fade has fed the new list's by
+   then) gives up its share (`rtDrop`, its source); a cell change alone moves no piece (its world matrix is compared).
+   **The object feed**: palms, lamp posts, benches are the game's entities (its object and dummy pools, game-internals.md
+   6p), not pieces of the lists. The feed lists those within reach with a model instance every frame (~100 on Ocean
+   Drive); the first draw of an object of a model teaches the rays its meshes and where they sit against the entity's
+   matrix (the world program's scale / offset); from then on every object of that model within reach is placed, drawn
+   or not. A TLAS over it all every frame. All of this is in the map's own coordinates.
 6. **Rays** (`cs_trace`, one thread per traced pixel): the surface from the scene's depth (`pixelToWorld`, the camera
    derived from a draw's window and world matrices), one sun ray inside a 1-degree cone (soft edges) and one
    cosine-weighted sky ray of a few metres (occlusion). Low / Medium trace one pixel of every 2x2 block, a different one
@@ -169,15 +189,14 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
 
 ## What the rays see
 
-The world the game has loaded within reach - its cell's world list, drawn or not (the world feed) - and what it drew
-near the camera besides (props, vehicles, peds), and what it sent and the VU culled; kept as point 5 says. Not fed:
-the dynamic part of the world list (a short chain the walk draws without a sphere test - drawn when in view as
-before), the level's far model, and whatever the game draws as model instances rather than world-list entries (lit and
-rigid models: vehicles, peds and the like - they cast once drawn, as before). Fences, leaves and other
-alpha-tested or blended geometry let light through their holes. Peds are in (rebuilt every frame, solid),
-vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry). The lamps are the lights the game itself
-adds (its 2D effects with a range, vehicles' lights): neon, lit windows and lights painted into the world are not
-lights for the rays ("Original light kept" mixes them back).
+What the game draws within reach, whether in view or not: its world lists as the walk draws them (the world feed), its
+objects and dummies of every model it has drawn once (the object feed), what it draws near the camera besides
+(vehicles, peds, moving things) and what it sent and the VU culled. Not fed: the dynamic chain of the world lists
+(`level + 0x32A4`: empty wherever looked at), the level's far model, an object of a model never drawn yet, vehicles and
+peds never drawn. Fences, leaves and other alpha-tested or blended geometry let light through their holes. Peds are in
+(rebuilt every frame, solid), vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry). The lamps
+are the lights the game itself adds (its 2D effects with a range, vehicles' lights): neon, lit windows and lights
+painted into the world are not lights for the rays ("Original light kept" mixes them back).
 
 ## Files
 
@@ -260,6 +279,33 @@ within the runs' spread. The rays' main-thread scene work during that flight is 
 feed (thousands of small BLASes a second for the packets new since their object's last build): a cost of fast travel
 that was there before.
 
+**The scene, steady (2026-12-01).** The user's report: shadows on the ground changing, disappearing and reappearing
+while moving (cars' shadows fine). The rays were right; their still world was not. Found with counters in
+`VCS_RT_LOG` (`[rt] losses`, `objects by source`, `scene CPU per frame`, `BLAS builds`, `pool`), the rig's `rtprobe` and
+two scratch rigs - an AI drive, and the free camera along Ocean Drive (440, -650 .. -250) and back, the sun visibility
+(view 1) at each pose both ways at 16:00 (the rays' scene at a spot must not depend on the way there):
+
+| Cause | Seen as | Now |
+|---|---|---|
+| Objects keyed by the matrix to 1/1024 m; the game's matrices jitter ~0.3 mm at each cell change | 880-1500 objects at a place another already had; the old one, with what was fed of it, ran out | found by a tolerance (25 cm grid, 1 cm / 0.1 %) |
+| An object's geometry read from the renderer's mesh cache (12 000; 3000-15 000 dropped per 5 s driving) | 24 525 members missing at a rebuild in 5 s after a teleport | members own their vertices; fed packets never enter the cache |
+| Power-of-two pool classes that never merged; one builder | 700 builds thrown away per 5 s for want of room at half use; 500-900 objects waiting | a free-list pool merging neighbours; two builders, 8 in flight |
+| The Ferris wheel and its cabins: a new matrix every frame | 410-450 objects made per 5 s with the camera still, 15 000 members dropped | moving things: by the feed (its matrix changes) or a draw under 0.5 m from the same mesh a moment before |
+| Far models kept 45 s once drawn; the next cell's list fed while the game drew only the current one | low ground a little above the real one: a whole street in shadow (the way back) | the lists as the walk draws them; a drawn-only packet 2 s |
+| Pieces no longer listed kept 9 s | the old cell's set for 9 s after crossing into another | given up after a second, by source |
+| Palms, lamp posts: the game's objects, only while drawn | their shadows behind the camera went after a few seconds | the object feed (pools + learned models) |
+
+Revisiting Ocean Drive (13 poses, the share of pixels whose sun visibility differs by more than a quarter between the
+way there and the way back): before **18.8 %** on average (pose by pose up to 55 %), now **1.8 %** (at most 4.9 %);
+Little Havana (-675, 1250 .. 1600) 1.4 %. With the camera still for 20 s: 0 objects made, no members dropped (before
+410-450 objects and ~15 000 members per 5 s).
+
+Cost (quick build, the rays' main-thread scene work): an AI drive at 30 m/s along Ocean Drive 4-5 ms a frame (draws
+2-3 ms, the kept objects 0.2-0.6, TLAS 0.6-0.9, the object feed 0.1); the game thread's feed ~0.17 ms a frame (at most
+~1 ms: the lists, the pools). The stutter rig (`tools/cruise.py`, quick build, the same evening): before, Shadows & sky
+34 hitches (561 ms lost a minute); now 24 / 20 (334 / 309 ms), Full 14 (166 ms) - the moving things' meshes built by the
+fast builder (~1000 new a second: SAH before) more than pay for the feeds.
+
 ## Checks done
 
 - **Off is the authentic frame**: nothing is recorded or run (no `RtRecord`, no replay-only draw, no pass, the depth
@@ -289,6 +335,10 @@ that was there before.
   key and bytes (100 %); the fed matrices equal the drawn ones to 0.1 mm (the rest are instanced meshes placed by
   other entries). With only the fed packets (`VCS_RT_ABLATE=64`) the sun visibility at Fort Baxter and on Ocean Drive
   matches the normal picture (HUD aside), except the chain-link fence's fine pattern ("Next").
+- **A steady scene** (2026-12-01): the revisit rig (the free camera along a street and back, the sun visibility pose
+  by pose) on Ocean Drive and in Little Havana; the camera held still for 20 s (no objects made or members dropped);
+  `rtprobe` at the poses that differed (what cast the extra shadow: a far model of the ground, a stale piece); the
+  stutter rig; `tools/rt_check.py` at three spots, noon and 22:00, with a car - no errors.
 - **Not checked**: Metal (no Mac in this session: written to the same contract, compiled shaders committed; if a
   shader or pipeline fails there the renderer reports it and the option locks itself), the Vulkan validation layer (not
   installed here), Linux, MSAA with the option on, the launcher's settings, long play (memory over hours).
@@ -304,8 +354,12 @@ that was there before.
   one, the rest none); the coronas (`FUN_0027C308`, game-internals.md 6p) for neon and lights the game doesn't add.
 - Casters the game never sent: done by the world feed (2026-12-01). The first try - answering the walk's culling tests
   "visible" within reach - sent ~20 more sectors a frame for up to +4 ms a frame and still missed the hotel; reading
-  the list directly costs ~0.02 ms of the game thread and has it. Still out: the dynamic chain (`level + 0x32A4`), and
-  model instances (vehicles, peds) never drawn.
+  the list directly costs ~0.02 ms of the game thread and has it. The game's objects: by the object feed (once a model
+  has been drawn). Still out: the dynamic chain (`level + 0x32A4`, empty so far), an object of a model never drawn yet
+  (decoding the entity models' geometry - RslElementGroup / RslGeometry - would place them from the start), the Ferris
+  wheel's cabins while off screen, vehicles and peds never drawn.
+- The moving things' meshes: some rigid lit models give a new mesh every frame (~1000 new a second in a drive, each a
+  fast BLAS and a renderer mesh); a mesh keyed by its vertices relative to their first would be one.
 - One fence mask looked different between a run with only the fed packets (`VCS_RT_ABLATE=64`: the chain link casts a
   fine diamond pattern) and a normal run (posts and rails only), though both had the same members, texture, test, rows,
   mesh bytes and matrices (to 0.1 mm) - normal play with the feed matches the play before it; worth a look at when a

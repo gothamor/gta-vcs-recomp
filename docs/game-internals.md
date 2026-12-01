@@ -1851,6 +1851,43 @@ before the GS: there is no per-pixel lighting anywhere.
     about -1..1) into it. One entry of radius 1778 (13 m below the sea, 129 parts) is the level's far model; it is drawn
     too. Besides the list, a dynamic one: per group a chain of 16-byte nodes from `level + 0x32A4` (nodes at
     `level + 0x1FE4`: +6 the resource number, +8 a matrix pointer), drawn by `FUN_00241A88` with no sphere test.
+  - **What the walk draws: one list, two while cross-fading** (2026-12-01, read in the walk's disassembly
+    `0x23EF4C..0x23F3A4` and checked with RAM dumps along Ocean Drive, `rig dump`). The level has four cell slots at
+    `0x75036C` (0xA0 each; `level + 0x248 / 0x24C / 0x250 / 0x254` point at them): `+8 / +0xC` the grid x / y, `+0x18`
+    loaded (1), `+0x1C` its state (2: in), `+0x20` its draw lists. While `level + 0x264` is 0 the walk draws **only the
+    current cell's list** (`0x248`, the path at `0x23FDEC`); while it is above 0 (a cross-fade to another cell,
+    0..0x200) it walks the current list and the next one (`0x250`) **merged by the entries' ids** (`id & 0x7FFF`: both
+    lists are sorted by it; an id in both is one piece, drawn once - the current list's; an id in one list only is drawn
+    with an alpha: `fp` = the fade, clamped, for the current list's, 0xFF for the next one's, `FUN_0023E548`). Entry ids
+    are the same piece in every cell's list, its geometry may differ: a cell's list is what is seen from that cell, with
+    its own levels of detail - Ocean Drive's ground near (431, -537) is entry 0x0692 (geometry 0xE4E9E0, radius 55.8)
+    in cell (22, 14)'s list and 0x1ABC (geometry 0xB4F9B0, its far model) in (23, 15)'s, hidden there (bit 15) while
+    (22, 14) is the current cell. The other loaded cells' lists hold such far models of the area at hand, low ground a
+    little above the real one, not hidden: never draw - or ray trace - from them. A list's geometry can be unloaded (the
+    resource table's entry 0) while the cell is no longer current.
+  - **The draws' matrices jitter with the cell**: an entry's matrix is relative to the current cell's origin, rewritten
+    when it changes; folded and the origin added back, the same building's world matrix comes out up to ~0.3 mm apart
+    (floats at a few thousand metres) - 32 ulps of its translation. Anything keyed by a draw's matrix rounded to 1/1024 m
+    sees about half of them as new after a cell change (the ray-traced lighting keyed its objects so: duplicates whose
+    fed parts ran out - shadows that came and went; it finds them by a tolerance now).
+  - **Moving world packets**: Vice Beach's Ferris wheel (centre about (342.2, -243.2, 36.9)) is a list entry whose
+    matrix turns every frame (about the x axis); its cabins (world packets moving a few centimetres a frame) are drawn
+    with the world program but are in neither the lists nor the object pool. The world feed tells moving
+    entries by their matrix changing (under 2 m between walks: a bigger jump is a node or slot reused, or a new cell).
+    Some rigid lit models (VU positions that change every frame: at Ocean Beach things moving along x at z 10-15) give a
+    new mesh every frame - ~1000 new lit meshes a second in a drive, the renderer's mesh cache (12 000) dropping a
+    quarter every few seconds.
+  - **The game's objects** (2026-12-01): CPools at `0x487A8C..0x487AB0` (pointers to pool headers: +0 the entries, +4 the
+    flags - 0x80 free, the low bits an id -, +8 the size): pointer nodes (40 000), entry info nodes (5200), peds (70),
+    vehicles (40), buildings (6858 - none with a model instance on Ocean Drive: the map is the lists), treadables (0),
+    **objects** (`0x487AA4`, 475, CObject 0x220 bytes), audio (20), **dummies** (`0x487AAC`, 3407, CDummy 0x60 bytes),
+    (192). An object's / dummy's matrix is at +0 (rows, the map's coordinates; right.w holds something else), `+0x40` its
+    model instance (0: not drawn), `+0x56` its model index (int16), `+0x5C` its vtable (0x48F848 objects, 0x491680
+    dummies). Found from a palm's position (405.25, -448.26, 9.18) in a RAM dump, then the pool header pointing at it.
+    Ocean Drive's palms and lamp posts are objects and dummies (models 574, 524, 545 = 0x221, 527, 458...): within
+    160 m of (440, -450) 29 objects and 48 dummies with a model instance, none at the same place. A drawn object's world
+    matrix is the world program's fold (a scale per axis and an offset - VU 42 / 43 - per model) times the entity's.
+    The dynamic chain of the lists (`level + 0x32A4`) was empty wherever looked at.
   - **A geometry resource** (what `FUN_002409C8` draws): `+0` the part count, `+2` the data's offset from `+4`, parts from
     `+4`, 0x18 bytes each - `+0` a word (`>> 5`: the qwc of the part's block, which `FUN_002F7EB0` REFs; bit 0 a depth
     bias), `+4` the material (a resource number: the texture - `+8` its pixels (the raster), `+0xC` log2 width (bits

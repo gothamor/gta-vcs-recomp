@@ -58,6 +58,27 @@ namespace rtl
     // The scene the game shows changed (another area: an interior, outdoors): what the rays kept from before - static
     // objects, street lamps - goes at the next frame (any thread)
     void dropKept();
+    // A mesh of something that moves (the Ferris wheel, its cabins, a door: game/vcs_rt_world.cpp sees its matrix change),
+    // drawn this frame with its translation about `pos`: a world draw of it there is a moving thing for the rays (placed
+    // anew each frame), not a piece of the still world kept by them (any thread)
+    struct MovingMesh
+    {
+        uint64_t key;
+        float pos[3];
+    };
+    void noteMoving(const MovingMesh *meshes, size_t count);
+    // The game's objects within reach (its object pool: palms, lamp posts, benches - entities, not the world's lists),
+    // the whole list each game frame (any thread). A model the game has drawn once is learned - its meshes and where they
+    // sit against the entity's matrix - and every object of that model is then placed for the rays, drawn or not.
+    struct Entity
+    {
+        uint32_t index;  // its slot in the pool (another matrix there: it moved, or another object took the slot)
+        uint32_t model;  // its model index
+        float matrix[12]; // rows: right, forward, up, position (the map's coordinates)
+    };
+    void noteEntities(const Entity *entities, size_t count);
+    // (rig `rtprobe`) at the next frame, a sun ray from `at` through the static objects on the CPU: the hits to the log
+    void probeSun(const float at[3]);
     // false when the renderer can't (no compute on this device): the settings menu locks the option
     bool supported();
     // The GS stage records ray-tracing data (instances, RT-only geometry) while this is true
@@ -85,6 +106,8 @@ namespace rtl
         const uint8_t *vertices = nullptr; // transient: the frame's vertex bytes (position first, `stride` apart)
         uint32_t stride = 0;
         uint32_t drawCount = 0;
+        uint32_t vertexCount = 0; // fed: the vertices at `vertices` (the packet's own bytes: the rays keep them)
+        uint64_t source = 0;      // fed / drop: the piece of the game's list that gives it (a member stays while one does)
         float world[12] = {};
         bool persistent = false; // static world geometry: kept a while after it leaves the view (off-screen shadows)
         // rebuilt from the game's world list (not drawn: behind the camera, never in view; game/vcs_rt_world.cpp) - the

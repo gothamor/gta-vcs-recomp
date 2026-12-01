@@ -37,6 +37,12 @@ namespace vcs::rtworld
         constexpr uint32_t kWorldWalk = 0x0023E748u;
         constexpr uint32_t kCameraPos = 0x006F4500u; // TheCamera (0x6F44D0) + 0x30: the map's coordinates
         constexpr uint32_t kCurrArea = 0x00489F7Cu;  // CGame::currArea
+        // CPools::ms_pObjectPool (0x487AA4; the pools from 0x487A8C: pointer nodes, entry info nodes, peds, vehicles,
+        // buildings, treadables, objects, ..., dummies at 0x487AAC): +0 the entries, +4 the flags (0x80 free), +8 the size.
+        // A CObject is 0x220 bytes, a CDummy 0x60: the matrix at +0 (rows, the map's coordinates), +0x40 the model
+        // instance (0: none), +0x56 the model index (game-internals.md 6p)
+        constexpr uint32_t kObjectPool = 0x00487AA4u, kObjectSize = 0x220u;
+        constexpr uint32_t kDummyPool = 0x00487AACu, kDummySize = 0x60u; // CPools::ms_pDummyPool: CDummy, 0x60 bytes
         constexpr uint32_t kRam = 0x02000000u;
         PS2Runtime::RecompiledFunction g_origWalk = nullptr;
         const uint8_t *g_ram = nullptr;
@@ -346,7 +352,9 @@ namespace vcs::rtworld
         struct Fed
         {
             float world[12];
-            std::shared_ptr<const Geometry> geo; // null: drop the object at `world`
+            std::shared_ptr<const Geometry> geo;
+            bool drop = false; // the entry was hidden: its packets leave the object at `world` (no geo: all of it)
+            uint64_t source = 0; // the entry (its place key)
         };
         std::mutex g_mutex;
         std::vector<Fed> g_pending; // game thread -> GS stage
@@ -357,23 +365,47 @@ namespace vcs::rtworld
         bool g_haveScale = false;
         float g_scale[4] = {}, g_offset[4] = {};
 
-        struct Scheduled // an entry fed while within reach
+        struct Scheduled // a piece of the world fed while within reach
         {
             double fedAt = 0.0, seenAt = 0.0;
-            float world[12] = {};
+            float world[12] = {}; // its matrix as fed (another: it moved - what was fed of it goes)
+            std::shared_ptr<const Geometry> geo; // what was fed of it
+        };
+        struct Placement // where a piece of the world was last seen: its matrix, and when that last changed
+        {
+            float rows[16] = {};
+            double changedAt = -1e30, seenAt = 0.0;
         };
 
         struct State
         {
             std::unordered_map<uint32_t, std::shared_ptr<const Geometry>> geometry; // by guest address
-            std::unordered_map<uint64_t, Scheduled> scheduled;                    // by entry, geometry and matrix
-            uint32_t area = ~0u;
+            std::unordered_map<uint64_t, Scheduled> scheduled;                    // by entry / node and geometry
+            std::unordered_map<uint64_t, Placement> placements;                   // ... the same
+            uint32_t area = ~0u, cell = 0, nextCell = 0;
+            std::unordered_map<uint64_t, uint32_t> claimed; // this walk's current list's entry ids
             double cleanedAt = 0.0;
             // VCS_RT_LOG
             double loggedAt = 0.0;
-            uint64_t walks = 0, entries = 0, inReach = 0, fed = 0, packets = 0, decodes = 0, unusable = 0, drops = 0;
+            uint64_t walks = 0, entries = 0, nodes = 0, inReach = 0, fed = 0, packets = 0, decodes = 0, unusable = 0, drops = 0,
+                     moving = 0, movingKeys = 0, objects = 0;
             double ms = 0.0, maxMs = 0.0; // the game thread's time in the feed
         } g_state;
+
+        // two world matrices the same piece's (1 cm, 0.1 % of the rows: the rays' objects' tolerance)
+        bool sameWorld(const float a[12], const float b[12])
+        {
+            float rowMax = 0.0f;
+            for (int i = 0; i < 9; ++i)
+                rowMax = std::max(rowMax, std::fabs(a[i]));
+            for (int i = 0; i < 9; ++i)
+                if (std::fabs(a[i] - b[i]) > rowMax * 1e-3f + 1e-12f)
+                    return false;
+            for (int i = 9; i < 12; ++i)
+                if (std::fabs(a[i] - b[i]) > 0.01f)
+                    return false;
+            return true;
+        }
 
         bool enabled()
         {
@@ -386,16 +418,6 @@ namespace vcs::rtworld
             return on;
         }
 
-        uint64_t entryKey(uint32_t e, uint32_t geo, const float rows[16])
-        {
-            uint64_t h = (static_cast<uint64_t>(geo) << 32 | e) * 0x9E3779B97F4A7C15ull;
-            uint32_t bits[16];
-            std::memcpy(bits, rows, sizeof(bits));
-            for (uint32_t b : bits)
-                h = (h ^ b) * 0x100000001B3ull;
-            return h;
-        }
-
         void feed(uint32_t level)
         {
             State &st = g_state;
@@ -404,6 +426,7 @@ namespace vcs::rtworld
             if (!rtl::recording() || area != st.area)
             {
                 st.scheduled.clear(); // (turned on again, another area: everything anew - the rays dropped what they kept)
+                st.placements.clear();
                 st.area = area;
                 if (!rtl::recording())
                     return;
@@ -416,7 +439,7 @@ namespace vcs::rtworld
                 std::memcpy(scale, g_scale, sizeof(scale));
                 std::memcpy(offset, g_offset, sizeof(offset));
             }
-            if (!inRam(level, 0x260u))
+            if (!inRam(level, 0x32C0u))
                 return;
             const uint32_t cell = rd32(level + 0x248u), tablePtr = rd32(level + 0x1Cu);
             if (!inRam(cell, 0x24u) || !inRam(tablePtr, 4u))
@@ -424,106 +447,269 @@ namespace vcs::rtworld
             const uint32_t resTable = rd32(tablePtr), header = rd32(cell + 0x20u);
             if (!inRam(resTable, 12u) || !inRam(header, 0x2Cu))
                 return;
+            // What the walk draws (FUN_0023E748, game-internals.md 6p): the current cell's list (level + 0x248) - and only
+            // while it cross-fades to another (level + 0x264 above 0) the next one's (level + 0x250) too, the two merged by
+            // the entries' ids (the same id in both: one piece, drawn once - the current list's). Fed without the fade the
+            // next list's far models were rays' geometry the game never drew: the low ground of the area at hand, a
+            // little above the real one - a whole street in shadow.
+            const uint32_t next = rd32(level + 0x250u);
+            const int32_t fade = static_cast<int32_t>(rd32(level + 0x264u));
+            uint32_t headers[2] = {header, 0u};
+            if (fade > 0 && next != cell && inRam(next, 0x24u))
+            {
+                const uint32_t h = rd32(next + 0x20u);
+                if (inRam(h, 0x2Cu) && h != header)
+                    headers[1] = h;
+            }
+            const bool cellChanged = cell != st.cell || next != st.nextCell;
+            st.cell = cell;
+            st.nextCell = next;
             float cam[3];
             for (int k = 0; k < 3; ++k)
                 cam[k] = rdf(kCameraPos + 4u * k);
             // within the rays' reach, and a margin: a tall building just beyond it still shades the ground within
             const float reach = rtl::reach() + 60.0f;
-            // a few seconds apart per entry (the rays keep an object 10 s); a burst - a teleport, a new cell - spreads out
-            // over frames (each new packet is a mesh to mirror and, until its object is rebuilt, a small BLAS of its own:
-            // 1500 a frame doubled the hitches of a fast flight over the city)
+            // a few seconds apart per entry (the rays keep a fed packet 9 s); a burst - a teleport, a new cell - spreads
+            // out over frames (each new packet is a mesh to mirror and, until its object is rebuilt, a small BLAS of its
+            // own: 1500 a frame doubled the hitches of a fast flight over the city)
             constexpr double kRefeed = 4.0;
+            // a piece whose matrix changed within this long is moving (the Ferris wheel, its cabins, a door): drawn every
+            // frame where it is - never kept by the rays as part of the still world
+            constexpr double kMoving = 3.0;
             constexpr uint32_t kMaxDecodes = 8, kMaxPackets = 400;
             uint32_t decodes = 0, packets = 0;
             std::vector<Fed> out;
+            std::vector<rtl::MovingMesh> movingKeys;
             ++st.walks;
+
+            // the geometry at `geo`, decoded once while its bytes stay the same (cells stream into the same memory); null
+            // when it can't be (yet: this frame's decodes are done)
+            auto geometryAt = [&](uint32_t geo) -> const Geometry * {
+                const uint32_t bytes = geometryBytes(geo);
+                if (!bytes)
+                    return nullptr;
+                const uint64_t hash = fnv(geo, bytes);
+                auto git = st.geometry.find(geo);
+                if (git == st.geometry.end() || git->second->hash != hash || git->second->bytes != bytes)
+                {
+                    if (decodes >= kMaxDecodes)
+                        return nullptr;
+                    ++decodes;
+                    ++st.decodes;
+                    auto g = decode(geo, resTable, bytes, hash);
+                    if (!g->ok)
+                        ++st.unusable;
+                    git = st.geometry.insert_or_assign(geo, std::move(g)).first;
+                }
+                return git->second->ok && !git->second->packets.empty() ? git->second.get() : nullptr;
+            };
+            auto dropScheduled = [&](std::unordered_map<uint64_t, Scheduled>::iterator sit) {
+                Fed f{};
+                f.source = sit->first;
+                std::memcpy(f.world, sit->second.world, sizeof(f.world));
+                f.geo = sit->second.geo;
+                f.drop = true;
+                out.push_back(std::move(f));
+                st.scheduled.erase(sit);
+                ++st.drops;
+            };
+
+            // One piece of the world: an entry of the cell's list (`sphere`: its bounding sphere) or a node of its dynamic
+            // chain (none: the matrix's translation tells), at `at`, its geometry at `geo` placed by `rows`
+            auto visit = [&](uint32_t at, uint32_t geo, const float rows[16], bool hidden, const float *sphere) {
+                // within reach (beyond it: nothing to do - what was fed of it goes with the stale ones below)
+                if (sphere)
+                {
+                    const float dx = sphere[0] - cam[0], dy = sphere[1] - cam[1], dz = sphere[2] - cam[2];
+                    if (!(std::sqrt(dx * dx + dy * dy + dz * dz) - sphere[3] < reach))
+                        return;
+                }
+                Fed f;
+                const bool placed = vcs::hleworld::worldMatrix(rows, scale, offset, f.world);
+                if (!sphere) // (a prop: the matrix's place is enough, with a margin)
+                {
+                    const float dx = f.world[9] - cam[0], dy = f.world[10] - cam[1], dz = f.world[11] - cam[2];
+                    if (!placed || !(std::sqrt(dx * dx + dy * dy + dz * dz) - 40.0f < reach))
+                        return;
+                }
+                const uint64_t place = static_cast<uint64_t>(geo) << 32 | at;
+                Placement &pl = st.placements[place];
+                // moved a little since the last walk: moving (a jump - a node reused for another prop - or a new cell,
+                // whose origin every matrix is relative to, is not)
+                if (pl.seenAt != 0.0 && !cellChanged && std::memcmp(pl.rows, rows, sizeof(pl.rows)) != 0)
+                {
+                    const float jx = rows[12] - pl.rows[12], jy = rows[13] - pl.rows[13], jz = rows[14] - pl.rows[14];
+                    if (jx * jx + jy * jy + jz * jz < 4.0f)
+                        pl.changedAt = now;
+                }
+                std::memcpy(pl.rows, rows, sizeof(pl.rows));
+                pl.seenAt = now;
+                const bool moving = now - pl.changedAt < kMoving;
+                auto sit = st.scheduled.find(place);
+                // hidden (a level of detail swapped out), or moved: what was fed of it goes. (Its world matrix compared,
+                // not its rows: those change with every cell - relative to its origin - the world one by ~0.3 mm.)
+                if (sit != st.scheduled.end() && (hidden || moving || !placed || !sameWorld(sit->second.world, f.world)))
+                {
+                    dropScheduled(sit);
+                    sit = st.scheduled.end();
+                }
+                if (hidden || !placed)
+                    return;
+                if (moving) // its meshes are drawn where they are each frame: the rays take them as moving things
+                {
+                    ++st.moving;
+                    if (const Geometry *g = geometryAt(geo))
+                        for (const Packet &p : g->packets)
+                            movingKeys.push_back({p.key, {f.world[9], f.world[10], f.world[11]}});
+                    return;
+                }
+                ++st.inReach;
+                if (sit != st.scheduled.end())
+                {
+                    sit->second.seenAt = now;
+                    if (now - sit->second.fedAt < kRefeed)
+                        return;
+                }
+                if (packets >= kMaxPackets)
+                    return;
+                const Geometry *g = geometryAt(geo);
+                if (!g)
+                    return;
+                f.geo = st.geometry[geo];
+                f.source = place;
+                packets += static_cast<uint32_t>(g->packets.size());
+                Scheduled &s = st.scheduled[place];
+                s.fedAt = s.seenAt = now;
+                std::memcpy(s.world, f.world, sizeof(s.world));
+                s.geo = f.geo;
+                out.push_back(std::move(f));
+                ++st.fed;
+                st.packets += g->packets.size();
+            };
+
+            st.claimed.clear();
+            for (uint32_t list = 0; list < 2u; ++list)
+            {
+                const uint32_t h = headers[list];
+                if (!h)
+                    continue;
+                for (uint32_t grp = 0; grp < 8u; ++grp)
+                {
+                    const uint32_t first = rd32(h + 8u + grp * 4u), last = rd32(h + 12u + grp * 4u);
+                    if (first && last >= first && (last - first) % 0x50u == 0u && inRam(first, last - first))
+                        for (uint32_t e = first; e < last; e += 0x50u)
+                        {
+                            ++st.entries;
+                            const uint16_t id = rd16(e), res = rd16(e + 2u);
+                            if (!res)
+                                continue;
+                            const float sphere[4] = {halfToFloat(rd16(e + 4u)), halfToFloat(rd16(e + 6u)), halfToFloat(rd16(e + 8u)),
+                                                     halfToFloat(rd16(e + 0xAu))};
+                            if (!(sphere[3] < 500.0f)) // the level's far model (a radius of 1800 m): drawn anyway, and not for near shadows
+                                continue;
+                            // (an id the current list has: the next list's copy is not drawn)
+                            if (list == 0u)
+                                st.claimed.emplace(id & 0x7FFFu, 0u);
+                            else if (st.claimed.count(id & 0x7FFFu))
+                                continue;
+                            const uint32_t geo = rd32(resTable + res * 0xCu);
+                            const uint32_t ov = rd32(e + 0xCu), m = ov ? ov : e + 0x10u;
+                            if (!geo || !inRam(m, 64u))
+                                continue;
+                            float rows[16];
+                            std::memcpy(rows, g_ram + m, sizeof(rows));
+                            // (ids below 0x20 are the walk's moving parts: their matrices are set each frame - the change tells)
+                            visit(e, geo, rows, (id & 0x8000u) != 0u, sphere);
+                        }
+                }
+            }
             for (uint32_t grp = 0; grp < 8u; ++grp)
             {
-                const uint32_t first = rd32(header + 8u + grp * 4u), last = rd32(header + 12u + grp * 4u);
-                if (!first || last < first || (last - first) % 0x50u || !inRam(first, last - first))
-                    continue;
-                for (uint32_t e = first; e < last; e += 0x50u)
+                // the dynamic chain (game-internals.md 6p): int16 heads at level + 0x32A4 per group, 16-byte nodes at
+                // level + 0x1FE4 (+4 the next, +6 the resource number, +8 the matrix pointer), drawn by FUN_00241A88 with
+                // no sphere test (empty wherever looked at so far: Ocean Drive's palms and lamp posts are the game's
+                // objects - entities - not this chain's)
+                int32_t idx = static_cast<int16_t>(rd16(level + 0x32A4u + grp * 2u));
+                for (uint32_t guard = 0; idx >= 0 && guard < 4096u; ++guard)
                 {
-                    ++st.entries;
-                    const uint16_t id = rd16(e), res = rd16(e + 2u);
-                    if ((id & 0x7FFFu) < 0x20u || !res)
-                        continue; // a moving part (the walk sets its matrix: drawn every frame), or nothing
-                    const float c[3] = {halfToFloat(rd16(e + 4u)), halfToFloat(rd16(e + 6u)), halfToFloat(rd16(e + 8u))};
-                    const float r = halfToFloat(rd16(e + 0xAu));
-                    if (!(r < 500.0f)) // the level's far model (a radius of 1800 m): drawn anyway, and not for near shadows
-                        continue;
-                    const float dx = c[0] - cam[0], dy = c[1] - cam[1], dz = c[2] - cam[2];
-                    if (!(std::sqrt(dx * dx + dy * dy + dz * dz) - r < reach))
-                        continue;
-                    const uint32_t geo = rd32(resTable + res * 0xCu);
-                    const uint32_t ov = rd32(e + 0xCu), m = ov ? ov : e + 0x10u;
+                    const uint32_t node = level + 0x1FE4u + static_cast<uint32_t>(idx) * 16u;
+                    if (!inRam(node, 16u))
+                        break;
+                    ++st.nodes;
+                    const uint16_t res = rd16(node + 6u);
+                    const uint32_t m = rd32(node + 8u);
+                    idx = static_cast<int16_t>(rd16(node + 4u));
+                    const uint32_t geo = res ? rd32(resTable + res * 0xCu) : 0u;
                     if (!geo || !inRam(m, 64u))
                         continue;
                     float rows[16];
                     std::memcpy(rows, g_ram + m, sizeof(rows));
-                    const uint64_t key = entryKey(e, geo, rows);
-                    auto sit = st.scheduled.find(key);
-                    if (id & 0x8000u) // hidden (a level of detail swapped out): what was fed of it goes
-                    {
-                        if (sit != st.scheduled.end())
-                        {
-                            Fed f{};
-                            std::memcpy(f.world, sit->second.world, sizeof(f.world));
-                            out.push_back(std::move(f));
-                            st.scheduled.erase(sit);
-                            ++st.drops;
-                        }
-                        continue;
-                    }
-                    ++st.inReach;
-                    if (sit != st.scheduled.end())
-                    {
-                        sit->second.seenAt = now;
-                        if (now - sit->second.fedAt < kRefeed)
-                            continue;
-                    }
-                    if (packets >= kMaxPackets)
-                        continue;
-                    // the geometry, decoded once while its bytes stay the same (cells stream into the same memory)
-                    const uint32_t bytes = geometryBytes(geo);
-                    if (!bytes)
-                        continue;
-                    const uint64_t hash = fnv(geo, bytes);
-                    auto git = st.geometry.find(geo);
-                    if (git == st.geometry.end() || git->second->hash != hash || git->second->bytes != bytes)
-                    {
-                        if (decodes >= kMaxDecodes)
-                            continue;
-                        ++decodes;
-                        ++st.decodes;
-                        auto g = decode(geo, resTable, bytes, hash);
-                        if (!g->ok)
-                            ++st.unusable;
-                        git = st.geometry.insert_or_assign(geo, std::move(g)).first;
-                    }
-                    if (!git->second->ok || git->second->packets.empty())
-                        continue;
-                    Fed f;
-                    if (!vcs::hleworld::worldMatrix(rows, scale, offset, f.world))
-                        continue;
-                    f.geo = git->second;
-                    packets += static_cast<uint32_t>(f.geo->packets.size());
-                    Scheduled &s = st.scheduled[key];
-                    s.fedAt = s.seenAt = now;
-                    std::memcpy(s.world, f.world, sizeof(s.world));
-                    out.push_back(std::move(f));
-                    ++st.fed;
-                    st.packets += git->second->packets.size();
+                    visit(node, geo, rows, false, nullptr);
                 }
             }
-            // entries no longer listed or within reach: forgotten (the rays let their objects go by themselves)
+            // what is no longer listed (the camera crossed into another cell: its list has another set, other levels of
+            // detail) or within reach: its packets go after a second (the cross-fade has fed the new list's by then) -
+            // kept 9 s, the far model of the ground the game had listed a moment before shaded a whole street. (Another
+            // list giving the same packet keeps it: sources.)
+            for (auto it = st.scheduled.begin(); it != st.scheduled.end();)
+            {
+                if (now - it->second.seenAt > 1.0)
+                {
+                    auto gone = it++;
+                    dropScheduled(gone);
+                }
+                else
+                    ++it;
+            }
             if (now - st.cleanedAt > 2.0)
             {
                 st.cleanedAt = now;
-                for (auto it = st.scheduled.begin(); it != st.scheduled.end();)
-                    it = now - it->second.seenAt > 8.0 ? st.scheduled.erase(it) : std::next(it);
+                for (auto it = st.placements.begin(); it != st.placements.end();)
+                    it = now - it->second.seenAt > 8.0 ? st.placements.erase(it) : std::next(it);
                 if (st.geometry.size() > 4096u)
                     st.geometry.clear();
+            }
+            if (!movingKeys.empty())
+            {
+                st.movingKeys += movingKeys.size();
+                rtl::noteMoving(movingKeys.data(), movingKeys.size());
+            }
+            // the game's objects within reach (game-internals.md 6p): palms, lamp posts, benches are entities of the object
+            // pool, not pieces of the world's lists - the rays place them by what they learned from the game's draws
+            {
+                std::vector<rtl::Entity> objects;
+                // the objects (0x220 bytes) and the dummies (0x60: props placed by the map that never become objects -
+                // most of Ocean Drive's palms; the same layout up to +0x60). Only those with a model instance are drawn.
+                const struct { uint32_t global, size, tag; } pools[2] = {{kObjectPool, kObjectSize, 0u}, {kDummyPool, kDummySize, 0x40000000u}};
+                for (const auto &pd : pools)
+                {
+                    const uint32_t pool = rd32(pd.global);
+                    if (inRam(pool, 16u))
+                    {
+                        const uint32_t entries = rd32(pool), flags = rd32(pool + 4u), size = std::min(rd32(pool + 8u), 16384u);
+                        if (inRam(entries, size * pd.size) && inRam(flags, size))
+                            for (uint32_t i = 0; i < size; ++i)
+                            {
+                                if (g_ram[flags + i] & 0x80u) // a free slot
+                                    continue;
+                                const uint32_t o = entries + i * pd.size;
+                                if (!rd32(o + 0x40u)) // no model instance (nothing to draw)
+                                    continue;
+                                rtl::Entity e;
+                                e.index = i | pd.tag;
+                                e.model = rd16(o + 0x56u);
+                                for (int r = 0; r < 4; ++r)
+                                    for (int k = 0; k < 3; ++k)
+                                        e.matrix[r * 3 + k] = rdf(o + 16u * r + 4u * k);
+                                const float dx = e.matrix[9] - cam[0], dy = e.matrix[10] - cam[1], dz = e.matrix[11] - cam[2];
+                                if (!std::isfinite(dx + dy + dz) || dx * dx + dy * dy + dz * dz > reach * reach)
+                                    continue;
+                                objects.push_back(e);
+                            }
+                    }
+                }
+                st.objects += objects.size();
+                rtl::noteEntities(objects.data(), objects.size());
             }
             if (!out.empty())
             {
@@ -536,14 +722,16 @@ namespace vcs::rtworld
             if (logOn() && now - st.loggedAt > 5.0)
             {
                 const double w = st.walks ? static_cast<double>(st.walks) : 1.0;
-                std::fprintf(stderr, "[rt] world feed: %.0f entries a frame, %.0f within reach; %.1f fed a frame (%.0f packets), %llu "
-                                     "geometries decoded (%llu unusable), %llu hidden ones dropped; %zu scheduled; game thread %.3f ms a "
-                                     "frame (at most %.2f)\n",
-                             double(st.entries) / w, double(st.inReach) / w, double(st.fed) / w, double(st.packets) / w,
+                std::fprintf(stderr, "[rt] world feed: %.0f entries + %.0f chain nodes a frame, %.0f within reach; %.1f fed a frame (%.0f "
+                                     "packets), %.1f moving (%.0f packets); %llu geometries decoded (%llu unusable), %llu dropped "
+                                     "(hidden, moved); %zu scheduled; %.0f objects within reach; game thread %.3f ms a frame (at most %.2f)\n",
+                             double(st.entries) / w, double(st.nodes) / w, double(st.inReach) / w, double(st.fed) / w,
+                             double(st.packets) / w, double(st.moving) / w, double(st.movingKeys) / w,
                              static_cast<unsigned long long>(st.decodes), static_cast<unsigned long long>(st.unusable),
-                             static_cast<unsigned long long>(st.drops), st.scheduled.size(), st.ms / w, st.maxMs);
+                             static_cast<unsigned long long>(st.drops), st.scheduled.size(), double(st.objects) / w, st.ms / w, st.maxMs);
                 st.loggedAt = now;
-                st.walks = st.entries = st.inReach = st.fed = st.packets = st.decodes = st.unusable = st.drops = 0;
+                st.walks = st.entries = st.nodes = st.inReach = st.fed = st.packets = st.decodes = st.unusable = st.drops = 0;
+                st.moving = st.movingKeys = st.objects = 0;
                 st.ms = st.maxMs = 0.0;
             }
         }
@@ -593,7 +781,7 @@ namespace vcs::rtworld
             uint64_t bytesHash;
         };
         std::unordered_map<uint64_t, FedAt> g_fedAt;
-        uint64_t g_drawn = 0, g_drawnFed = 0, g_drawnSame = 0, g_drawnSameBytes = 0;
+        uint64_t g_drawn = 0, g_drawnFed = 0, g_drawnSame = 0, g_drawnSameBytes = 0, g_drawnNear = 0, g_drawnNearFed = 0;
         uint64_t bytesHash(const void *p, size_t n)
         {
             uint64_t h = 0xCBF29CE484222325ull;
@@ -608,6 +796,16 @@ namespace vcs::rtworld
     {
         ++g_drawn;
         auto it = g_fedAt.find(meshKey);
+        {
+            float cam[3];
+            rtl::lastCamera(cam);
+            const float dx = world[9] - cam[0], dy = world[10] - cam[1], dz = world[11] - cam[2];
+            if (dx * dx + dy * dy + dz * dz < 100.0f * 100.0f)
+            {
+                ++g_drawnNear;
+                g_drawnNearFed += it != g_fedAt.end() ? 1u : 0u;
+            }
+        }
         if (it != g_fedAt.end())
         {
             ++g_drawnFed;
@@ -622,11 +820,12 @@ namespace vcs::rtworld
         {
             g_drawnLogAt = now;
             std::fprintf(stderr, "[rt] world feed vs the game's draws: %llu world packets drawn, %.1f %% of them fed too, %.1f %% of those at "
-                                 "the same place, %.1f %% with the same vertices\n",
+                                 "the same place, %.1f %% with the same vertices; within 100 m: %llu, %.1f %% fed\n",
                          static_cast<unsigned long long>(g_drawn), g_drawn ? 100.0 * double(g_drawnFed) / double(g_drawn) : 0.0,
                          g_drawnFed ? 100.0 * double(g_drawnSame) / double(g_drawnFed) : 0.0,
-                         g_drawnFed ? 100.0 * double(g_drawnSameBytes) / double(g_drawnFed) : 0.0);
-            g_drawn = g_drawnFed = g_drawnSame = g_drawnSameBytes = 0;
+                         g_drawnFed ? 100.0 * double(g_drawnSameBytes) / double(g_drawnFed) : 0.0,
+                         static_cast<unsigned long long>(g_drawnNear), g_drawnNear ? 100.0 * double(g_drawnNearFed) / double(g_drawnNear) : 0.0);
+            g_drawn = g_drawnFed = g_drawnSame = g_drawnSameBytes = g_drawnNear = g_drawnNearFed = 0;
         }
     }
 
@@ -654,10 +853,21 @@ namespace vcs::rtworld
             d.hasWorld = true;
             std::memcpy(d.world, f.world, sizeof(d.world));
             d.rtFed = true;
-            if (!f.geo)
+            d.rtSource = f.source;
+            if (f.drop) // its packets out of the object (only those: entries can share a matrix)
             {
                 d.rtDrop = true;
-                gs->submitRtGeometry(d);
+                if (!f.geo)
+                {
+                    gs->submitRtGeometry(d);
+                    continue;
+                }
+                for (const Packet &p : f.geo->packets)
+                {
+                    d.meshKey = p.key;
+                    d.drawCount = p.drawCount;
+                    gs->submitRtGeometry(d);
+                }
                 continue;
             }
             d.vertexStride = 32;

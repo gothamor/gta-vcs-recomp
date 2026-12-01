@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -30,6 +31,14 @@ namespace rtl
         std::atomic<int> g_ablate{-1};    // -1: VCS_RT_ABLATE
         std::atomic<bool> g_dropKept{false};
         std::atomic<float> g_camera[3];
+        std::mutex g_entityMutex; // noteEntities -> the next frame
+        std::vector<Entity> g_entities;
+        bool g_entitiesNew = false;
+        std::mutex g_movingMutex; // noteMoving -> the next frame
+        std::vector<MovingMesh> g_movingPending;
+        std::mutex g_probeMutex; // (rig `rtprobe`)
+        bool g_probe = false;
+        float g_probeAt[3] = {};
 
         int envInt(const char *name, int fallback)
         {
@@ -147,59 +156,127 @@ namespace rtl
         };
         static_assert(sizeof(GpuInstance) == 64);
 
-        // ---- a pool of fixed-size slots per power-of-two size class (BLAS nodes / triangles) ---------------------
+        // ---- the BVH pool's items (BLAS nodes / triangles): ranges, first the best fitting free one, neighbours merged -----
+        // (Power-of-two size classes that never merged ran the pool's top to its end at half use on a drive through the
+        // city: the objects' BLASes - thousands of triangles - found no room, hundreds of builds a second thrown away)
         class SlotPool
         {
         public:
-            explicit SlotPool(uint32_t capacity) : m_capacity(capacity) {}
-            static uint32_t sizeClass(uint32_t n)
+            explicit SlotPool(uint32_t capacity) : m_capacity(capacity)
             {
-                uint32_t c = 0;
-                while ((16u << c) < n)
-                    ++c;
-                return c;
+                if (capacity)
+                    addFree(0, capacity);
             }
-            // the first item of a run of at least n, or ~0u
+            // the first item of a run of n, or ~0u
             uint32_t alloc(uint32_t n)
             {
-                const uint32_t c = sizeClass(n);
-                if (c >= kClasses)
+                n = std::max(n, 1u);
+                auto it = m_bySize.lower_bound(n);
+                if (it == m_bySize.end())
                     return ~0u;
-                if (!m_free[c].empty())
-                {
-                    const uint32_t at = m_free[c].back();
-                    m_free[c].pop_back();
-                    m_used += 16u << c;
-                    return at;
-                }
-                if (m_top + (16u << c) > m_capacity)
-                    return ~0u;
-                const uint32_t at = m_top;
-                m_top += 16u << c;
-                m_used += 16u << c;
+                const uint32_t size = it->first, at = it->second;
+                m_bySize.erase(it);
+                m_byStart.erase(at);
+                if (size > n)
+                    addFree(at + n, size - n);
+                m_used += n;
                 return at;
             }
             void free(uint32_t at, uint32_t n)
             {
-                const uint32_t c = sizeClass(n);
-                m_free[c].push_back(at);
-                m_used -= 16u << c;
+                n = std::max(n, 1u);
+                m_used -= n;
+                uint32_t start = at, size = n;
+                auto next = m_byStart.find(at + n);
+                if (next != m_byStart.end())
+                {
+                    size += next->second;
+                    removeFree(next);
+                }
+                auto prev = m_byStart.lower_bound(at);
+                if (prev != m_byStart.begin())
+                {
+                    --prev;
+                    if (prev->first + prev->second == at)
+                    {
+                        start = prev->first;
+                        size += prev->second;
+                        removeFree(prev);
+                    }
+                }
+                addFree(start, size);
             }
             uint32_t used() const { return m_used; }
             uint32_t capacity() const { return m_capacity; }
+            uint32_t largestFree() const { return m_bySize.empty() ? 0u : std::prev(m_bySize.end())->first; }
 
         private:
-            static constexpr uint32_t kClasses = 18; // 16 .. 2M (an object's BLAS: a whole world sector)
-            uint32_t m_capacity, m_top = 0, m_used = 0;
-            std::vector<uint32_t> m_free[kClasses];
+            void addFree(uint32_t at, uint32_t n)
+            {
+                m_byStart.emplace(at, n);
+                m_bySize.emplace(n, at);
+            }
+            void removeFree(std::map<uint32_t, uint32_t>::iterator it)
+            {
+                auto range = m_bySize.equal_range(it->second);
+                for (auto s = range.first; s != range.second; ++s)
+                    if (s->second == it->first)
+                    {
+                        m_bySize.erase(s);
+                        break;
+                    }
+                m_byStart.erase(it);
+            }
+            uint32_t m_capacity, m_used = 0;
+            std::map<uint32_t, uint32_t> m_byStart;     // free ranges: start -> length
+            std::multimap<uint32_t, uint32_t> m_bySize; // ... length -> start
         };
 
-        struct Mesh
+        struct MeshData
         {
             std::vector<float> positions; // float3 per vertex, in the mesh's own order
             std::vector<uint32_t> colours; // RGBA8 per vertex (the prelit world's), or none
             std::vector<float> uvs3;       // the texture coordinates as the vertex program takes them (float3), or none
             Aabb extent;                   // the positions' box (object space)
+            uint32_t stride = 0;           // the renderer's vertex size: 32 the prelit world, 48 lit models, else RT-only
+            uint32_t count() const { return static_cast<uint32_t>(positions.size() / 3u); }
+        };
+
+        std::shared_ptr<MeshData> makeMeshData(uint32_t stride, uint32_t count, const uint8_t *bytes)
+        {
+            auto d = std::make_shared<MeshData>();
+            d->stride = stride;
+            d->positions.resize(static_cast<size_t>(count) * 3u);
+            for (uint32_t i = 0; i < count; ++i)
+                std::memcpy(&d->positions[i * 3u], bytes + static_cast<size_t>(i) * stride, 12);
+            for (uint32_t i = 0; i < count; ++i)
+                d->extent.grow(&d->positions[i * 3u]);
+            if (stride == 32 || stride == 48) // a native mesh (gs_draw.hlsl WorldIn / LitIn): float3 at 12
+            {
+                d->uvs3.resize(static_cast<size_t>(count) * 3u);
+                for (uint32_t i = 0; i < count; ++i)
+                    std::memcpy(&d->uvs3[i * 3u], bytes + static_cast<size_t>(i) * stride + 12u, 12);
+            }
+            if (stride == 32) // the prelit world (gs_draw.hlsl WorldIn: the colour's bytes at 24)
+            {
+                d->colours.resize(count);
+                for (uint32_t i = 0; i < count; ++i)
+                    std::memcpy(&d->colours[i], bytes + static_cast<size_t>(i) * stride + 24u, 4);
+            }
+            return d;
+        }
+
+        // A BLAS's place in the pool
+        struct BlasSlots
+        {
+            uint32_t nodeAt = ~0u, nodeCount = 0, triAt = ~0u, triCount = 0;
+            Aabb bounds;
+            bool valid() const { return nodeAt != ~0u; }
+        };
+
+        struct Mesh
+        {
+            std::shared_ptr<MeshData> data;
             uint32_t builtCutout = 0;      // the alpha mask word its BLAS was built with
             // the BLAS (built at the first instance that needs it, for that strip length)
             bool built = false, failed = false;
@@ -207,6 +284,7 @@ namespace rtl
             uint32_t nodeAt = ~0u, nodeCount = 0, triAt = ~0u, triCount = 0;
             Aabb bounds;
             uint64_t lastUsed = 0;
+            bool orphan = false; // the renderer dropped it (kept: it may come back)
         };
 
         // A static object: the world packets drawn with one world matrix (a sector of the world, a building), merged into
@@ -222,12 +300,23 @@ namespace rtl
                 uint32_t drawCount;
                 uint32_t cutoutWord = 0; // its alpha mask (BvhTri e1[3]; 0 solid)
                 Cutout cutout;           // where its texture coordinates come from (texture pointer not kept)
+                std::shared_ptr<const MeshData> data; // its vertices (kept with the object)
+                std::vector<uint64_t> sources;        // what gives it: pieces of the game's lists, objects (placeEntities)
+                double fedAt = -1e30, drawnAt = -1e30;   // when the world feed / a draw last gave it
+                // until the object's BLAS has it: a small BLAS of its own (built for `ownWord`)
+                BlasSlots own;
+                uint32_t ownWord = 0;
             };
             float world[12] = {};
             std::unordered_map<uint64_t, Member> members; // by meshKey ^ drawCount
             std::unordered_set<uint64_t> built;           // the members in the BLAS
             uint64_t version = 0, builtVersion = ~0ull;
             bool building = false;
+            bool anyFed = false, anyDrawn = false, anyEntity = false; // (VCS_RT_LOG)
+            // its instance for the TLAS and its box in the world, worked out once per BLAS
+            GpuInstance place{};
+            Aabb worldBox;
+            bool placeValid = false;
             uint32_t nodeAt = ~0u, nodeCount = 0, triAt = ~0u, triCount = 0;
             Aabb bounds;
             double seen = 0.0;
@@ -259,7 +348,10 @@ namespace rtl
         public:
             explicit LightingImpl(rhi::Device &dev) : m_dev(dev), m_nodes(0), m_tris(0)
             {
-                m_worker = std::thread([this] { work(); });
+                // the objects' BLASes: two builders (one could not keep up with a drive through the city - hundreds of
+                // objects waiting for a rebuild)
+                for (auto &w : m_workers)
+                    w = std::thread([this] { work(); });
             }
 
             ~LightingImpl() override
@@ -269,8 +361,9 @@ namespace rtl
                     m_stop = true;
                 }
                 m_jobCv.notify_all();
-                if (m_worker.joinable())
-                    m_worker.join();
+                for (auto &w : m_workers)
+                    if (w.joinable())
+                        w.join();
             }
 
             bool init()
@@ -397,28 +490,18 @@ namespace rtl
                 if (!bytes || stride < 12 || !count)
                     return;
                 Mesh &m = m_meshes[key];
+                if (m.orphan)
+                {
+                    m.orphan = false;
+                    --m_orphans;
+                    // the same mesh again (its key hashes its content): its BLAS stays - the renderer's cache drops and
+                    // makes again thousands a minute in a drive through the city, each a BLAS built anew before
+                    if (m.data && m.data->count() == count)
+                        return;
+                }
                 releaseBlas(m);
                 m.built = m.failed = false;
-                m.positions.resize(static_cast<size_t>(count) * 3u);
-                for (uint32_t i = 0; i < count; ++i)
-                    std::memcpy(&m.positions[i * 3u], bytes + static_cast<size_t>(i) * stride, 12);
-                m.extent = Aabb{};
-                for (uint32_t i = 0; i < count; ++i)
-                    m.extent.grow(&m.positions[i * 3u]);
-                m.uvs3.clear();
-                if (stride == 32 || stride == 48) // a native mesh (gs_draw.hlsl WorldIn / LitIn): float3 at 12
-                {
-                    m.uvs3.resize(static_cast<size_t>(count) * 3u);
-                    for (uint32_t i = 0; i < count; ++i)
-                        std::memcpy(&m.uvs3[i * 3u], bytes + static_cast<size_t>(i) * stride + 12u, 12);
-                }
-                m.colours.clear();
-                if (stride == 32) // the prelit world (gs_draw.hlsl WorldIn: the colour's bytes at 24)
-                {
-                    m.colours.resize(count);
-                    for (uint32_t i = 0; i < count; ++i)
-                        std::memcpy(&m.colours[i], bytes + static_cast<size_t>(i) * stride + 24u, 4);
-                }
+                m.data = makeMeshData(stride, count, bytes);
             }
 
             void meshDeleted(uint64_t key) override
@@ -426,11 +509,31 @@ namespace rtl
                 auto it = m_meshes.find(key);
                 if (it == m_meshes.end())
                     return;
-                releaseBlas(it->second);
-                m_meshes.erase(it);
+                ++m_statMeshDeletes;
+                // kept a while, BLAS and all, in case it comes back (most do: what the camera turned from)
+                if (!it->second.orphan)
+                {
+                    it->second.orphan = true;
+                    ++m_orphans;
+                }
+                if (m_orphans > kMaxOrphans) // the least recently used half of them go
+                {
+                    std::vector<std::pair<uint64_t, uint64_t>> byAge;
+                    for (const auto &[k, m] : m_meshes)
+                        if (m.orphan)
+                            byAge.push_back({m.lastUsed, k});
+                    std::sort(byAge.begin(), byAge.end());
+                    for (size_t i = 0; i < byAge.size() / 2; ++i)
+                    {
+                        auto o = m_meshes.find(byAge[i].second);
+                        releaseBlas(o->second);
+                        m_meshes.erase(o);
+                        --m_orphans;
+                    }
+                }
             }
 
-            size_t meshCount() const override { return m_meshes.size(); }
+            size_t meshCount() const override { return m_meshes.size() - m_orphans; }
 
             // ---- the frame -----------------------------------------------------------------------------------------
             bool begin(FrameView &view) override
@@ -524,9 +627,9 @@ namespace rtl
             bool replayWanted(uint64_t meshKey, const float world[12]) const override
             {
                 auto it = m_meshes.find(meshKey);
-                if (it == m_meshes.end() || !it->second.extent.valid())
+                if (it == m_meshes.end() || !it->second.data || !it->second.data->extent.valid())
                     return true;
-                return distanceTo(worldBounds(it->second.extent, world)) <= preset(quality()).radius;
+                return distanceTo(worldBounds(it->second.data->extent, world)) <= preset(quality()).radius;
             }
 
             void relight(FrameView &view) override
@@ -744,9 +847,18 @@ namespace rtl
                                      (m_statTotal - m_statScene) / m_statFrames, m_camera[0], m_camera[1], m_camera[2], fc.sunDir[0],
                                      fc.sunDir[1], fc.sunDir[2]);
                         {
-                            size_t built = 0, stale = 0, inReach = 0;
+                            size_t built = 0, stale = 0, inReach = 0, fedOnly = 0, drawnOnly = 0, both = 0, dup = 0, members = 0;
+                            std::unordered_set<uint64_t> places;
                             for (const auto &[k, o] : m_objects)
                             {
+                                fedOnly += o.anyFed && !o.anyDrawn;
+                                drawnOnly += !o.anyFed && o.anyDrawn;
+                                both += o.anyFed && o.anyDrawn;
+                                members += o.members.size();
+                                uint64_t h = 0;
+                                for (int i = 0; i < 12; ++i)
+                                    h = (h ^ static_cast<uint64_t>(std::llround(o.world[i] * (i >= 9 ? 4.0 : 100.0)))) * 0x100000001B3ull;
+                                dup += places.insert(h).second ? 0u : 1u;
                                 built += o.nodeAt != ~0u ? 1u : 0u;
                                 stale += o.version != o.builtVersion ? 1u : 0u;
                                 inReach += o.nodeAt != ~0u && distanceTo(worldBounds(o.bounds, o.world)) < preset(quality()).radius ? 1u : 0u;
@@ -755,6 +867,39 @@ namespace rtl
                                                  "submitted since; %.1f fed packets a frame, %llu objects dropped (hidden)\n",
                                          built, inReach, stale, m_statObjects, m_statSubmits, double(m_statFed) / double(m_statFrames),
                                          static_cast<unsigned long long>(m_statFedDrops));
+                            std::fprintf(stderr, "[rt] losses: %llu mesh deletes, %llu members missing at a build, %llu shrinks (-%llu tris), "
+                                                 "%llu reserve fails, drops -%llu tris (%llu members), %llu expired within reach (-%llu tris), %llu members no longer given, %llu moving draws (%llu found moving)\n",
+                                         (unsigned long long)m_statMeshDeletes, (unsigned long long)m_statMissing,
+                                         (unsigned long long)m_statShrinks, (unsigned long long)m_statShrinkTris,
+                                         (unsigned long long)m_statReserveFail, (unsigned long long)m_statDropTris,
+                                         (unsigned long long)m_statDropMembers, (unsigned long long)m_statExpired,
+                                         (unsigned long long)m_statExpiredTris, (unsigned long long)m_statStaleMembers,
+                                         (unsigned long long)m_statMovingDraws, (unsigned long long)m_statMovedFound);
+                            m_statMovingDraws = m_statMovedFound = 0;
+                            m_statMeshDeletes = m_statMissing = m_statShrinks = m_statShrinkTris = m_statReserveFail = 0;
+                            m_statDropTris = m_statDropMembers = m_statExpired = m_statExpiredTris = m_statStaleMembers = 0;
+                            std::fprintf(stderr, "[rt] objects by source: %zu fed only, %zu drawn only, %zu both; %zu members; %zu at an "
+                                                 "already taken place (to 25 cm); %llu made since; the game's objects: %zu within reach, "
+                                                 "%zu models learned (%zu meshes), %zu placed\n", fedOnly, drawnOnly, both, members, dup,
+                                         static_cast<unsigned long long>(m_nextObject - m_statObjectsMadeAt), m_entities.size(),
+                                         m_models.size(), m_learned.size(), m_entityPlaced.size());
+                            m_statObjectsMadeAt = m_nextObject;
+                            std::fprintf(stderr, "[rt] scene CPU per frame (mean / max ms): builds taken %.2f / %.1f, draws %.2f / %.1f, "
+                                                 "objects placed %.2f / %.1f, peds %.2f / %.1f, kept objects %.2f / %.1f, TLAS %.2f / %.1f\n",
+                                         m_phaseMs[0] / m_statFrames, m_phaseMax[0], m_phaseMs[1] / m_statFrames, m_phaseMax[1],
+                                         m_phaseMs[2] / m_statFrames, m_phaseMax[2], m_phaseMs[3] / m_statFrames, m_phaseMax[3],
+                                         m_phaseMs[4] / m_statFrames, m_phaseMax[4], m_phaseMs[5] / m_statFrames, m_phaseMax[5]);
+                            for (int i = 0; i < 6; ++i)
+                                m_phaseMs[i] = m_phaseMax[i] = 0.0;
+                            std::fprintf(stderr, "[rt] BLAS builds: %llu meshes new, %llu again for a mask, %llu again for a length; %llu "
+                                                 "members' own\n",
+                                         (unsigned long long)m_statMeshBuilds, (unsigned long long)m_statMeshMaskRebuilds,
+                                         (unsigned long long)m_statMeshCountRebuilds, (unsigned long long)m_statOwnBuilds);
+                            std::fprintf(stderr, "[rt] pool: %llu evictions (%llu BLASes), largest free run %u of %u free\n",
+                                         (unsigned long long)m_statEvictions, (unsigned long long)m_statEvicted, m_tris.largestFree(),
+                                         m_tris.capacity() - m_tris.used());
+                            m_statEvicted = m_statEvictions = 0;
+                            m_statMeshBuilds = m_statMeshMaskRebuilds = m_statMeshCountRebuilds = m_statOwnBuilds = 0;
                             m_statObjects = m_statSubmits = 0;
                             m_statFed = m_statFedDrops = 0;
                         }
@@ -792,6 +937,8 @@ namespace rtl
                     d[1] *= s;
                     d[2] = minZ;
                 }
+                for (int k = 0; k < 3; ++k)
+                    m_sunDir[k] = d[k];
                 for (int k = 0; k < 3; ++k)
                 {
                     fc.sunDir[k] = d[k];
@@ -890,6 +1037,99 @@ namespace rtl
                 }
             }
 
+            // ---- the static objects by where they are: a matrix to a tolerance ---------------------------------------
+            // The draws' matrices are the game's, relative to the world cell the streaming follows plus the cell's origin
+            // (game-internals.md 6p): after a cell change the same building's comes out up to ~0.3 mm apart (float
+            // rounding at a few thousand metres). Keyed by the matrix rounded to 1/1024 m, half of a drive's objects were
+            // made again under a new key - built anew with only what was drawn since, while the old one, with what was
+            // fed of it, ran out: the shadows of what stood behind the camera went and came. A 25 cm grid of the
+            // translation, the neighbouring cells looked at too, and the matrices compared within 1 cm / 0.1 %.
+            static constexpr double kGrid = 4.0; // cells per metre
+            static uint64_t gridKey(int64_t x, int64_t y, int64_t z)
+            {
+                return (static_cast<uint64_t>(x) * 0x9E3779B97F4A7C15ull) ^ (static_cast<uint64_t>(y) * 0xC2B2AE3D27D4EB4Full) ^
+                       (static_cast<uint64_t>(z) * 0x165667B19E3779F9ull);
+            }
+            static void gridCell(const float w[12], int64_t c[3])
+            {
+                for (int k = 0; k < 3; ++k)
+                    c[k] = static_cast<int64_t>(std::floor(static_cast<double>(w[9 + k]) * kGrid));
+            }
+            static bool sameMatrix(const float a[12], const float b[12])
+            {
+                float rowMax = 0.0f;
+                for (int i = 0; i < 9; ++i)
+                    rowMax = std::max(rowMax, std::fabs(a[i]));
+                const float rowTol = rowMax * 1e-3f + 1e-12f;
+                for (int i = 0; i < 9; ++i)
+                    if (std::fabs(a[i] - b[i]) > rowTol)
+                        return false;
+                for (int i = 9; i < 12; ++i)
+                    if (std::fabs(a[i] - b[i]) > 0.01f)
+                        return false;
+                return true;
+            }
+            // the object placed by (about) this matrix, or 0
+            uint64_t findObject(const float w[12]) const
+            {
+                int64_t c[3];
+                gridCell(w, c);
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            auto cell = m_objectGrid.find(gridKey(c[0] + dx, c[1] + dy, c[2] + dz));
+                            if (cell == m_objectGrid.end())
+                                continue;
+                            for (uint64_t key : cell->second)
+                            {
+                                auto o = m_objects.find(key);
+                                if (o != m_objects.end() && sameMatrix(o->second.world, w))
+                                    return key;
+                            }
+                        }
+                return 0;
+            }
+            // findObject through the exact matrix last seen for it (the draws of a sector share theirs)
+            uint64_t findObjectCached(const float w[12])
+            {
+                const uint64_t h = placementKey(0, w);
+                auto c = m_matrixCache.find(h);
+                if (c != m_matrixCache.end())
+                {
+                    if (m_objects.count(c->second))
+                        return c->second;
+                    m_matrixCache.erase(c);
+                }
+                const uint64_t key = findObject(w);
+                if (key)
+                {
+                    if (m_matrixCache.size() > 65536u)
+                        m_matrixCache.clear();
+                    m_matrixCache.emplace(h, key);
+                }
+                return key;
+            }
+
+            void rememberObject(uint64_t key, const Object &o)
+            {
+                int64_t c[3];
+                gridCell(o.world, c);
+                m_objectGrid[gridKey(c[0], c[1], c[2])].push_back(key);
+            }
+            void forgetObject(uint64_t key, const Object &o)
+            {
+                int64_t c[3];
+                gridCell(o.world, c);
+                auto cell = m_objectGrid.find(gridKey(c[0], c[1], c[2]));
+                if (cell == m_objectGrid.end())
+                    return;
+                auto &v = cell->second;
+                v.erase(std::remove(v.begin(), v.end(), key), v.end());
+                if (v.empty())
+                    m_objectGrid.erase(cell);
+            }
+
             static uint64_t matrixKey(const float w[12])
             {
                 uint64_t h = 0xCBF29CE484222325ull;
@@ -928,7 +1168,15 @@ namespace rtl
                         continue;
                     uint32_t nodeAt, triAt;
                     if (!reserve(static_cast<uint32_t>(d.blas.nodes.size()), static_cast<uint32_t>(d.blas.tris.size()), nodeAt, triAt))
+                    {
+                        ++m_statReserveFail;
                         continue;
+                    }
+                    if (o.nodeAt != ~0u && d.blas.tris.size() < o.triCount)
+                    {
+                        ++m_statShrinks;
+                        m_statShrinkTris += o.triCount - d.blas.tris.size();
+                    }
                     freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
                     relocate(d.blas.nodes, nodeAt, triAt);
                     m_dev.updateBufferRange(*m_nodeBuffer, static_cast<size_t>(nodeAt) * sizeof(BvhNode), d.blas.nodes.data(),
@@ -940,8 +1188,16 @@ namespace rtl
                     o.triAt = triAt;
                     o.triCount = static_cast<uint32_t>(d.blas.tris.size());
                     o.bounds = d.blas.bounds;
+                    o.placeValid = false;
                     o.built.clear();
-                    o.built.insert(d.members.begin(), d.members.end());
+                    for (uint64_t mk : d.members) // (those still members: one can have gone while it was built)
+                    {
+                        auto mem = o.members.find(mk);
+                        if (mem == o.members.end())
+                            continue;
+                        o.built.insert(mk);
+                        freeBlas(mem->second.own);
+                    }
                     o.builtVersion = d.version;
                     ++m_statObjects;
                 }
@@ -956,13 +1212,12 @@ namespace rtl
                 std::vector<float> one;
                 for (const auto &[mk, m] : o.members)
                 {
-                    auto mesh = m_meshes.find(m.meshKey);
-                    if (mesh == m_meshes.end())
+                    if (!m.data)
+                    {
+                        ++m_statMissing;
                         continue;
-                    const uint32_t n = std::min<uint32_t>(m.drawCount, static_cast<uint32_t>(mesh->second.positions.size() / 3u));
-                    const float *uvs = m.cutoutWord ? texCoords(mesh->second, m.cutout, n, m_uvScratch) : nullptr;
-                    stripTriangles(reinterpret_cast<const uint8_t *>(mesh->second.positions.data()), 12, n, one,
-                                   mesh->second.colours.empty() ? nullptr : mesh->second.colours.data(), uvs, m.cutoutWord);
+                    }
+                    memberTriangles(m, one);
                     job.tris9.insert(job.tris9.end(), one.begin(), one.end());
                     job.members.push_back(mk);
                 }
@@ -1021,7 +1276,68 @@ namespace rtl
             }
 
             // the mesh's vertices' texture coordinates (0..1 over the texture) as the draw's vertex program makes them
-            const float *texCoords(const Mesh &m, const Cutout &c, uint32_t n, std::vector<float> &out) const
+            // a member's triangles (kTriFloats each), its mask's texture coordinates with them
+            void memberTriangles(const Object::Member &m, std::vector<float> &out)
+            {
+                const MeshData &d = *m.data;
+                const uint32_t n = std::min<uint32_t>(m.drawCount, d.count());
+                const float *uvs = m.cutoutWord ? texCoords(d, m.cutout, n, m_uvScratch) : nullptr;
+                stripTriangles(reinterpret_cast<const uint8_t *>(d.positions.data()), 12, n, out,
+                               d.colours.empty() ? nullptr : d.colours.data(), uvs, uvs ? m.cutoutWord : 0u);
+            }
+
+            void freeBlas(BlasSlots &b) { freeSlots(b.nodeAt, b.nodeCount, b.triAt, b.triCount); }
+
+            // a BLAS of the triangles into the pool (false: no room)
+            bool placeBlas(Blas &blas, BlasSlots &out)
+            {
+                uint32_t nodeAt, triAt;
+                if (!reserve(static_cast<uint32_t>(blas.nodes.size()), static_cast<uint32_t>(blas.tris.size()), nodeAt, triAt))
+                    return false;
+                relocate(blas.nodes, nodeAt, triAt);
+                m_dev.updateBufferRange(*m_nodeBuffer, static_cast<size_t>(nodeAt) * sizeof(BvhNode), blas.nodes.data(),
+                                        blas.nodes.size() * sizeof(BvhNode));
+                m_dev.updateBufferRange(*m_triBuffer, static_cast<size_t>(triAt) * sizeof(BvhTri), blas.tris.data(),
+                                        blas.tris.size() * sizeof(BvhTri));
+                out.nodeAt = nodeAt;
+                out.nodeCount = static_cast<uint32_t>(blas.nodes.size());
+                out.triAt = triAt;
+                out.triCount = static_cast<uint32_t>(blas.tris.size());
+                out.bounds = blas.bounds;
+                return true;
+            }
+
+            // a member not in its object's BLAS yet: its own (until the object's next build has it)
+            bool ensureMemberBlas(Object::Member &m)
+            {
+                if (m.own.valid() && m.ownWord == m.cutoutWord)
+                    return true;
+                if (!m.data || m_buildBudget <= 0)
+                    return m.own.valid();
+                memberTriangles(m, m_tris9);
+                Blas blas;
+                --m_buildBudget;
+                if (!buildBlasFast(m_tris9, blas))
+                    return m.own.valid();
+                BlasSlots slots;
+                if (!placeBlas(blas, slots))
+                    return m.own.valid();
+                freeBlas(m.own);
+                m.own = slots;
+                m.ownWord = m.cutoutWord;
+                ++m_statBuilt;
+                ++m_statOwnBuilds;
+                return true;
+            }
+
+            void eraseObjectSlots(Object &o)
+            {
+                freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
+                for (auto &[mk, m] : o.members)
+                    freeBlas(m.own);
+            }
+
+            const float *texCoords(const MeshData &m, const Cutout &c, uint32_t n, std::vector<float> &out) const
             {
                 if (m.uvs3.size() < static_cast<size_t>(n) * 3u)
                     return nullptr;
@@ -1096,11 +1412,16 @@ namespace rtl
                         if (m.built && m.lastUsed + 1 < m_frame)
                             byAge.push_back({m.lastUsed, &m});
                     if (byAge.empty())
+                    {
+                        m_poolTight = true; // the objects beyond the rays' reach go at the next frame
                         return false;
+                    }
                     std::sort(byAge.begin(), byAge.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
                     const size_t n = std::max<size_t>(1, byAge.size() / 4);
                     for (size_t i = 0; i < n; ++i)
                         releaseBlas(*byAge[i].second);
+                    m_statEvicted += n;
+                    ++m_statEvictions;
                 }
                 return false;
             }
@@ -1119,15 +1440,21 @@ namespace rtl
                 if (m_buildBudget <= 0)
                     return m.built; // next frame (the old BLAS meanwhile)
                 const uint32_t word = cutoutWord ? cutoutWord : (m.builtCount == drawCount ? m.builtCutout : 0u);
+                ++(m.built ? (maskNew ? m_statMeshMaskRebuilds : m_statMeshCountRebuilds) : m_statMeshBuilds);
                 releaseBlas(m);
                 m.builtCount = drawCount;
                 m.builtCutout = word;
-                const uint32_t n = std::min<uint32_t>(drawCount, static_cast<uint32_t>(m.positions.size() / 3u));
-                const float *uvs = word && cutout ? texCoords(m, *cutout, n, m_uvScratch) : nullptr;
-                stripTriangles(reinterpret_cast<const uint8_t *>(m.positions.data()), 12, n, m_tris9,
-                               m.colours.empty() ? nullptr : m.colours.data(), uvs, uvs ? word : 0u);
+                if (!m.data)
+                    return false;
+                const MeshData &d = *m.data;
+                const uint32_t n = std::min<uint32_t>(drawCount, d.count());
+                const float *uvs = word && cutout ? texCoords(d, *cutout, n, m_uvScratch) : nullptr;
+                stripTriangles(reinterpret_cast<const uint8_t *>(d.positions.data()), 12, n, m_tris9,
+                               d.colours.empty() ? nullptr : d.colours.data(), uvs, uvs ? word : 0u);
                 Blas blas;
-                if (!buildBlas(m_tris9, blas))
+                // the fast builder: the moving things' meshes are many and short-lived (a city drive makes ~1000 new ones
+                // a second - things whose vertices the game moves change their mesh every frame); a packet is small
+                if (!buildBlasFast(m_tris9, blas))
                 {
                     m.failed = true;
                     return false;
@@ -1150,6 +1477,419 @@ namespace rtl
                 --m_buildBudget;
                 ++m_statBuilt;
                 return true;
+            }
+
+            // a world draw of a mesh seen moving (by the world feed, or movedFrom), about where it was seen: followed
+            bool isMoving(const Instance &in, double now)
+            {
+                if (m_moving.empty())
+                    return false;
+                auto range = m_moving.equal_range(in.meshKey);
+                for (auto it = range.first; it != range.second; ++it)
+                {
+                    const float dx = in.world[9] - it->second.pos[0], dy = in.world[10] - it->second.pos[1], dz = in.world[11] - it->second.pos[2];
+                    if (dx * dx + dy * dy + dz * dz < 9.0f)
+                    {
+                        for (int k = 0; k < 3; ++k)
+                            it->second.pos[k] = in.world[9 + k];
+                        it->second.at = now;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // A drawn world packet at a place no object has, drawn a moment ago a little way off (under 0.5 m) by another
+            // matrix: it moves (a Ferris wheel's cabins - things the world feed doesn't see, drawn with the world's
+            // program). Its member there goes; from now on it is a moving thing (isMoving).
+            bool movedFrom(const Instance &in, uint64_t mk, double now)
+            {
+                int64_t c[3];
+                gridCell(in.world, c);
+                for (int dz = -2; dz <= 2; ++dz)
+                    for (int dy = -2; dy <= 2; ++dy)
+                        for (int dx = -2; dx <= 2; ++dx)
+                        {
+                            auto cell = m_objectGrid.find(gridKey(c[0] + dx, c[1] + dy, c[2] + dz));
+                            if (cell == m_objectGrid.end())
+                                continue;
+                            for (uint64_t key : cell->second)
+                            {
+                                auto o = m_objects.find(key);
+                                if (o == m_objects.end())
+                                    continue;
+                                auto mem = o->second.members.find(mk);
+                                if (mem == o->second.members.end() || now - mem->second.drawnAt > 0.3 || mem->second.fedAt > -1e29)
+                                    continue;
+                                const float ex = in.world[9] - o->second.world[9], ey = in.world[10] - o->second.world[10],
+                                            ez = in.world[11] - o->second.world[11];
+                                if (ex * ex + ey * ey + ez * ez > 0.25f)
+                                    continue;
+                                freeBlas(mem->second.own);
+                                o->second.built.erase(mk);
+                                o->second.members.erase(mem);
+                                ++o->second.version;
+                                m_moving.emplace(in.meshKey, MovingAt{{in.world[9], in.world[10], in.world[11]}, now});
+                                ++m_statMovedFound;
+                                return true;
+                            }
+                        }
+                return false;
+            }
+
+            // ---- the game's objects (noteEntities) ---------------------------------------------------------------------
+            // A model's meshes as a draw showed them: where they sit against the entity (L: the draw's matrix = L x the
+            // entity's - the world program's position scale / offset per model, VU 42 / 43), learned from the first
+            // draw of an object of that model the entity list can explain
+            struct ModelMesh
+            {
+                uint64_t meshKey;
+                uint32_t drawCount;
+                std::shared_ptr<const MeshData> data;
+                Cutout cutout;
+                uint32_t cutoutWord = 0;
+            };
+            struct Model
+            {
+                float local[12] = {};
+                std::unordered_map<uint64_t, ModelMesh> meshes; // by meshKey ^ drawCount
+            };
+
+            // L = draw x entity^-1 when it is the world program's fold (a scale per axis and an offset, no rotation), else false
+            static bool foldBetween(const float draw[12], const float entity[12], float local[12])
+            {
+                M4 inv;
+                if (!invert(fromWorld(entity), inv))
+                    return false;
+                const M4 l = mul(fromWorld(draw), inv);
+                double diag = 0.0;
+                for (int i = 0; i < 3; ++i)
+                    diag = std::max(diag, std::fabs(l.m[i][i]));
+                if (diag <= 0.0)
+                    return false;
+                for (int i = 0; i < 3; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        if (i != k && std::fabs(l.m[i][k]) > diag * 1e-3)
+                            return false;
+                for (int i = 0; i < 4; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        local[i * 3 + k] = static_cast<float>(l.m[i][k]);
+                return true;
+            }
+
+            static void compose(const float local[12], const float entity[12], float out[12])
+            {
+                const M4 r = mul(fromWorld(local), fromWorld(entity));
+                for (int i = 0; i < 4; ++i)
+                    for (int k = 0; k < 3; ++k)
+                        out[i * 3 + k] = static_cast<float>(r.m[i][k]);
+            }
+
+            // a drawn packet of the still world that the world feed doesn't have: whose object is it? (learns its model)
+            void learnEntity(const Instance &in, const std::shared_ptr<const MeshData> &data, uint32_t cutoutWord, const Cutout &cutout)
+            {
+                const uint64_t mk = in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52);
+                if (auto l = m_learned.find(mk); l != m_learned.end())
+                {
+                    // (a mask that came with a later draw: the model's mesh takes it - placed ones get it at their next build)
+                    auto &mm = m_models[l->second].meshes[mk];
+                    if (cutoutWord && mm.cutoutWord != cutoutWord)
+                    {
+                        mm.cutoutWord = cutoutWord;
+                        mm.cutout = cutout;
+                        mm.cutout.texture = nullptr;
+                        ++m_modelVersion;
+                    }
+                    return;
+                }
+                if (m_entities.empty() || m_notEntity.count(mk) || !data)
+                    return;
+                if (m_notEntity.size() > 262144u || m_notEntityTries.size() > 65536u) // (bounded over hours of play)
+                {
+                    m_notEntity.clear();
+                    m_notEntityTries.clear();
+                }
+                const Entity *best = nullptr;
+                float bestLocal[12], bestOffset = 1e30f;
+                for (const Entity &e : m_entities)
+                {
+                    const float dx = in.world[9] - e.matrix[9], dy = in.world[10] - e.matrix[10], dz = in.world[11] - e.matrix[11];
+                    if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f)
+                        continue;
+                    float local[12];
+                    if (!foldBetween(in.world, e.matrix, local))
+                        continue;
+                    const float off = std::sqrt(local[9] * local[9] + local[10] * local[10] + local[11] * local[11]);
+                    if (off < bestOffset)
+                    {
+                        bestOffset = off;
+                        best = &e;
+                        std::memcpy(bestLocal, local, sizeof(bestLocal));
+                    }
+                }
+                if (!best || bestOffset > 50.0f)
+                {
+                    if (++m_notEntityTries[mk] > 8) // (a few frames: the entity list and the draws need not be the same frame's)
+                    {
+                        m_notEntity.insert(mk);
+                        m_notEntityTries.erase(mk);
+                    }
+                    return;
+                }
+                Model &model = m_models[best->model];
+                if (model.meshes.empty())
+                    std::memcpy(model.local, bestLocal, sizeof(model.local));
+                else if (!sameMatrix(model.local, bestLocal)) // (another fold: a part placed some other way - left to the draws)
+                {
+                    m_notEntity.insert(mk);
+                    return;
+                }
+                ModelMesh mm{in.meshKey, in.drawCount, data, cutout, cutoutWord};
+                mm.cutout.texture = nullptr;
+                model.meshes.emplace(mk, std::move(mm));
+                m_learned.emplace(mk, best->model);
+                ++m_statLearned;
+            }
+
+            // every object of a learned model within reach: a member of the still world, as the feed's are
+            void placeEntities(double now, const Preset &ps)
+            {
+                bool fresh = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_entityMutex);
+                    if (g_entitiesNew)
+                    {
+                        m_entities.swap(g_entities);
+                        g_entitiesNew = false;
+                        fresh = true;
+                    }
+                }
+                if (fresh && !m_entityPlaced.empty()) // an object no longer listed (gone, out of reach): what was placed goes
+                {
+                    std::unordered_set<uint32_t> listed;
+                    for (const Entity &e : m_entities)
+                        listed.insert(e.index);
+                    for (auto it = m_entityPlaced.begin(); it != m_entityPlaced.end();)
+                    {
+                        if (listed.count(it->first))
+                        {
+                            ++it;
+                            continue;
+                        }
+                        dropEntityPlacement(it->first, it->second);
+                        it = m_entityPlaced.erase(it);
+                    }
+                }
+                for (const Entity &e : m_entities)
+                {
+                    auto mit = m_models.find(e.model);
+                    if (mit == m_models.end())
+                        continue;
+                    const float dx = e.matrix[9] - static_cast<float>(m_camera[0]), dy = e.matrix[10] - static_cast<float>(m_camera[1]),
+                                dz = e.matrix[11] - static_cast<float>(m_camera[2]);
+                    if (dx * dx + dy * dy + dz * dz > (ps.radius + 40.0f) * (ps.radius + 40.0f))
+                        continue;
+                    float world[12];
+                    compose(mit->second.local, e.matrix, world);
+                    // the slot held another matrix: what was placed there goes (moved, or another object)
+                    auto placed = m_entityPlaced.find(e.index);
+                    if (placed != m_entityPlaced.end() && !sameMatrix(placed->second.world, world))
+                    {
+                        // a little way off: it is moving (a bin knocked over, a swinging sign) - left to the draws while it
+                        // does; far off: another object in the slot
+                        const float jx = world[9] - placed->second.world[9], jy = world[10] - placed->second.world[10],
+                                    jz = world[11] - placed->second.world[11];
+                        if (jx * jx + jy * jy + jz * jz < 4.0f)
+                            placed->second.movingAt = now;
+                        dropEntityPlacement(e.index, placed->second);
+                        const double movingAt = placed->second.movingAt;
+                        m_entityPlaced.erase(placed);
+                        if (now - movingAt < 3.0)
+                        {
+                            m_entityPlaced[e.index].movingAt = movingAt; // (its matrix: none placed)
+                            m_entityPlaced[e.index].object = 0;
+                            std::memcpy(m_entityPlaced[e.index].world, world, sizeof(world));
+                            continue;
+                        }
+                    }
+                    else if (placed != m_entityPlaced.end() && now - placed->second.movingAt < 3.0 && !placed->second.object)
+                        continue; // (still for a moment: placed again once it has stood 3 s)
+                    uint64_t ok = findObject(world);
+                    auto oit = ok ? m_objects.find(ok) : m_objects.end();
+                    if (oit == m_objects.end())
+                    {
+                        ok = m_nextObject++;
+                        oit = m_objects.emplace(ok, Object{}).first;
+                        std::memcpy(oit->second.world, world, sizeof(oit->second.world));
+                        rememberObject(ok, oit->second);
+                    }
+                    Object &o = oit->second;
+                    o.seen = now;
+                    o.anyEntity = true;
+                    for (const auto &[mk, mm] : mit->second.meshes)
+                    {
+                        auto [member, fresh] = o.members.try_emplace(mk, Object::Member{mm.meshKey, mm.drawCount});
+                        if (fresh || (mm.cutoutWord && member->second.cutoutWord != mm.cutoutWord))
+                        {
+                            if (fresh)
+                                member->second.data = mm.data;
+                            if (mm.cutoutWord)
+                            {
+                                member->second.cutoutWord = mm.cutoutWord;
+                                member->second.cutout = mm.cutout;
+                            }
+                            ++o.version;
+                        }
+                        member->second.fedAt = now;
+                        addSource(member->second, kEntitySource | e.index);
+                    }
+                    EntityPlaced &ep = m_entityPlaced[e.index];
+                    ep.object = ok;
+                    ep.model = e.model;
+                    std::memcpy(ep.world, world, sizeof(ep.world));
+                }
+            }
+
+            struct EntityPlaced
+            {
+                uint64_t object = 0; // 0: moving lately, nothing placed
+                uint32_t model = 0;
+                float world[12] = {};
+                double movingAt = -1e30;
+            };
+            // an object that moved / went: its model's meshes leave the object it was placed as
+            void dropEntityPlacement(uint32_t index, const EntityPlaced &ep)
+            {
+                auto oit = ep.object ? m_objects.find(ep.object) : m_objects.end();
+                auto mit = m_models.find(ep.model);
+                if (oit == m_objects.end() || mit == m_models.end())
+                    return;
+                Object &o = oit->second;
+                for (const auto &[mk, mm] : mit->second.meshes)
+                {
+                    auto mem = o.members.find(mk);
+                    if (mem == o.members.end())
+                        continue;
+                    removeSource(mem->second, kEntitySource | index);
+                    if (!mem->second.sources.empty())
+                        continue; // (another gives it too: a piece of the list, another object at the same place)
+                    freeBlas(mem->second.own);
+                    o.built.erase(mk);
+                    o.members.erase(mem);
+                    ++o.version;
+                }
+            }
+
+            static constexpr uint64_t kEntitySource = 0x8000000000000000ull; // | the entity's slot (placeEntities)
+            static void addSource(Object::Member &m, uint64_t source)
+            {
+                if (std::find(m.sources.begin(), m.sources.end(), source) == m.sources.end())
+                    m.sources.push_back(source);
+            }
+            // false: it had no such source
+            static bool removeSource(Object::Member &m, uint64_t source)
+            {
+                auto it = std::find(m.sources.begin(), m.sources.end(), source);
+                if (it == m.sources.end())
+                    return false;
+                m.sources.erase(it);
+                return true;
+            }
+
+            // a fed packet's vertices (shared by every entry that places the same mesh)
+            std::shared_ptr<const MeshData> fedData(const Instance &in)
+            {
+                auto &slot = m_fedData[in.meshKey];
+                if (auto d = slot.lock(); d && d->count() >= std::min(in.drawCount, in.vertexCount))
+                    return d;
+                std::shared_ptr<const MeshData> d = makeMeshData(in.stride, in.vertexCount, in.vertices);
+                slot = d;
+                if (m_fedData.size() > 65536u) // the expired ones go
+                    for (auto f = m_fedData.begin(); f != m_fedData.end();)
+                        f = f->second.expired() ? m_fedData.erase(f) : std::next(f);
+                return d;
+            }
+
+            // (rig `rtprobe`) a sun ray from a point through the static objects, on the CPU: what it hits, nearest first
+            void probe(const float at[3], double now)
+            {
+                struct Hit
+                {
+                    float t;
+                    uint64_t key;
+                    const Object *o;
+                    uint64_t mk;
+                };
+                std::vector<Hit> hits;
+                std::vector<float> tris;
+                const float o3[3] = {at[0] + m_sunDir[0] * 0.05f, at[1] + m_sunDir[1] * 0.05f, at[2] + m_sunDir[2] * 0.05f};
+                for (const auto &[key, o] : m_objects)
+                {
+                    M4 inv;
+                    if (!invert(fromWorld(o.world), inv))
+                        continue;
+                    double ro[3], rd[3];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        ro[k] = o3[0] * inv.m[0][k] + o3[1] * inv.m[1][k] + o3[2] * inv.m[2][k] + inv.m[3][k];
+                        rd[k] = m_sunDir[0] * inv.m[0][k] + m_sunDir[1] * inv.m[1][k] + m_sunDir[2] * inv.m[2][k];
+                    }
+                    for (const auto &[mk, m] : o.members)
+                    {
+                        if (!m.data)
+                            continue;
+                        memberTriangles(m, tris);
+                        for (size_t i = 0; i + kTriFloats <= tris.size(); i += kTriFloats)
+                        {
+                            const float *v = &tris[i];
+                            double e1[3], e2[3], pv[3], tv[3], qv[3];
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                e1[k] = v[3 + k] - v[k];
+                                e2[k] = v[6 + k] - v[k];
+                            }
+                            pv[0] = rd[1] * e2[2] - rd[2] * e2[1];
+                            pv[1] = rd[2] * e2[0] - rd[0] * e2[2];
+                            pv[2] = rd[0] * e2[1] - rd[1] * e2[0];
+                            const double det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                            if (std::fabs(det) < 1e-30)
+                                continue;
+                            const double id = 1.0 / det;
+                            for (int k = 0; k < 3; ++k)
+                                tv[k] = ro[k] - v[k];
+                            const double u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * id;
+                            if (u < 0.0 || u > 1.0)
+                                continue;
+                            qv[0] = tv[1] * e1[2] - tv[2] * e1[1];
+                            qv[1] = tv[2] * e1[0] - tv[0] * e1[2];
+                            qv[2] = tv[0] * e1[1] - tv[1] * e1[0];
+                            const double vv = (rd[0] * qv[0] + rd[1] * qv[1] + rd[2] * qv[2]) * id;
+                            if (vv < 0.0 || u + vv > 1.0)
+                                continue;
+                            const double t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * id; // (object-space t = world t)
+                            if (t > 0.0 && t < 1000.0)
+                            {
+                                hits.push_back({static_cast<float>(t), key, &o, mk});
+                                break;
+                            }
+                        }
+                    }
+                }
+                std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) { return a.t < b.t; });
+                std::fprintf(stderr, "[rt] probe at %.2f %.2f %.2f toward the sun %.2f %.2f %.2f: %zu hits\n", at[0], at[1], at[2],
+                             m_sunDir[0], m_sunDir[1], m_sunDir[2], hits.size());
+                for (size_t i = 0; i < hits.size() && i < 12; ++i)
+                {
+                    const Hit &h = hits[i];
+                    const Object::Member &m = h.o->members.at(h.mk);
+                    const Aabb wb = h.o->nodeAt != ~0u ? worldBounds(h.o->bounds, h.o->world) : Aabb{};
+                    std::fprintf(stderr, "[rt]   t %.2f object %llu (at %.1f %.1f %.1f, %zu members, box %.0f %.0f %.0f .. %.0f %.0f %.0f) mesh "
+                                         "%016llx/%u: fed %.1f s ago, drawn %.1f s ago, in BLAS %d, mask %08x\n",
+                                 h.t, static_cast<unsigned long long>(h.key), h.o->world[9], h.o->world[10], h.o->world[11],
+                                 h.o->members.size(), wb.lo[0], wb.lo[1], wb.lo[2], wb.hi[0], wb.hi[1], wb.hi[2],
+                                 static_cast<unsigned long long>(m.meshKey), m.drawCount, now - m.fedAt, now - m.drawnAt,
+                                 h.o->built.count(h.mk) ? 1 : 0, m.cutoutWord);
+                }
             }
 
             static bool toObject(const float w[12], float out[12])
@@ -1220,21 +1960,64 @@ namespace rtl
                 m_gpuInstances.clear();
                 m_instanceBoxes.clear();
                 m_buildBudget = 400; // BLAS builds a frame at most (a burst after a teleport spreads over frames)
+                const auto tPhase0 = Clock::now();
                 takeBuilds();
+                const auto tPhase1 = Clock::now();
                 const double now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
                 // the transient meshes (skinned peds): built every frame into the pool's tail
                 m_transientNodes.clear();
                 m_transientTris.clear();
                 std::unordered_set<uint64_t> placed;
+                {
+                    std::vector<MovingMesh> fresh;
+                    {
+                        std::lock_guard<std::mutex> lock(g_movingMutex);
+                        fresh.swap(g_movingPending);
+                    }
+                    if (!fresh.empty() || !m_moving.empty())
+                    {
+                        // (kept a second: the game's frames and the renderer's need not pair up)
+                        for (auto it = m_moving.begin(); it != m_moving.end();)
+                            it = now - it->second.at > 1.0 ? m_moving.erase(it) : std::next(it);
+                        for (const MovingMesh &mm : fresh)
+                            m_moving.emplace(mm.key, MovingAt{{mm.pos[0], mm.pos[1], mm.pos[2]}, now});
+                    }
+                }
                 const auto tTransient = Clock::now();
                 for (const Instance &in : view.instances)
                 {
-                    if (in.drop) // an entry the game hid (a level of detail swapped): its object goes
+                    if (in.drop) // an entry the game hid (a level of detail swapped): its packets leave their object
                     {
-                        auto it = m_objects.find(matrixKey(in.world));
-                        if (it != m_objects.end() && !it->second.building)
+                        const uint64_t key = findObject(in.world);
+                        auto it = key ? m_objects.find(key) : m_objects.end();
+                        if (it == m_objects.end())
+                            continue;
+                        Object &o = it->second;
+                        if (in.meshKey)
                         {
-                            freeSlots(it->second.nodeAt, it->second.nodeCount, it->second.triAt, it->second.triCount);
+                            auto mem = o.members.find(in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52));
+                            if (mem == o.members.end())
+                                continue;
+                            // another piece still gives it, or it is drawn: it stays
+                            if (in.source)
+                            {
+                                removeSource(mem->second, in.source);
+                                if (!mem->second.sources.empty())
+                                    continue;
+                            }
+                            if (now - mem->second.drawnAt <= 2.0)
+                                continue;
+                            freeBlas(mem->second.own);
+                            o.members.erase(mem);
+                            o.built.erase(in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52));
+                            ++o.version; // (its triangles stay in the BLAS until the rebuild)
+                            ++m_statDropMembers;
+                        }
+                        if ((!in.meshKey || o.members.empty()) && !o.building)
+                        {
+                            m_statDropTris += o.triCount;
+                            eraseObjectSlots(o);
+                            forgetObject(it->first, o);
                             m_objects.erase(it);
                             ++m_statFedDrops;
                         }
@@ -1286,17 +2069,45 @@ namespace rtl
                         continue;
                     }
                     auto it = m_meshes.find(in.meshKey);
-                    if (it == m_meshes.end())
-                        continue;
-                    if (in.persistent) // static: a member of its object
+                    bool moving = in.persistent && !in.fed && isMoving(in, now);
+                    if (in.persistent && !in.fed && !moving && !findObjectCached(in.world))
+                        moving = movedFrom(in, in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52), now);
+                    if (moving) // (a moving thing: placed anew each frame, below)
+                        ++m_statMovingDraws;
+                    else if (in.persistent) // static: a member of its object
                     {
-                        const uint64_t ok = matrixKey(in.world);
-                        Object &o = m_objects[ok];
-                        if (o.members.empty())
-                            std::memcpy(o.world, in.world, sizeof(o.world));
-                        o.seen = now;
+                        uint64_t ok = findObjectCached(in.world);
                         const uint64_t mk = in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52);
+                        auto oit = ok ? m_objects.find(ok) : m_objects.end();
+                        const bool known = oit != m_objects.end() && oit->second.members.count(mk);
+                        std::shared_ptr<const MeshData> data;
+                        if (!known)
+                        {
+                            if (it != m_meshes.end() && it->second.data)
+                                data = it->second.data;
+                            else if (in.fed && in.vertices && in.vertexCount && in.stride >= 12)
+                                data = fedData(in);
+                            if (!data)
+                                continue;
+                        }
+                        if (oit == m_objects.end())
+                        {
+                            ok = m_nextObject++;
+                            oit = m_objects.emplace(ok, Object{}).first;
+                            std::memcpy(oit->second.world, in.world, sizeof(oit->second.world));
+                            rememberObject(ok, oit->second);
+                        }
+                        Object &o = oit->second;
+                        o.seen = now;
                         auto [member, fresh] = o.members.try_emplace(mk, Object::Member{in.meshKey, in.drawCount});
+                        if (fresh)
+                            member->second.data = std::move(data);
+                        (in.fed ? o.anyFed : o.anyDrawn) = true;
+                        (in.fed ? member->second.fedAt : member->second.drawnAt) = now;
+                        if (in.fed && in.source)
+                            addSource(member->second, in.source);
+                        if (in.fed)
+                            m_lastFedAt = now;
                         // a mask comes in (never goes: see ensureBlas); a fed packet's (its texture's alpha, the world's
                         // usual test) only while the member has none - a draw's own test wins
                         const uint32_t word = !in.fed || member->second.cutoutWord == 0 ? maskWord(in.cutout) : 0u;
@@ -1307,10 +2118,14 @@ namespace rtl
                             member->second.cutout.texture = nullptr;
                             fresh = true;
                         }
+                        if (!in.fed && member->second.fedAt < -1e29)
+                            learnEntity(in, member->second.data, member->second.cutoutWord, member->second.cutout);
                         if (fresh)
                             ++o.version;
                         continue;
                     }
+                    if (it == m_meshes.end())
+                        continue;
                     const uint64_t pk = placementKey(in.meshKey, in.world);
                     if (!placed.insert(pk).second)
                         continue; // the same packet at the same place (drawn twice)
@@ -1318,6 +2133,9 @@ namespace rtl
                     if (ensureBlas(m, in.drawCount, maskWord(in.cutout), &in.cutout))
                         addInstance(in.world, m.nodeAt, m.bounds, ps.radius);
                 }
+                const auto tPhase2 = Clock::now();
+                placeEntities(now, ps);
+                const auto tPhase3 = Clock::now();
                 const auto tBuilds = Clock::now();
                 for (size_t gi = 0; gi < m_transientUsed; ++gi)
                 {
@@ -1344,44 +2162,104 @@ namespace rtl
                 m_transientUsed = 0;
                 m_statTransientBuildMs += msSince(tBuilds);
                 m_statTransientMs += msSince(tTransient);
-                // the static objects seen in the last seconds (also those behind the camera, off to the side)
-                // Seen in the last 10 s, or - while the pool is less than three quarters full - still within the rays'
-                // reach: a building that left the view minutes ago still casts its shadow when the camera turns back
-                const double keep = 10.0;
-                // (at most 45 s: what the game stopped drawing for good - a far LOD, an object gone - must not stay; and
-                // nothing from another area: dropKept)
-                const double keepInReach = 45.0;
-                const bool roomy = m_tris.used() < m_tris.capacity() / 4u * 3u;
+                // What the static objects keep, member by member: a packet stays while the world feed gives it (each entry
+                // within reach every 4 s: the world the game has loaded, in view or not, a level of detail it hides
+                // dropped at once) or while it is drawn (2 s after: what the feed doesn't have). Kept by a time since
+                // last seen instead (10 s, 45 s within reach), the world's own levels of detail piled up - a building's
+                // far model drawn on the way in stayed beside the near one, a shadow of its own - and the scene at a spot
+                // depended on the way there. Without the feed (VCS_RT_WORLD=0) a drawn packet stays 10 s.
+                const auto tPhase4 = Clock::now();
+                const bool feedOn = now - m_lastFedAt < 10.0;
+                const double fedKeep = 9.0, drawnKeep = feedOn ? 2.0 : 10.0;
+                // (A drawn packet neither feed gives stays 2 s too: kept longer - a palm until out of reach, say - it
+                // kept the far model of the ground the game had drawn on the way in, a little above the real ground and
+                // shading a whole street. The game's objects come from their own feed - placeEntities.)
+                const bool tight = m_poolTight; // (the objects beyond the rays' reach go at once)
+                m_poolTight = false;
                 const bool drop = g_dropKept.exchange(false, std::memory_order_acq_rel);
                 if (drop)
                     m_keptLamps.clear();
                 for (auto it = m_objects.begin(); it != m_objects.end();)
                 {
                     Object &o = it->second;
-                    const bool inReach = roomy && o.nodeAt != ~0u && now - o.seen < keepInReach &&
-                                         distanceTo(worldBounds(o.bounds, o.world)) < ps.radius;
-                    if ((now - o.seen > keep && !o.building && !inReach) || (drop && !o.building))
+                    if (!o.placeValid) // (its world box and inverse matrix, once per BLAS)
                     {
-                        freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
+                        o.placeValid = o.nodeAt != ~0u && toObject(o.world, o.place.toObject);
+                        if (o.placeValid)
+                            o.worldBox = worldBounds(o.bounds, o.world);
+                    }
+                    const float dist = o.placeValid ? distanceTo(o.worldBox) : 1e30f;
+                    const bool objectInReach = dist < ps.radius;
+                    // what is no longer given: a sweep over the members every 16th frame (an object's turn by its number)
+                    if (!o.building && !drop && ((it->first + m_frame) & 15u) == 0u)
+                        for (auto mem = o.members.begin(); mem != o.members.end();)
+                        {
+                            const double sinceDrawn = now - mem->second.drawnAt;
+                            // (given: while a piece of the list or an object still gives it - none left after a drop
+                            // that found it drawn: as drawn only from then on)
+                            const bool given = !mem->second.sources.empty() && now - mem->second.fedAt <= fedKeep;
+                            if (given || sinceDrawn <= drawnKeep)
+                            {
+                                ++mem;
+                                continue;
+                            }
+                            freeBlas(mem->second.own);
+                            o.built.erase(mem->first);
+                            mem = o.members.erase(mem);
+                            ++o.version; // (its triangles in the BLAS until the rebuild)
+                            ++m_statStaleMembers;
+                        }
+                    const bool beyond = tight && o.placeValid && dist > ps.radius;
+                    if (!o.building && (drop || beyond || o.members.empty()))
+                    {
+                        if (objectInReach)
+                        {
+                            ++m_statExpired;
+                            m_statExpiredTris += o.triCount;
+                        }
+                        eraseObjectSlots(o);
+                        forgetObject(it->first, o);
                         it = m_objects.erase(it);
                         continue;
                     }
-                    if (o.nodeAt != ~0u)
-                        addInstance(o.world, o.nodeAt, o.bounds, ps.radius);
-                    // packets not in its BLAS yet: on their own
-                    for (const auto &[mk, m] : o.members)
-                        if (!o.built.count(mk))
+                    if (o.placeValid && objectInReach)
+                    {
+                        o.place.root = o.nodeAt;
+                        m_gpuInstances.push_back(o.place);
+                        m_instanceBoxes.push_back(o.worldBox);
+                    }
+                    // packets not in its BLAS yet: near the camera on their own (a few frames until the worker's build
+                    // has them - the ground at one's feet); further off they wait for the build
+                    if (o.built.size() != o.members.size())
+                    {
+                        bool near = dist < 40.0f;
+                        if (!o.placeValid) // (no BLAS yet: its matrix's place, a rough guess)
                         {
-                            auto mesh = m_meshes.find(m.meshKey);
-                            if (mesh != m_meshes.end() && ensureBlas(mesh->second, m.drawCount, m.cutoutWord, &m.cutout))
-                                addInstance(o.world, mesh->second.nodeAt, mesh->second.bounds, ps.radius);
+                            const double ex = o.world[9] - m_camera[0], ey = o.world[10] - m_camera[1], ez = o.world[11] - m_camera[2];
+                            near = ex * ex + ey * ey + ez * ez < 60.0 * 60.0;
                         }
-                    if (o.version != o.builtVersion && !o.building && m_jobsInFlight < 2)
+                        for (auto &[mk, m] : o.members)
+                            if (!o.built.count(mk) && (m.own.valid() || near) && ensureMemberBlas(m))
+                                addInstance(o.world, m.own.nodeAt, m.own.bounds, ps.radius);
+                    }
+                    if (o.version != o.builtVersion && !o.building && m_jobsInFlight < 8)
                     {
                         submitBuild(it->first, o);
                         ++m_statSubmits;
                     }
                     ++it;
+                }
+                {
+                    float at[3];
+                    bool want = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_probeMutex);
+                        want = g_probe;
+                        g_probe = false;
+                        std::memcpy(at, g_probeAt, sizeof(at));
+                    }
+                    if (want)
+                        probe(at, now);
                 }
                 if (!m_transientNodes.empty())
                 {
@@ -1390,6 +2268,7 @@ namespace rtl
                     m_dev.updateBufferRange(*m_triBuffer, static_cast<size_t>(m_staticItems) * sizeof(BvhTri), m_transientTris.data(),
                                             m_transientTris.size() * sizeof(BvhTri));
                 }
+                const auto tPhase5 = Clock::now();
                 // the TLAS over the instances (leaves of up to 2)
                 Bvh tlas;
                 buildBvh(m_instanceBoxes, 2, tlas);
@@ -1418,6 +2297,17 @@ namespace rtl
                 }
                 upload(m_instBuffer, sizeof(GpuInstance), ordered.data(), ordered.size(), "rt instances");
                 upload(m_tlasBuffer, sizeof(BvhNode), tlas.nodes.data(), tlas.nodes.size(), "rt tlas");
+                if (m_log)
+                {
+                    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                    const double ph[6] = {ms(tPhase0, tPhase1), ms(tPhase1, tPhase2), ms(tPhase2, tPhase3), ms(tPhase3, tPhase4),
+                                          ms(tPhase4, tPhase5), ms(tPhase5, Clock::now())};
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        m_phaseMs[i] += ph[i];
+                        m_phaseMax[i] = std::max(m_phaseMax[i], ph[i]);
+                    }
+                }
             }
 
             // The game's lights as the rays' lamps: the frame's, and the street lamps seen in the last seconds (the game
@@ -1525,8 +2415,14 @@ namespace rtl
             uint64_t m_frame = 0;
             bool m_log = false;
             std::unordered_map<uint64_t, Mesh> m_meshes;
-            std::unordered_map<uint64_t, Object> m_objects;
-            std::thread m_worker;
+            static constexpr size_t kMaxOrphans = 8192;
+            size_t m_orphans = 0;
+            std::unordered_map<uint64_t, Object> m_objects;                       // by a number of their own
+            std::unordered_map<uint64_t, std::vector<uint64_t>> m_objectGrid;     // translation cell -> objects
+            uint64_t m_nextObject = 1, m_statObjectsMadeAt = 1;
+            std::unordered_map<uint64_t, uint64_t> m_matrixCache; // a draw's exact matrix -> its object
+            std::unordered_map<uint64_t, std::weak_ptr<const MeshData>> m_fedData; // fed packets' vertices, by mesh key
+            std::thread m_workers[2];
             std::mutex m_jobMutex;
             std::condition_variable m_jobCv;
             std::deque<Job> m_jobs;
@@ -1537,6 +2433,26 @@ namespace rtl
             SlotPool m_nodes, m_tris;
             uint32_t m_staticItems = 0, m_transientItems = 0;
             int m_buildBudget = 0;
+            bool m_poolTight = false;
+            double m_lastFedAt = -1e30;
+            std::vector<Entity> m_entities;                       // the game's objects, the latest list
+            std::unordered_map<uint32_t, Model> m_models;          // learned, by model index
+            std::unordered_map<uint64_t, uint32_t> m_learned;      // mesh (key ^ count) -> its model
+            std::unordered_set<uint64_t> m_notEntity;              // meshes no object explains
+            std::unordered_map<uint64_t, uint32_t> m_notEntityTries;
+            std::unordered_map<uint32_t, EntityPlaced> m_entityPlaced; // pool slot -> what was placed for it
+            uint64_t m_statLearned = 0, m_modelVersion = 0;
+            uint64_t m_statEvicted = 0, m_statEvictions = 0; // BLASes the pool's LRU dropped (reserve)
+            uint64_t m_statMeshBuilds = 0, m_statMeshMaskRebuilds = 0, m_statMeshCountRebuilds = 0, m_statOwnBuilds = 0;
+            double m_phaseMs[6] = {}, m_phaseMax[6] = {}; // (VCS_RT_LOG) builds taken, draws, objects placed, peds, kept, TLAS
+            struct MovingAt
+            {
+                float pos[3];
+                double at;
+            };
+            std::unordered_multimap<uint64_t, MovingAt> m_moving; // the world feed's moving meshes, lately
+            uint64_t m_statMovingDraws = 0, m_statMovedFound = 0;
+            float m_sunDir[3] = {0.0f, 0.0f, 1.0f}; // the world feed's last packet (none: VCS_RT_WORLD=0, or it found no world) // an allocation found no room (VCS_RT_POOL_MB)
             std::vector<float> m_tris9;
             std::vector<BvhNode> m_transientNodes;
             std::vector<BvhTri> m_transientTris;
@@ -1574,7 +2490,9 @@ namespace rtl
             std::vector<TransientGroup> m_transientGroups; // this frame's: the first m_transientUsed
             size_t m_transientUsed = 0;
             uint64_t m_statTransientGroups = 0;
-            uint64_t m_statFed = 0, m_statFedDrops = 0; // packets rebuilt from the game's world list; objects it hid
+            uint64_t m_statFed = 0, m_statFedDrops = 0;
+            uint64_t m_statMeshDeletes = 0, m_statMissing = 0, m_statShrinks = 0, m_statShrinkTris = 0, m_statReserveFail = 0;
+            uint64_t m_statDropTris = 0, m_statDropMembers = 0, m_statExpired = 0, m_statExpiredTris = 0, m_statStaleMembers = 0;
             uint64_t m_statTransientPackets = 0, m_statTransientTris = 0;
             double m_statTransientMs = 0.0, m_statTransientBuildMs = 0.0;
             int m_historyIndex = 0;
@@ -1602,6 +2520,24 @@ namespace rtl
     bool supported() { return g_supported.load(std::memory_order_relaxed); }
     float reach() { return preset(quality()).radius; }
     void dropKept() { g_dropKept.store(true, std::memory_order_release); }
+    void noteEntities(const Entity *entities, size_t count)
+    {
+        std::lock_guard<std::mutex> lock(g_entityMutex);
+        g_entities.assign(entities, entities + count);
+        g_entitiesNew = true;
+    }
+    void noteMoving(const MovingMesh *meshes, size_t count)
+    {
+        std::lock_guard<std::mutex> lock(g_movingMutex);
+        if (g_movingPending.size() < 65536u)
+            g_movingPending.insert(g_movingPending.end(), meshes, meshes + count);
+    }
+    void probeSun(const float at[3])
+    {
+        std::lock_guard<std::mutex> lock(g_probeMutex);
+        g_probe = true;
+        std::memcpy(g_probeAt, at, sizeof(g_probeAt));
+    }
     void lastCamera(float out[3])
     {
         for (int k = 0; k < 3; ++k)

@@ -42,9 +42,11 @@ struct GSNativeDraw
     // [gta-recomp] SubmitRtGeometry: a world packet a game's handler rebuilt from the game's own world list - one the game
     // did not draw (behind the camera, never in view). Same mesh (key and vertex layout) as when it is drawn natively, so
     // the two are one; its texture named by the raster's guest address (0: none) and the vertex program's texture rows
-    // (STQ = uv.x * r0 + uv.y * r1 + uv.z * r2), for the rays to see its holes. rtDrop: no mesh - the static object at
-    // `world` goes (an entry the game hid: a level of detail swapped)
+    // (STQ = uv.x * r0 + uv.y * r1 + uv.z * r2), for the rays to see its holes. rtDrop: that piece's packets (meshKey /
+    // drawCount; 0: all) leave the static object at `world` (an entry the game hid: a level of detail swapped). rtSource:
+    // the piece of the list that gives it (two lists can give the same packet: it stays while one still does)
     bool rtFed = false, rtDrop = false;
+    uint64_t rtSource = 0;
     uint32_t rtRaster = 0;
     uint16_t rtTexW = 0, rtTexH = 0;
     float rtUvRows[9] = {};

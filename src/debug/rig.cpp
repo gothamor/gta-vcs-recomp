@@ -282,6 +282,15 @@ namespace vcs::rig
                 reply(fmt("ok %d %d %d %d %.2f %.2f %.2f", rtl::mode(), rtl::quality(), rtl::debugView(), rtl::supported() ? 1 : 0,
                           cam[0], cam[1], cam[2]));
             });
+            // rtprobe <x> <y> <z>: a sun ray from there through the rays' static objects (CPU), the hits to the log
+            ps2control::addCommand("rtprobe", [](const std::string &args, ps2control::Reply reply) {
+                const auto w = words(args);
+                if (w.size() != 3)
+                    return reply("error usage: rtprobe <x> <y> <z>");
+                const float at[3] = {std::strtof(w[0].c_str(), nullptr), std::strtof(w[1].c_str(), nullptr), std::strtof(w[2].c_str(), nullptr)};
+                rtl::probeSun(at);
+                reply("ok");
+            });
             // camera <x> <y> <z> <yaw deg> <pitch deg> | camera off: the camera held at a pose (the free camera's,
             // game/vcs_freecam.h; yaw from +x toward +y, pitch up) - fixed views for checks
             ps2control::addCommand("camera", [](const std::string &args, ps2control::Reply reply) {

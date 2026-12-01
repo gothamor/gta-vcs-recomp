@@ -1659,3 +1659,28 @@ The user picked "shadows from buildings you haven't looked at yet" as the next s
   was fed of them. The level's far model (radius 1778 m) is left to the draws.
 - **`VCS_RT_WORLD=0`** turns it off; `VCS_RT_ABLATE` 64 / 128 leave the drawn world / the fed packets out of the rays
   (checking one against the other).
+
+## 2026-12-01 - Ray-traced lighting: the rays' scene is what the game draws within reach, kept by who gives it (the user's report: shadows on the ground coming and going while moving; the design Claude's)
+
+- **The cause was the scene, not the rays.** Seven ways the rays' still world lost or gained geometry as the camera
+  moved: objects keyed by a matrix rounded to 1/1024 m while the game's matrices jitter by ~0.3 mm at each cell change
+  (half the objects made again, the fed parts of the old ones running out); geometry read from the renderer's mesh
+  cache, which drops thousands of meshes a minute; a BVH pool whose power-of-two classes never merged (builds thrown
+  away for want of room) and one builder thread hundreds of objects behind; the Ferris wheel and its cabins (a new
+  object every frame, kept 10 s); far models kept 45 s once drawn; the next cell's list fed while the game did not draw
+  it; palms and lamp posts (the game's objects, not the lists) only while drawn. Each fixed at its root: a tolerance
+  lookup, members owning their vertices, a merging free-list pool and two builders, moving things detected (by the feed
+  from a matrix that changes, by the rays from a mesh drawn again just beside itself), the lists read exactly as the
+  walk draws them (one list, two merged by id only while cross-fading), members kept by **sources** (a piece of a list
+  or an object that gives them; drawn: 2 s), and an object feed.
+- **What the game draws, not what it has loaded.** The other loaded cells' lists were tried (a union, the current
+  list's pieces winning): they hold the far models of the area at hand, not hidden, and a whole street went into
+  shadow under them. The rays take exactly what the walk would draw, in view or not, and the game's objects; a cell's
+  list changes as the game's own picture does.
+- **Objects by learning, not by decoding their models.** The object and dummy pools give each prop's model and matrix;
+  rather than reverse the entity models' geometry format, the first draw of an object of a model teaches the rays its
+  meshes and their place against the entity's matrix (the world program's fold), and every other object of the model
+  within reach is placed from it. An object of a model never drawn yet casts once one has been.
+- **Checked by revisiting**: the free camera along a street and back, the sun visibility compared pose by pose - the
+  rays' scene at a spot must not depend on the way there. 18.8 % of the pixels differed on average before (up to 55 %),
+  1.8 % after (city 1.4 %).

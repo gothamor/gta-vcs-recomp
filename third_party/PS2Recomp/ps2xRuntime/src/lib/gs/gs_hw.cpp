@@ -444,6 +444,8 @@ namespace
         int32_t native = -1; // the NativeDrawCmd it came with (-1: SubmitRtGeometry)
         uint64_t meshKey = 0;
         uint32_t drawCount = 0, transientOffset = 0, stride = 0;
+        uint32_t vertexCount = 0; // fed: its bytes at transientOffset (the frame's nativeBytes)
+        uint64_t source = 0;      // fed / drop: GSNativeDraw::rtSource
         bool transient = false, persistent = false;
         float world[12] = {};
         // GSNativeDraw::rtFed / rtDrop: rebuilt from the game's world list; its texture (by the raster's renderer key,
@@ -2899,7 +2901,9 @@ namespace
             {
                 rtl::Instance in;
                 in.meshKey = r.transient ? 0u : r.meshKey;
-                in.vertices = r.transient ? f.nativeBytes.data() + r.transientOffset : nullptr;
+                in.vertices = r.transient || r.fed ? f.nativeBytes.data() + r.transientOffset : nullptr;
+                in.vertexCount = r.fed ? r.vertexCount : 0u;
+                in.source = r.source;
                 in.stride = r.stride;
                 in.drawCount = r.drawCount;
                 in.persistent = r.persistent;
@@ -4830,18 +4834,6 @@ namespace
             else
             {
                 lru->second = m_frameIndex;
-                // [gta-recomp] a mesh the ray-traced lighting's world feed made (no vertex buffer): drawn now, so a full one
-                if (!m_rtOnlyFed.empty() && m_rtOnlyFed.erase(draw.meshKey) && draw.vertices)
-                {
-                    MeshCreate mc;
-                    mc.key = draw.meshKey;
-                    mc.stride = draw.vertexStride;
-                    mc.count = draw.vertexCount;
-                    const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
-                    mc.bytes.assign(bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
-                    f.cmds.push_back({CmdType::MeshCreate, static_cast<uint32_t>(f.meshes.size())});
-                    f.meshes.push_back(std::move(mc));
-                }
             }
             NativeDrawCmd nd;
             nd.s = s;
@@ -4903,7 +4895,6 @@ namespace
                 f.meshDeletes.push_back(key);
             }
             m_meshLru.clear();
-            m_rtOnlyFed.clear();
         }
 
         // [gta-recomp] GSRasterBackend::SubmitRtGeometry: a mesh and an instance for the rays, nothing drawn
@@ -4929,6 +4920,9 @@ namespace
             {
                 RtRecord r;
                 r.drop = r.fed = r.persistent = true;
+                r.source = draw.rtSource;
+                r.meshKey = draw.meshKey; // (0: the whole object)
+                r.drawCount = draw.drawCount;
                 std::memcpy(r.world, draw.world, sizeof(r.world));
                 m_frame->rtInstances.push_back(r);
                 return;
@@ -4937,6 +4931,32 @@ namespace
                 return;
             Frame &f = *m_frame;
             rtResync();
+            // a packet rebuilt from the game's world list: its bytes ride with the frame (as a ped's do) and the rays keep
+            // what they need of them - never a mesh of the renderer's cache, whose evictions (12 000 meshes, a quarter at a
+            // time, thousands a minute in the city) took the world's geometry from the rays' objects: shadows that came
+            // and went while moving
+            if (draw.rtFed)
+            {
+                RtRecord r;
+                r.meshKey = draw.meshKey;
+                r.drawCount = draw.drawCount;
+                r.vertexCount = draw.vertexCount;
+                r.stride = draw.vertexStride;
+                r.persistent = r.fed = true;
+                r.source = draw.rtSource;
+                r.transientOffset = static_cast<uint32_t>(f.nativeBytes.size());
+                const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
+                f.nativeBytes.insert(f.nativeBytes.end(), bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
+                std::memcpy(r.world, draw.world, sizeof(r.world));
+                r.fedTexKey = draw.rtRaster ? gsHwTextureForRaster(draw.rtRaster) : 0u; // (a texture the renderer has seen)
+                r.fedTexW = draw.rtTexW;
+                r.fedTexH = draw.rtTexH;
+                std::memcpy(r.fedUvRows, draw.rtUvRows, sizeof(r.fedUvRows));
+                r.fedClampU = draw.rtClampU;
+                r.fedClampV = draw.rtClampV;
+                f.rtInstances.push_back(r);
+                return;
+            }
             auto lru = m_meshLru.find(draw.meshKey);
             if (lru == m_meshLru.end())
             {
@@ -4945,10 +4965,6 @@ namespace
                 mc.stride = draw.vertexStride;
                 mc.count = draw.vertexCount;
                 mc.rtOnly = true;
-                // a fed world packet has a drawn packet's key and layout: when the game draws it, SubmitNative makes it a
-                // full mesh (until then no vertex buffer for the many the rays alone see)
-                if (draw.rtFed)
-                    m_rtOnlyFed.insert(draw.meshKey);
                 const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
                 mc.bytes.assign(bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
                 f.cmds.push_back({CmdType::MeshCreate, static_cast<uint32_t>(f.meshes.size())});
@@ -4965,16 +4981,6 @@ namespace
             r.stride = draw.vertexStride;
             r.persistent = draw.kind == GSNativeDraw::VcsWorld; // clipped world packets; env-mapped vehicles move
             std::memcpy(r.world, draw.world, sizeof(r.world));
-            if (draw.rtFed)
-            {
-                r.fed = true;
-                r.fedTexKey = draw.rtRaster ? gsHwTextureForRaster(draw.rtRaster) : 0u; // (a texture the renderer has seen)
-                r.fedTexW = draw.rtTexW;
-                r.fedTexH = draw.rtTexH;
-                std::memcpy(r.fedUvRows, draw.rtUvRows, sizeof(r.fedUvRows));
-                r.fedClampU = draw.rtClampU;
-                r.fedClampV = draw.rtClampV;
-            }
             f.rtInstances.push_back(r);
         }
 
@@ -4990,7 +4996,6 @@ namespace
                 f.cmds.push_back({CmdType::MeshDelete, static_cast<uint32_t>(f.meshDeletes.size())});
                 f.meshDeletes.push_back(byAge[i].first);
                 m_meshLru.erase(byAge[i].first);
-                m_rtOnlyFed.erase(byAge[i].first);
             }
         }
 
@@ -5899,7 +5904,6 @@ namespace
         uint64_t m_skippedUploads = 0;
         std::unordered_map<uint64_t, uint64_t> m_texLru;  // key -> last frame used
         std::unordered_map<uint64_t, uint64_t> m_meshLru; // [gta-recomp] native draws' meshes: key -> last frame used
-        std::unordered_set<uint64_t> m_rtOnlyFed;          // [gta-recomp] of them, made by the world feed without a vertex buffer
         std::unordered_map<uint32_t, RtInfo> m_rts;       // fbp -> extent (game thread's view)
         struct TexBindInput // [gta-recomp] bindTexture cache (see there)
         {
