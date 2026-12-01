@@ -6,8 +6,9 @@ D3D11 (feature level 11_0), Vulkan 1.3 and Metal (Apple Silicon) run the same HL
 
 Status (2026-12-01): **sun / moon shadows and sky occlusion** in both modes (first delivery, 2026-11-30); in Full also
 **the game's lamps** (street lamps, headlights, tail lights) as ray-traced lights with shadows, **one bounce** of light
-and the game's own brightness kept (second delivery). Not yet: alpha-tested shadows (foliage casts solid shadows), a
-variance-guided denoiser. See "Next" at the end.
+and the game's own brightness kept (second delivery); in both modes **shadows through the holes of fences and leaves**
+(alpha masks), the packets the VU culls out of view and what was seen kept while within reach (third, 2026-12-01). Not
+yet: casters behind the camera the game never sent, a variance-guided denoiser. See "Next" at the end.
 
 | Setting (vcs.ini key, environment) | Values | Default |
 |---|---|---|
@@ -15,13 +16,17 @@ variance-guided denoiser. See "Next" at the end.
 | Ray tracing quality (`display.rt_quality`, `VCS_RT_QUALITY`) | 0 Low, 1 Medium, 2 High, 3 Ultra | Medium |
 | Original light kept (Full) (`display.rt_original_light`, `VCS_RT_ORIGINAL`) | 0-100 % | 25 % |
 
-All three apply live. Debug switches: `VCS_RT_DEBUG=1..8` (sun visibility, sky visibility, normals, albedo, baked light,
+All three apply live. Debug switches: `VCS_RT_DEBUG=1..9` (sun visibility, sky visibility, normals, albedo, baked light,
 G-buffer coverage - green where the replay holds the pixel, red where the depth fallback runs, blue fading at the
-radius, 7 the lamps' light, 8 the bounce), `VCS_RT_LOG=1` (instances, BLAS builds, pool use, the game's lights, the
+radius, 7 the lamps' light, 8 the bounce, 9 what the rays see - a ray from the camera to each pixel's surface: white
+where it hits that surface, grey where something of the rays' scene is in front, black where it finds nothing there),
+`VCS_RT_OFFSCREEN=0` (no out-of-view packets for the rays), `VCS_RT_LOG=1` (instances, BLAS builds, pool use, the game's lights, the
 peds' BLASes and CPU cost every 5 s), `VCS_RT_POOL_MB` (BVH pool, default 96), `VCS_RT_LIGHTLOG=1` (the game's light
 block as it changes, game-internals.md 6p), `VCS_RT_ABLATE=mask` (parts left out, for measuring: 1 the lamps' shadow
-rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays; the rig's
-`rt <mode> <quality> <view> <mask>` sets it for a run).
+rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha
+masks - all solid; the rig's `rt <mode> <quality> <view> <mask>` sets it for a run). The rig's `camera <x> <y> <z>
+<yaw> <pitch>` / `camera off` holds the camera at a pose (the trainer's free camera, `vcs::freecam::place`) for fixed
+views to compare.
 
 ## Why this design
 
@@ -79,8 +84,13 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
    GS-drawn 3D) gets a normal from the depth of its neighbours and the multiply below.
 5. **Scene**: the draws share a handful of world matrices (a city frame: ~20 for ~300 draws - a sector of the world
    is one), so the static world packets with one matrix are an **object**: one BLAS over all their triangles, built on
-   a worker thread and kept while the object was seen in the last 10 s (so a building just behind the camera still
-   casts its shadow); packets new since its last build are traced as instances of their own until the next. Moving
+   a worker thread and kept while seen in the last 10 s - or, while the BVH pool is under three quarters full, for up
+   to 45 s while any of it is within the rays' reach (a building passed a while ago still casts its shadow when the
+   camera turns back). When the game shows another area (`CGame::currArea`: an interior, outdoors) all of it goes:
+   the save starts in the barracks' interior, which stands where the yard is, and its walls shaded the yard. Packets
+   new since an object's last build are traced as instances of their own until the next. Packets the VU would cull
+   (out of view: the parts of a sector off screen, ~12 % of the world packets) come too, for the rays only
+   (`GSNativeDraw::rtOnly`: recorded with their GS state, not drawn, not replayed). Moving
    things (rigid lit models, env-mapped vehicles) are a BLAS per packet mesh (built on first use, at most 400 a frame).
    Skinned peds come anew every frame (their vertices are the frame's): the packets of one ped - the same matrix, within
    3 m of the first - are one BLAS, built every frame by a fast builder (Morton order, halves; `buildBlasFast`) into the
@@ -110,6 +120,15 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
      sun (a shadow ray of up to 60 m), the sky and the lamps (unshadowed). A pass of its own, one thread per bounce ray:
      inside `cs_trace` the few bouncing threads held up their whole warp (a quarter of the rays saved only 43 %).
    Both are colours in light units (0..255, 128 the GS's 1.0).
+
+   **Alpha masks** (all modes): a draw whose texture's alpha cuts holes - the alpha test (the game sets GEQUAL /
+   GREATER 8 on nearly every world draw) or alpha blending - gets its texture's alpha as a mask: 128 x 128 bits over the
+   whole texture, the draw's own test applied (blended: alpha >= 64 of the GS's opaque 128), baked on the GPU by
+   `cs_mask` from the renderer's texture (once per texture and test; 2048 tiles, 4 MB). Each triangle carries its
+   corners' texture coordinates (made from the mesh's own and the vertex program's texture rows, 0..1 over the texture,
+   half floats) and its mask tile (`BvhTri`, 64 bytes). A shadow or bounce ray that hits a triangle reads the mask at
+   the hit and goes on through a hole: a chain-link fence casts its wires, a palm its fronds. Peds (rebuilt every frame)
+   and RT-only geometry stay solid.
 7. **History** (`cs_temporal`): reprojected through the last frame's camera, kept where the distance agrees, blended
    over 10 (sun) / 20 (sky) / 4 (lamps: headlights move) frames, the bounce over 8 of its samples (one every 4 frames
    at a pixel). **Filter** (`cs_filter`): one or two a-trous steps weighted by distance, the lamps and the bounce by
@@ -136,9 +155,10 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
 
 ## What the rays see
 
-Only what the game drew in the last seconds near the camera: the VU culls packets outside the view, so a tall building
-behind the camera that was never on screen casts no shadow until it has been. Static placements stay for 10 s after
-they leave the view. Alpha-tested geometry (foliage, fences) is solid for the rays. Peds are in (rebuilt every frame),
+What the game drew near the camera, and what it sent and the VU culled; kept as point 5 says. A building behind the
+camera that was never on screen - after a teleport, say - casts no shadow until it has been: the game sends no packets
+for a sector out of view (its world walk tests each sector's sphere first; see "Next"). Fences, leaves and other
+alpha-tested or blended geometry let light through their holes. Peds are in (rebuilt every frame, solid),
 vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry). The lamps are the lights the game itself
 adds (its 2D effects with a range, vehicles' lights): neon, lit windows and lights painted into the world are not
 lights for the rays ("Original light kept" mixes them back).
@@ -204,6 +224,11 @@ in 10 s windows, the median. City (-675, 1425) from a car, 3x (1920x1344), the p
 - Frames uncapped: Shadows & sky 12.7 ms, Full Medium 17-18 ms - Full's CPU side (the replay's draws) is most of the
   difference; the replay now skips draws wholly beyond the rays' reach.
 
+**Third delivery (alpha masks, out-of-view packets; 2026-12-01).** The same bench at noon: the alpha masks
+(`VCS_RT_ABLATE` 32 off / on) and the out-of-view packets (`VCS_RT_OFFSCREEN` 0 / 1) changed neither the GPU time
+(Shadows & sky Medium 3.9-4.4 ms, Full Medium 6.1-6.9 ms all passes, within the runs' spread) nor the frame time; the
+masks' bake is ~300 a minute at first, then none.
+
 ## Checks done
 
 - **Off is the authentic frame**: nothing is recorded or run (no `RtRecord`, no replay-only draw, no pass, the depth
@@ -219,6 +244,12 @@ in 10 s windows, the median. City (-675, 1425) from a car, 3x (1920x1344), the p
   only calls the game's function (nothing is read or kept).
 - **Off is still the authentic frame**: `gs_draw.hlsl` is untouched by the second delivery; only `rt_*` outputs in
   `compiled/` changed.
+- **Alpha masks** (third delivery): fixed views (the rig's `camera`) at Fort Baxter's fence at noon and on Ocean Drive at
+  16:00, masks on / off (`VCS_RT_ABLATE=32`), Shadows & sky and sun visibility: off, the fence is a solid band of
+  shadow over the pavement and grass behind it; on, its posts, rails and chain-link pattern. View 9 (what the rays
+  see) white over the fronds and the fence - the masks agree with what the game draws (a few specks at the fronds' soft
+  edges, alpha under 64). D3D11 and Vulkan. Off: the culled packets' path, the frontend's PRIM write and the free
+  camera are as before unless the option is on (or the rig's `camera` is used).
 - **Not checked**: Metal (no Mac in this session: written to the same contract, compiled shaders committed; if a
   shader or pipeline fails there the renderer reports it and the option locks itself), the Vulkan validation layer (not
   installed here), Linux, MSAA with the option on, the launcher's settings, long play (memory over hours).
@@ -232,5 +263,10 @@ in 10 s windows, the median. City (-675, 1425) from a car, 3x (1920x1344), the p
   edges where a pixel has neither a sample nor history yet (the filter weighs them out by distance).
 - Lamps: one shadow ray picked by weighted reservoir sampling among all the lamps at a pixel (now the strongest few get
   one, the rest none); the coronas (`FUN_0027C308`, game-internals.md 6p) for neon and lights the game doesn't add.
-- Alpha-tested shadows: a small alpha mask per mesh in an atlas.
+- Casters the game never sent: a sector out of view is dropped by the world walk before any packet is made (its
+  sphere through `CCamera::IsSphereVisible`, then the sector's box; game-internals.md 6p). Answering both "visible /
+  partly" within the rays' reach (at those call sites only) did send them (~20 more sectors a frame, culled packet by
+  packet, given to the rays) for +0.5 ms of the game thread and up to +4 ms a frame, but the hotel north-west of
+  Ocean Drive that shades the lawn at 16:00 still did not reach the rays from behind (it does once seen) - left out
+  until that is understood.
 - A better denoiser (variance-guided, SVGF-like) and smooth normals for the prelit world (per packet).

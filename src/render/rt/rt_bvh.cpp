@@ -137,7 +137,59 @@ namespace rtl
         }
     }
 
-    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris, const uint32_t *colours)
+    namespace
+    {
+        uint16_t toHalf(float f)
+        {
+            uint32_t x;
+            std::memcpy(&x, &f, 4);
+            const uint32_t sign = (x >> 16) & 0x8000u;
+            const int32_t e = static_cast<int32_t>((x >> 23) & 0xFFu) - 127 + 15;
+            uint32_t m = x & 0x7FFFFFu;
+            if (e <= 0) // tiny: zero (the coordinates are moved near 0 first, nothing below 2^-14 matters)
+                return static_cast<uint16_t>(sign);
+            if (e >= 31)
+                return static_cast<uint16_t>(sign | 0x7BFFu); // the largest finite
+            m += 0x1000u; // round to nearest
+            if (m & 0x800000u)
+            {
+                m = 0;
+                if (e + 1 >= 31)
+                    return static_cast<uint16_t>(sign | 0x7BFFu);
+                return static_cast<uint16_t>(sign | (static_cast<uint32_t>(e + 1) << 10));
+            }
+            return static_cast<uint16_t>(sign | (static_cast<uint32_t>(e) << 10) | (m >> 13));
+        }
+
+        float bitsOf(uint32_t v)
+        {
+            float f;
+            std::memcpy(&f, &v, 4);
+            return f;
+        }
+
+        // one triangle of kTriFloats into the BLAS's layout
+        void writeTri(const float *t, BvhTri &o)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                o.v0[k] = t[k];
+                o.e1[k] = t[3 + k] - t[k];
+                o.e2[k] = t[6 + k] - t[k];
+            }
+            o.v0[3] = t[9]; // the colour's bits
+            o.e1[3] = t[16]; // the alpha mask word's bits
+            o.e2[3] = 0.0f;
+            // the corners' texture coordinates, moved by whole textures to near 0 (half floats keep their precision)
+            const float du = std::floor(std::min({t[10], t[12], t[14]})), dv = std::floor(std::min({t[11], t[13], t[15]}));
+            for (int c = 0; c < 3; ++c)
+                o.uv[c] = static_cast<uint32_t>(toHalf(t[10 + 2 * c] - du)) | (static_cast<uint32_t>(toHalf(t[11 + 2 * c] - dv)) << 16);
+            o.uv[3] = 0;
+        }
+    }
+
+    void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris, const uint32_t *colours,
+                        const float *uvs, uint32_t cutout)
     {
         tris.clear();
         if (!vertices || drawCount < 3)
@@ -173,6 +225,12 @@ namespace rtl
                 tris.insert(tris.end(), b, b + 3);
                 tris.insert(tris.end(), c, c + 3);
                 tris.push_back(colourOf(i));
+                for (uint32_t v = i - 2; v <= i; ++v)
+                {
+                    tris.push_back(uvs ? uvs[v * 2u] : 0.0f);
+                    tris.push_back(uvs ? uvs[v * 2u + 1u] : 0.0f);
+                }
+                tris.push_back(bitsOf(uvs ? cutout : 0u));
             }
             std::memcpy(a, b, 12);
             std::memcpy(b, c, 12);
@@ -198,16 +256,7 @@ namespace rtl
         out.tris.resize(n);
         for (uint32_t i = 0; i < n; ++i)
         {
-            const float *t = &tris[bvh.order[i] * kTriFloats];
-            BvhTri &o = out.tris[i];
-            for (int k = 0; k < 3; ++k)
-            {
-                o.v0[k] = t[k];
-                o.e1[k] = t[3 + k] - t[k];
-                o.e2[k] = t[6 + k] - t[k];
-            }
-            o.v0[3] = t[9]; // the colour's bits
-            o.e1[3] = o.e2[3] = 0.0f;
+            writeTri(&tris[bvh.order[i] * kTriFloats], out.tris[i]);
         }
         return true;
     }
@@ -300,16 +349,7 @@ namespace rtl
         out.tris.resize(n);
         for (uint32_t i = 0; i < n; ++i)
         {
-            const float *t = &tris[order[i] * kTriFloats];
-            BvhTri &o = out.tris[i];
-            for (int k = 0; k < 3; ++k)
-            {
-                o.v0[k] = t[k];
-                o.e1[k] = t[3 + k] - t[k];
-                o.e2[k] = t[6 + k] - t[k];
-            }
-            o.v0[3] = t[9];
-            o.e1[3] = o.e2[3] = 0.0f;
+            writeTri(&tris[order[i] * kTriFloats], out.tris[i]);
         }
         return true;
     }

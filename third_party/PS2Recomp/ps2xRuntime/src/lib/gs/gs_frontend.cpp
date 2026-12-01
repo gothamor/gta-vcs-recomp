@@ -2197,7 +2197,7 @@ bool GS::submitNative(uint64_t prim, const GSNativeDraw &draw)
             return false;
         if (!m_backend->AcceptsNative(draw))
         {
-            if (!draw.gbufferOnly && !toGsStage(kGsRegister, nullptr, 0u, GS_REG_PRIM, prim))
+            if (!draw.gbufferOnly && !draw.rtOnly && !toGsStage(kGsRegister, nullptr, 0u, GS_REG_PRIM, prim))
                 writeRegister(GS_REG_PRIM, prim);
             return false;
         }
@@ -2208,7 +2208,7 @@ bool GS::submitNative(uint64_t prim, const GSNativeDraw &draw)
     std::lock_guard<ps2x::RecursiveMutex> lock(m_stateMutex);
     if (!m_backend || m_gpuOnly)
         return false;
-    if (!draw.gbufferOnly) // [gta-recomp] the ray-traced lighting's replay-only draws leave the GS as it is
+    if (!draw.gbufferOnly && !draw.rtOnly) // [gta-recomp] the ray-traced lighting's replay- / rays-only draws leave the GS as it is
         writeRegisterUnlocked(GS_REG_PRIM, prim);
     const GSPrimitiveBatch batch = buildDrawBatch(0);
     return m_backend->SubmitNative(batch.state, draw);

@@ -458,6 +458,7 @@ namespace
         uint32_t kind = 0, drawCount = 0;
         bool transient = false;
         bool gbufferOnly = false;     // [gta-recomp] the ray-traced lighting's replay only (GSNativeDraw::gbufferOnly)
+        bool rtOnly = false;          // [gta-recomp] ... its rays only (GSNativeDraw::rtOnly): not drawn, not replayed
         uint32_t transientOffset = 0; // bytes into the frame's nativeBytes
         float constants[128] = {};    // the kind's 124 + (XYOFFSET x, y in pixels, Z scale, 0)
     };
@@ -1129,6 +1130,8 @@ namespace
                 case CmdType::NativeDraw:
                 {
                     const NativeDrawCmd &n = f.nativeDraws[c.index];
+                    if (n.rtOnly) // [gta-recomp] out of view: only the ray-traced lighting's scene has it (its RtRecord)
+                        break;
                     if (n.gbufferOnly) // [gta-recomp] drawn by its GS primitives: only the ray-traced lighting replays it
                     {
                         rtNote(c.index, n);
@@ -2894,6 +2897,33 @@ namespace
                 in.drawCount = r.drawCount;
                 in.persistent = r.persistent;
                 std::memcpy(in.world, r.world, sizeof(in.world));
+                // a texture whose alpha cuts holes (alpha test: fences, leaves; or blended): the rays see the holes
+                if (r.native >= 0 && static_cast<size_t>(r.native) < f.nativeDraws.size())
+                {
+                    const NativeDrawCmd &n = f.nativeDraws[r.native];
+                    const HwState &s = n.s;
+                    const bool tested = s.ate && (s.atst == 5u || s.atst == 6u) && s.aref > 0u;
+                    if (s.tme && s.tcc && !s.texIsRt && s.texKey && s.tw && s.th && (tested || (s.abe && !s.ate)))
+                    {
+                        auto tex = m_textures.find(s.texKey);
+                        if (tex != m_textures.end() && tex->second)
+                        {
+                            rtl::Cutout &c = in.cutout;
+                            c.texKey = s.texKey;
+                            c.texture = tex->second.get();
+                            for (int row = 0; row < 3; ++row)
+                                for (int k = 0; k < 3; ++k)
+                                    c.uvRows[row * 3 + k] = n.constants[(4 + row) * 4 + k];
+                            c.texW = s.tw;
+                            c.texH = s.th;
+                            c.test = tested ? (s.atst == 5u ? 0u : 1u) : 2u;
+                            c.aref = s.aref;
+                            c.fst = s.fst != 0;
+                            c.clampU = s.wms == 1u || s.wms == 2u;
+                            c.clampV = s.wmt == 1u || s.wmt == 2u;
+                        }
+                    }
+                }
                 view.instances.push_back(in);
             }
             view.replayOnSceneDepth = rt.samples <= 1u && !std::getenv("VCS_RT_OWN_DEPTH");
@@ -4780,6 +4810,7 @@ namespace
             nd.drawCount = draw.drawCount;
             nd.transient = draw.transient;
             nd.gbufferOnly = draw.gbufferOnly;
+            nd.rtOnly = draw.rtOnly;
             nd.transientOffset = transientOffset;
             std::memcpy(nd.constants, draw.constants, sizeof(float) * draw.constantCount);
             const float zs = (s.zpsm == GS_PSM_Z32) ? (1.0f / 4294967296.0f)
@@ -4810,6 +4841,8 @@ namespace
                 std::memcpy(f.rtLights.colour, draw.lightColour, sizeof(f.rtLights.colour));
                 std::memcpy(f.rtLights.ambient, draw.ambient, sizeof(f.rtLights.ambient));
             }
+            if (draw.rtOnly) // [gta-recomp] nothing drawn
+                return true;
             f.nativeVertices += draw.drawCount;
             f.had3d = true;
             ps2hle::g_gsVerticesRecorded += draw.drawCount;

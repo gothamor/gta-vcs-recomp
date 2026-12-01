@@ -2039,6 +2039,9 @@ namespace
         ps2hle::gs()->submitRtGeometry(d);
     }
 
+    // The ray-traced lighting's scene takes the packets the VU culls (out of view: they still cast shadows into it)
+    bool rtOffscreen() { return vcs::lighting::offscreenOn(); }
+
     // vcs_hle_world.h: the RSL world replay's mesh hint / capture for the next world packet (this thread)
     thread_local const vcs::hleworld::WorldMesh *t_meshHint = nullptr;
     thread_local vcs::hleworld::WorldMesh *t_meshCapture = nullptr;
@@ -2105,12 +2108,30 @@ namespace
             any |= f;
             all &= f;
         }
+        bool rtOnly = false;
         if (all != 0u)
         {
             ++g_native.culled;
-            return true; // the VU program ends without drawing or touching VU memory the game reads
+            if (!rtl::recording() || !rtOffscreen())
+                return true; // the VU program ends without drawing or touching VU memory the game reads
+            // the ray-traced lighting: out of view, but it casts shadows into it - the packet for the rays only
+            rtOnly = true;
         }
-        const bool clipped = (any & 0xFC0u) != 0u;
+        // (a culled packet leaves the RSL world replay's mesh hint / capture to the next one, as before)
+        struct KeepMeshHint
+        {
+            bool on;
+            const vcs::hleworld::WorldMesh *hint = t_meshHint;
+            vcs::hleworld::WorldMesh *capture = t_meshCapture;
+            ~KeepMeshHint()
+            {
+                if (on)
+                    t_meshHint = hint, t_meshCapture = capture;
+            }
+        } keepMeshHint{rtOnly};
+        if (rtOnly)
+            t_meshHint = nullptr, t_meshCapture = nullptr;
+        const bool clipped = !rtOnly && (any & 0xFC0u) != 0u;
         // Packets the VU would send through its clipper stay on the VU1 by default: GPU clipping drew some of them
         // black (the poolside ground in GON_C3's cutscene, game-internals.md 6h); PS2X_HLE_CLIPPED=1 draws them
         // natively (GPU-clipped at the clip test's near / far planes) for working on that.
@@ -2151,6 +2172,7 @@ namespace
 
         GSNativeDraw d;
         d.gbufferOnly = gbufferOnly;
+        d.rtOnly = rtOnly;
         d.kind = GSNativeDraw::VcsWorld;
         d.vertexStride = 32;
         d.vertexCount = count;
@@ -2230,12 +2252,12 @@ namespace
         const uint64_t prim = (tagLo >> 47) & 0x7FFu;
         if (!ps2hle::gs()->submitNative(prim, d))
         {
-            if (gbufferOnly)
-                return true; // drawn by the clipper's kicks already
+            if (gbufferOnly || rtOnly)
+                return true; // drawn by the clipper's kicks already / culled
             ++g_native.fallback;
             return false;
         }
-        if (gbufferOnly)
+        if (gbufferOnly || rtOnly)
             return true;
         // VU memory the program leaves for later ones: the kick variant (52.z: 698 fast path, 711 after clipping)
         const int32_t variant = clipped ? 711 : 698;
@@ -2288,13 +2310,17 @@ namespace
                 all &= f;
             }
         }
+        bool rtOnly = false;
         if (all != 0u)
         {
             ++g_nativeRigid.culled;
-            return true;
+            if (!rtl::recording() || !rtOffscreen())
+                return true;
+            rtOnly = true; // (as drawNative: out of view, for the rays only)
         }
-        const bool clipped = (any & 0xFC0u) != 0u;
+        const bool clipped = !rtOnly && (any & 0xFC0u) != 0u;
         GSNativeDraw d;
+        d.rtOnly = rtOnly;
         d.kind = GSNativeDraw::VcsLit;
         d.vertexStride = 48;
         d.vertexCount = count;
@@ -2349,9 +2375,13 @@ namespace
         const uint64_t tagLo = uint64_t(uint32_t(tag.v[0])) | (uint64_t(uint32_t(tag.v[1])) << 32);
         if (!ps2hle::gs()->submitNative((tagLo >> 47) & 0x7FFu, d))
         {
+            if (rtOnly)
+                return true;
             ++g_nativeRigid.fallback;
             return false;
         }
+        if (rtOnly)
+            return true;
         const int32_t variant = clipped ? 711 : 698;
         std::memcpy(vu + 52u * 16u + 8u, &variant, 4);
         (clipped ? g_nativeRigid.clipped : g_nativeRigid.drawn) += 1;

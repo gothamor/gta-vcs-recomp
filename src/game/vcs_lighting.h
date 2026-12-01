@@ -12,4 +12,7 @@ namespace vcs::lighting
     // the lights recorded since the last call to the renderer's frame (GSNativeDraw::RtLights): the HLE draw handlers
     // call it with their ray-tracing data, so the lights go into the frame drawn after they were added
     void flushPointLights();
+    // the ray-traced lighting takes the world packets the VU culls (out of view: they still cast shadows into it);
+    // VCS_RT_OFFSCREEN=0 leaves them out, for comparing
+    bool offscreenOn();
 }

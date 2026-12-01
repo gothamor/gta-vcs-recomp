@@ -28,6 +28,7 @@ namespace rtl
         std::atomic<bool> g_supported{true};
         std::atomic<int> g_debugView{-1}; // -1: VCS_RT_DEBUG
         std::atomic<int> g_ablate{-1};    // -1: VCS_RT_ABLATE
+        std::atomic<bool> g_dropKept{false};
         std::atomic<float> g_camera[3];
 
         int envInt(const char *name, int fallback)
@@ -197,7 +198,9 @@ namespace rtl
         {
             std::vector<float> positions; // float3 per vertex, in the mesh's own order
             std::vector<uint32_t> colours; // RGBA8 per vertex (the prelit world's), or none
+            std::vector<float> uvs3;       // the texture coordinates as the vertex program takes them (float3), or none
             Aabb extent;                   // the positions' box (object space)
+            uint32_t builtCutout = 0;      // the alpha mask word its BLAS was built with
             // the BLAS (built at the first instance that needs it, for that strip length)
             bool built = false, failed = false;
             uint32_t builtCount = 0;
@@ -217,6 +220,8 @@ namespace rtl
             {
                 uint64_t meshKey;
                 uint32_t drawCount;
+                uint32_t cutoutWord = 0; // its alpha mask (BvhTri e1[3]; 0 solid)
+                Cutout cutout;           // where its texture coordinates come from (texture pointer not kept)
             };
             float world[12] = {};
             std::unordered_map<uint64_t, Member> members; // by meshKey ^ drawCount
@@ -274,8 +279,8 @@ namespace rtl
                 if (!m_dev.supportsCompute() || !sh.trace[0].data)
                     return false;
                 const int mb = std::clamp(envInt("VCS_RT_POOL_MB", 96), 16, 2048);
-                // triangles (48 B) and nodes (32 B) in equal numbers, a tenth of each for the frame's transient meshes
-                const uint32_t items = static_cast<uint32_t>((static_cast<uint64_t>(mb) << 20) / 80u);
+                // triangles (64 B) and nodes (32 B) in equal numbers, a tenth of each for the frame's transient meshes
+                const uint32_t items = static_cast<uint32_t>((static_cast<uint64_t>(mb) << 20) / 96u);
                 m_transientItems = std::max(16384u, items / 10u);
                 m_staticItems = items - m_transientItems;
                 m_nodes = SlotPool(m_staticItems);
@@ -296,6 +301,13 @@ namespace rtl
                 bd.writable = true;
                 bd.name = "rt exposure";
                 m_exposure = m_dev.createBuffer(bd);
+                {
+                    // the alpha masks: kMaskTiles tiles of 128 x 128 bits, solid until baked
+                    bd.size = static_cast<size_t>(kMaskTiles) * kMaskWords * 4u;
+                    bd.name = "rt alpha masks";
+                    const std::vector<uint32_t> solid(bd.size / 4u, 0xFFFFFFFFu);
+                    m_masks = m_dev.createBuffer(bd, solid.data());
+                }
                 bd.writable = false;
                 bd.size = sizeof(FrameConstants);
                 bd.usage = rhi::BufferUsage::Constant;
@@ -322,6 +334,21 @@ namespace rtl
                 cd.compute = sh.filter;
                 cd.name = "rt filter";
                 m_filter = m_dev.createComputePipeline(cd);
+                cd.compute = sh.mask;
+                cd.name = "rt alpha mask";
+                cd.groupSize[0] = 64;
+                cd.groupSize[1] = 1;
+                m_mask = m_dev.createComputePipeline(cd);
+                cd.groupSize[0] = cd.groupSize[1] = 8;
+                for (auto &mc : m_maskConstants)
+                {
+                    rhi::BufferDesc cb;
+                    cb.size = 256;
+                    cb.usage = rhi::BufferUsage::Constant;
+                    cb.dynamic = true;
+                    cb.name = "rt alpha mask constants";
+                    mc = m_dev.createBuffer(cb);
+                }
                 // the composite: multiply, add, subtract, debug view (alpha kept: the GS's later blends read it)
                 for (int mode = 0; mode < 4; ++mode)
                     for (int ms = 0; ms < 2; ++ms)
@@ -349,7 +376,7 @@ namespace rtl
                 rhi::SamplerDesc sd;
                 sd.filter = rhi::Filter::Linear;
                 m_linear = m_dev.createSampler(sd);
-                bool ok = m_nodeBuffer && m_triBuffer && m_exposure && m_constants && m_filter && m_linear;
+                bool ok = m_nodeBuffer && m_triBuffer && m_exposure && m_masks && m_constants && m_filter && m_linear && m_mask;
                 for (int i = 0; i < 2; ++i)
                     ok = ok && m_trace[i] && m_bounce[i] && m_temporal[i];
                 for (auto &row : m_composite)
@@ -378,6 +405,13 @@ namespace rtl
                 m.extent = Aabb{};
                 for (uint32_t i = 0; i < count; ++i)
                     m.extent.grow(&m.positions[i * 3u]);
+                m.uvs3.clear();
+                if (stride == 32 || stride == 48) // a native mesh (gs_draw.hlsl WorldIn / LitIn): float3 at 12
+                {
+                    m.uvs3.resize(static_cast<size_t>(count) * 3u);
+                    for (uint32_t i = 0; i < count; ++i)
+                        std::memcpy(&m.uvs3[i * 3u], bytes + static_cast<size_t>(i) * stride + 12u, 12);
+                }
                 m.colours.clear();
                 if (stride == 32) // the prelit world (gs_draw.hlsl WorldIn: the colour's bytes at 24)
                 {
@@ -503,6 +537,12 @@ namespace rtl
                 const uint32_t w = view.color->desc().width, h = view.color->desc().height;
                 const bool ms = view.depth->desc().samples > 1u;
                 buildScene(view, ps);
+                if (!m_maskBakes.empty())
+                {
+                    m_dev.pushMarker("rt alpha masks");
+                    bakeMasks();
+                    m_dev.popMarker();
+                }
                 const bool full = mode() == ModeFull;
                 const uint32_t lights = full ? buildLights(view) : 0u;
                 if (!m_lightBuffer) // bound either way
@@ -571,6 +611,7 @@ namespace rtl
                 b.buffers[2] = m_instBuffer.get();
                 b.buffers[3] = m_tlasBuffer.get();
                 b.buffers[4] = m_lightBuffer.get();
+                b.buffers[5] = m_masks.get();
                 b.storageTextures[0] = m_traced.get();
                 b.storageTextures[1] = m_tracedLocal.get();
                 b.storageTextures[2] = m_tracedBounce.get();
@@ -687,6 +728,8 @@ namespace rtl
                                              "%zu from the game, %u traced (%zu lamps kept)\n",
                                      view.instances.size(), m_lastMatrices, m_lastBiggest, view.pointLights.size(), lights,
                                      m_keptLamps.size());
+                        std::fprintf(stderr, "[rt] alpha masks: %u textures (%u new since)\n", m_maskNext, m_statMasks);
+                        m_statMasks = 0;
                         std::fprintf(stderr, "[rt] peds (transient): %.0f packets in %.0f BLASes, %.0f triangles a frame, their BLAS %.2f ms; the draws' "
                                              "loop %.2f ms a frame\n",
                                      double(m_statTransientPackets) / double(m_statFrames),
@@ -700,6 +743,19 @@ namespace rtl
                                      m_statBuilt, m_tris.used(), m_tris.capacity(), m_statScene / m_statFrames,
                                      (m_statTotal - m_statScene) / m_statFrames, m_camera[0], m_camera[1], m_camera[2], fc.sunDir[0],
                                      fc.sunDir[1], fc.sunDir[2]);
+                        {
+                            size_t built = 0, stale = 0, inReach = 0;
+                            for (const auto &[k, o] : m_objects)
+                            {
+                                built += o.nodeAt != ~0u ? 1u : 0u;
+                                stale += o.version != o.builtVersion ? 1u : 0u;
+                                inReach += o.nodeAt != ~0u && distanceTo(worldBounds(o.bounds, o.world)) < preset(quality()).radius ? 1u : 0u;
+                            }
+                            std::fprintf(stderr, "[rt] objects: %zu built (%zu within reach), %zu waiting for a (re)build; %u builds done, %u "
+                                                 "submitted since\n",
+                                         built, inReach, stale, m_statObjects, m_statSubmits);
+                            m_statObjects = m_statSubmits = 0;
+                        }
                         m_statScene = m_statTotal = 0.0;
                         m_statFrames = 0;
                         m_statBuilt = 0;
@@ -902,8 +958,9 @@ namespace rtl
                     if (mesh == m_meshes.end())
                         continue;
                     const uint32_t n = std::min<uint32_t>(m.drawCount, static_cast<uint32_t>(mesh->second.positions.size() / 3u));
+                    const float *uvs = m.cutoutWord ? texCoords(mesh->second, m.cutout, n, m_uvScratch) : nullptr;
                     stripTriangles(reinterpret_cast<const uint8_t *>(mesh->second.positions.data()), 12, n, one,
-                                   mesh->second.colours.empty() ? nullptr : mesh->second.colours.data());
+                                   mesh->second.colours.empty() ? nullptr : mesh->second.colours.data(), uvs, m.cutoutWord);
                     job.tris9.insert(job.tris9.end(), one.begin(), one.end());
                     job.members.push_back(mk);
                 }
@@ -916,6 +973,97 @@ namespace rtl
                     m_jobs.push_back(std::move(job));
                 }
                 m_jobCv.notify_one();
+            }
+
+            // ---- alpha masks (fences, leaves): a texture's alpha as a mask tile, baked on the GPU (cs_mask) --------------
+            static constexpr uint32_t kMaskTiles = 2048, kMaskWords = 128u * 128u / 32u, kMaskBakesPerFrame = 64;
+            struct MaskBake
+            {
+                uint32_t tile;
+                Cutout cutout;
+            };
+
+            // the alpha mask word for a draw's triangles (0: solid - no mask, or none yet: the tiles are full, or this
+            // frame's bakes are)
+            uint32_t maskWord(const Cutout &c)
+            {
+                if (!c.texKey || !c.texture || !c.texW || !c.texH)
+                    return 0;
+                const uint64_t key = c.texKey ^ (static_cast<uint64_t>(c.test) << 56) ^ (static_cast<uint64_t>(c.aref) << 48);
+                uint32_t tile;
+                auto it = m_maskTiles.find(key);
+                if (it != m_maskTiles.end())
+                    tile = it->second;
+                else
+                {
+                    if (m_maskNext >= kMaskTiles || m_maskBakes.size() >= kMaskBakesPerFrame)
+                    {
+                        if (m_maskNext >= kMaskTiles && !m_maskFullSaid)
+                        {
+                            m_maskFullSaid = true;
+                            std::fprintf(stderr, "[rt] alpha masks full (%u textures): the next ones are solid for the rays\n", kMaskTiles);
+                        }
+                        return 0;
+                    }
+                    tile = m_maskNext++;
+                    m_maskTiles.emplace(key, tile);
+                    if (m_log && tile < 40)
+                        std::fprintf(stderr, "[rt] alpha mask %u: texture %016llx %ux%u (made %ux%u) test %u aref %u fst %d clamp %d %d rows %.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f\n",
+                                     tile, static_cast<unsigned long long>(c.texKey), c.texW, c.texH, c.texture->desc().width,
+                                     c.texture->desc().height, c.test, c.aref, c.fst ? 1 : 0, c.clampU ? 1 : 0, c.clampV ? 1 : 0,
+                                     c.uvRows[0], c.uvRows[1], c.uvRows[2], c.uvRows[3], c.uvRows[4], c.uvRows[5], c.uvRows[6],
+                                     c.uvRows[7], c.uvRows[8]);
+                    m_maskBakes.push_back({tile, c}); // (baked this frame, before the rays: the texture lives until then)
+                }
+                return (tile + 1u) | (c.clampU ? kCutoutClampU : 0u) | (c.clampV ? kCutoutClampV : 0u);
+            }
+
+            // the mesh's vertices' texture coordinates (0..1 over the texture) as the draw's vertex program makes them
+            const float *texCoords(const Mesh &m, const Cutout &c, uint32_t n, std::vector<float> &out) const
+            {
+                if (m.uvs3.size() < static_cast<size_t>(n) * 3u)
+                    return nullptr;
+                out.resize(static_cast<size_t>(n) * 2u);
+                const float *r = c.uvRows;
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    const float x = m.uvs3[i * 3u], y = m.uvs3[i * 3u + 1u], z = m.uvs3[i * 3u + 2u];
+                    const float sv = x * r[0] + y * r[3] + z * r[6], tv = x * r[1] + y * r[4] + z * r[7], q = x * r[2] + y * r[5] + z * r[8];
+                    if (c.fst)
+                    {
+                        out[i * 2u] = sv / static_cast<float>(c.texW);
+                        out[i * 2u + 1u] = tv / static_cast<float>(c.texH);
+                    }
+                    else
+                    {
+                        const float iq = std::fabs(q) > 1e-12f ? 1.0f / q : 0.0f;
+                        out[i * 2u] = sv * iq;
+                        out[i * 2u + 1u] = tv * iq;
+                    }
+                }
+                return out.data();
+            }
+
+            // this frame's new masks (rt.hlsl cs_mask): the texture's alpha through the draw's test, 128 x 128 bits
+            void bakeMasks()
+            {
+                uint32_t i = 0;
+                for (const MaskBake &b : m_maskBakes)
+                {
+                    if (!b.cutout.texture)
+                        continue;
+                    const uint32_t p[8] = {b.tile, b.cutout.texture->desc().width, b.cutout.texture->desc().height,
+                                           b.cutout.test, b.cutout.aref, 0u, 0u, 0u};
+                    rhi::Buffer &cb = *m_maskConstants[i++ % kMaskBakesPerFrame];
+                    m_dev.updateBuffer(cb, p, sizeof(p));
+                    rhi::ComputeBindings mb;
+                    mb.constants[1] = &cb;
+                    mb.textures[0] = b.cutout.texture;
+                    mb.storageBuffers[0] = m_masks.get();
+                    m_dev.dispatch(*m_mask, mb, kMaskWords / 64u, 1u);
+                }
+                m_statMasks += static_cast<uint32_t>(m_maskBakes.size());
+                m_maskBakes.clear();
             }
 
             void releaseBlas(Mesh &m)
@@ -956,20 +1104,26 @@ namespace rtl
             }
 
             // the mesh's BLAS in the pool (built now if it isn't; false: it can't be)
-            bool ensureBlas(Mesh &m, uint32_t drawCount)
+            bool ensureBlas(Mesh &m, uint32_t drawCount, uint32_t cutoutWord = 0, const Cutout *cutout = nullptr)
             {
                 m.lastUsed = m_frame;
-                if (m.built && m.builtCount == drawCount)
+                // (a mask only ever comes in: a draw of the mesh without one - the second pass of the PS2's two-pass
+                // alpha - keeps it)
+                const bool maskNew = cutoutWord && m.builtCutout != cutoutWord;
+                if (m.built && m.builtCount == drawCount && !maskNew)
                     return true;
-                if (m.failed && m.builtCount == drawCount)
+                if (m.failed && m.builtCount == drawCount && !maskNew)
                     return false;
                 if (m_buildBudget <= 0)
-                    return false; // next frame
+                    return m.built; // next frame (the old BLAS meanwhile)
+                const uint32_t word = cutoutWord ? cutoutWord : (m.builtCount == drawCount ? m.builtCutout : 0u);
                 releaseBlas(m);
                 m.builtCount = drawCount;
+                m.builtCutout = word;
                 const uint32_t n = std::min<uint32_t>(drawCount, static_cast<uint32_t>(m.positions.size() / 3u));
+                const float *uvs = word && cutout ? texCoords(m, *cutout, n, m_uvScratch) : nullptr;
                 stripTriangles(reinterpret_cast<const uint8_t *>(m.positions.data()), 12, n, m_tris9,
-                               m.colours.empty() ? nullptr : m.colours.data());
+                               m.colours.empty() ? nullptr : m.colours.data(), uvs, uvs ? word : 0u);
                 Blas blas;
                 if (!buildBlas(m_tris9, blas))
                 {
@@ -1123,7 +1277,16 @@ namespace rtl
                             std::memcpy(o.world, in.world, sizeof(o.world));
                         o.seen = now;
                         const uint64_t mk = in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52);
-                        if (o.members.try_emplace(mk, Object::Member{in.meshKey, in.drawCount}).second)
+                        const uint32_t word = maskWord(in.cutout);
+                        auto [member, fresh] = o.members.try_emplace(mk, Object::Member{in.meshKey, in.drawCount});
+                        if (word && member->second.cutoutWord != word) // a mask comes in (never goes: see ensureBlas)
+                        {
+                            member->second.cutoutWord = word;
+                            member->second.cutout = in.cutout;
+                            member->second.cutout.texture = nullptr;
+                            fresh = true;
+                        }
+                        if (fresh)
                             ++o.version;
                         continue;
                     }
@@ -1131,7 +1294,7 @@ namespace rtl
                     if (!placed.insert(pk).second)
                         continue; // the same packet at the same place (drawn twice)
                     Mesh &m = it->second;
-                    if (ensureBlas(m, in.drawCount))
+                    if (ensureBlas(m, in.drawCount, maskWord(in.cutout), &in.cutout))
                         addInstance(in.world, m.nodeAt, m.bounds, ps.radius);
                 }
                 const auto tBuilds = Clock::now();
@@ -1161,11 +1324,22 @@ namespace rtl
                 m_statTransientBuildMs += msSince(tBuilds);
                 m_statTransientMs += msSince(tTransient);
                 // the static objects seen in the last seconds (also those behind the camera, off to the side)
+                // Seen in the last 10 s, or - while the pool is less than three quarters full - still within the rays'
+                // reach: a building that left the view minutes ago still casts its shadow when the camera turns back
                 const double keep = 10.0;
+                // (at most 45 s: what the game stopped drawing for good - a far LOD, an object gone - must not stay; and
+                // nothing from another area: dropKept)
+                const double keepInReach = 45.0;
+                const bool roomy = m_tris.used() < m_tris.capacity() / 4u * 3u;
+                const bool drop = g_dropKept.exchange(false, std::memory_order_acq_rel);
+                if (drop)
+                    m_keptLamps.clear();
                 for (auto it = m_objects.begin(); it != m_objects.end();)
                 {
                     Object &o = it->second;
-                    if (now - o.seen > keep && !o.building)
+                    const bool inReach = roomy && o.nodeAt != ~0u && now - o.seen < keepInReach &&
+                                         distanceTo(worldBounds(o.bounds, o.world)) < ps.radius;
+                    if ((now - o.seen > keep && !o.building && !inReach) || (drop && !o.building))
                     {
                         freeSlots(o.nodeAt, o.nodeCount, o.triAt, o.triCount);
                         it = m_objects.erase(it);
@@ -1178,11 +1352,14 @@ namespace rtl
                         if (!o.built.count(mk))
                         {
                             auto mesh = m_meshes.find(m.meshKey);
-                            if (mesh != m_meshes.end() && ensureBlas(mesh->second, m.drawCount))
+                            if (mesh != m_meshes.end() && ensureBlas(mesh->second, m.drawCount, m.cutoutWord, &m.cutout))
                                 addInstance(o.world, mesh->second.nodeAt, mesh->second.bounds, ps.radius);
                         }
                     if (o.version != o.builtVersion && !o.building && m_jobsInFlight < 2)
+                    {
                         submitBuild(it->first, o);
+                        ++m_statSubmits;
+                    }
                     ++it;
                 }
                 if (!m_transientNodes.empty())
@@ -1335,7 +1512,7 @@ namespace rtl
             std::vector<Done> m_done;
             bool m_stop = false;
             int m_jobsInFlight = 0;
-            uint32_t m_statObjects = 0;
+            uint32_t m_statObjects = 0, m_statSubmits = 0;
             SlotPool m_nodes, m_tris;
             uint32_t m_staticItems = 0, m_transientItems = 0;
             int m_buildBudget = 0;
@@ -1359,6 +1536,13 @@ namespace rtl
             };
             std::unordered_map<uint64_t, KeptLamp> m_keptLamps; // street lamps seen lately (by position)
             std::vector<GpuLight> m_gpuLights;
+            std::unordered_map<uint64_t, uint32_t> m_maskTiles; // texture + test -> tile
+            std::vector<MaskBake> m_maskBakes;
+            uint32_t m_maskNext = 0, m_statMasks = 0;
+            bool m_maskFullSaid = false;
+            std::unique_ptr<rhi::Buffer> m_masks, m_maskConstants[kMaskBakesPerFrame];
+            std::unique_ptr<rhi::Pipeline> m_mask;
+            std::vector<float> m_uvScratch;
             struct TransientGroup
             {
                 uint64_t key = 0;     // its matrix's
@@ -1394,12 +1578,14 @@ namespace rtl
     void setOriginalLight(int p) { g_original.store(std::clamp(p, 0, 100), std::memory_order_relaxed); }
     int originalLight() { return g_original.load(std::memory_order_relaxed); }
     bool supported() { return g_supported.load(std::memory_order_relaxed); }
+    float reach() { return preset(quality()).radius; }
+    void dropKept() { g_dropKept.store(true, std::memory_order_release); }
     void lastCamera(float out[3])
     {
         for (int k = 0; k < 3; ++k)
             out[k] = g_camera[k].load(std::memory_order_relaxed);
     }
-    void setDebugView(int v) { g_debugView.store(std::clamp(v, 0, 8), std::memory_order_relaxed); }
+    void setDebugView(int v) { g_debugView.store(std::clamp(v, 0, 9), std::memory_order_relaxed); }
     void setAblate(int mask) { g_ablate.store(std::clamp(mask, 0, 255), std::memory_order_relaxed); }
     int ablate()
     {
@@ -1409,7 +1595,7 @@ namespace rtl
     int debugView()
     {
         const int v = g_debugView.load(std::memory_order_relaxed);
-        return v >= 0 ? v : std::clamp(envInt("VCS_RT_DEBUG", 0), 0, 8);
+        return v >= 0 ? v : std::clamp(envInt("VCS_RT_DEBUG", 0), 0, 9);
     }
 
     std::unique_ptr<Lighting> Lighting::create(rhi::Device &device)

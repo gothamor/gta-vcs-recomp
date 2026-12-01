@@ -42,21 +42,40 @@ namespace rtl
     void setQuality(int quality);
     int quality();
     void setOriginalLight(int percent); // Full: how much of the game's own lighting stays (night windows, lamps)
+    float reach();                      // the rays' radius at this quality (metres)
     int originalLight();
     // 0 off; 1 sun visibility, 2 sky visibility, 3 normals, 4 albedo, 5 baked light, 6 G-buffer coverage, 7 the lamps'
     // light, 8 the bounce (VCS_RT_DEBUG)
     void setDebugView(int view);
     int debugView();
     // parts left out, for measuring (VCS_RT_ABLATE): 1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce
-    // hit's lamps, 8 the bounce, 16 a quarter of the bounce rays (one pixel of each 8 x 8 a frame)
+    // hit's lamps, 8 the bounce, 16 a quarter of the bounce rays (one pixel of each 8 x 8 a frame), 32 the alpha masks
+    // (all solid)
     void setAblate(int mask);
     int ablate();
     // the camera position the last relight worked out (the game's world coordinates as the draws give them)
     void lastCamera(float out[3]);
+    // The scene the game shows changed (another area: an interior, outdoors): what the rays kept from before - static
+    // objects, street lamps - goes at the next frame (any thread)
+    void dropKept();
     // false when the renderer can't (no compute on this device): the settings menu locks the option
     bool supported();
     // The GS stage records ray-tracing data (instances, RT-only geometry) while this is true
     inline bool recording() { return mode() != ModeOff && supported(); }
+
+    // A draw whose texture's alpha cuts holes in it (an alpha test - fences, leaves - or alpha blending): the rays see
+    // its holes. The texture's alpha becomes a mask (once per texture and test); the triangles carry where they are on it.
+    struct Cutout
+    {
+        uint64_t texKey = 0;             // the renderer's texture (0: none - the draw is solid for the rays)
+        rhi::Texture *texture = nullptr; // ... itself (RGBA8, the GS's alpha: 128 = opaque)
+        float uvRows[9] = {};            // the vertex program's texture rows (STQ = uv.x * r0 + uv.y * r1 + uv.z * r2)
+        uint16_t texW = 0, texH = 0;     // the texture's size (texels)
+        uint8_t test = 0;                // 0 alpha >= aref, 1 alpha > aref (the alpha test), 2 alpha >= 64 (blended)
+        uint8_t aref = 0;
+        bool fst = false;                // STQ are texels (no divide by Q)
+        bool clampU = false, clampV = false;
+    };
 
     // One piece of the scene for the rays: a mesh (by key; its positions came with meshCreated) or this frame's own
     // vertices (transient: skinned peds), a strip of drawCount vertices, placed by `world`
@@ -68,6 +87,7 @@ namespace rtl
         uint32_t drawCount = 0;
         float world[12] = {};
         bool persistent = false; // static world geometry: kept a while after it leaves the view (off-screen shadows)
+        Cutout cutout;
     };
 
     struct Lights
@@ -132,8 +152,9 @@ namespace rtl
         // null when the device has no compute (supported() turns false)
         static std::unique_ptr<Lighting> create(rhi::Device &device);
 
-        // the renderer's mesh cache, mirrored (positions, and the prelit world's colours: 32-byte vertices, the colour
-        // at 24; CPU): main thread, as the meshes are made / dropped
+        // the renderer's mesh cache, mirrored (positions; the prelit world's colours - 32-byte vertices, the colour at
+        // 24 - and the texture coordinates of native meshes, float3 at 12; CPU): main thread, as the meshes are made /
+        // dropped
         virtual void meshCreated(uint64_t key, uint32_t stride, uint32_t count, const uint8_t *bytes) = 0;
         virtual void meshDeleted(uint64_t key) = 0;
         virtual size_t meshCount() const = 0;

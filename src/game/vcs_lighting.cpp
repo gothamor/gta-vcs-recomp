@@ -10,6 +10,7 @@
 #include "runtime/ps2_hle_survey.h"
 #include "settings/settings.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -31,6 +32,7 @@ namespace vcs::lighting
         constexpr uint32_t kAddLight = 0x0040E1D0u;
         PS2Runtime::RecompiledFunction g_origAddLight = nullptr;
         std::mutex g_mutex;
+        const uint8_t *g_rdram = nullptr;
         std::vector<GSRtLight> g_pending;
         std::atomic<bool> g_any{false};
         int g_log = -1;
@@ -85,8 +87,15 @@ namespace vcs::lighting
         }
     }
 
+    bool offscreenOn()
+    {
+        static const bool on = !(std::getenv("VCS_RT_OFFSCREEN") && std::getenv("VCS_RT_OFFSCREEN")[0] == '0');
+        return on;
+    }
+
     void install(PS2Runtime &runtime)
     {
+        g_rdram = runtime.memory().getRDRAM();
         if ((g_origAddLight = runtime.lookupFunction(kAddLight)))
             runtime.replaceFunction(kAddLight, &addLight);
         else
@@ -95,6 +104,20 @@ namespace vcs::lighting
 
     void flushPointLights()
     {
+        // another area (CGame::currArea 0x489F7C: an interior, outdoors - the save starts in the barracks' interior,
+        // in the same place as the yard outside): the rays drop what they kept from the last
+        if (g_rdram)
+        {
+            uint32_t area;
+            std::memcpy(&area, g_rdram + 0x00489F7Cu, 4);
+            static uint32_t lastArea = ~0u;
+            if (area != lastArea)
+            {
+                if (lastArea != ~0u)
+                    rtl::dropKept();
+                lastArea = area;
+            }
+        }
         if (!g_any.load(std::memory_order_acquire))
             return;
         static thread_local std::vector<GSRtLight> lights;

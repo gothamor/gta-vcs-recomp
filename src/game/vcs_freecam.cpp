@@ -44,6 +44,8 @@ namespace vcs::freecam
 
         std::mutex g_poseMutex;
         Pose g_pose;
+        std::atomic<bool> g_placed{false};
+        float g_place[5] = {}; // x, y, z, yaw, pitch (g_poseMutex)
 
         float rdf(const uint8_t *ram, uint32_t a)
         {
@@ -95,6 +97,23 @@ namespace vcs::freecam
             const float dt = std::clamp(std::chrono::duration<float>(now - g_last).count(), 0.0f, 0.1f);
             g_last = now;
             const input::FreeCamInput in = input::takeFreeCameraInput();
+            if (g_placed.load(std::memory_order_acquire)) // held where the rig put it
+            {
+                {
+                    std::lock_guard<std::mutex> lock(g_poseMutex);
+                    g_x = g_place[0], g_y = g_place[1], g_z = g_place[2], g_yaw = g_place[3], g_pitch = g_place[4];
+                }
+                const float cy = std::cos(g_yaw), sy = std::sin(g_yaw), cp = std::cos(g_pitch), sp = std::sin(g_pitch);
+                const float front[3] = {cp * cy, cp * sy, sp};
+                wrVec(ram, cam + kCamSource, g_x, g_y, g_z);
+                wrVec(ram, cam + kCamFront, front[0], front[1], front[2]);
+                wrVec(ram, cam + kCamUp, -cy * sp, -sy * sp, cp);
+                wrVec(ram, cam + kCamTarget, g_x + front[0], g_y + front[1], g_z + front[2]);
+                wrf(ram, cam + kCamFov, g_fov);
+                std::lock_guard<std::mutex> lock(g_poseMutex);
+                g_pose = {true, g_x, g_y, g_z, g_yaw, g_pitch, g_fov};
+                return;
+            }
 
             g_yaw = std::remainder(g_yaw + in.turn + in.turnRate * kTurnRate * dt, 6.2831855f);
             g_pitch = std::clamp(g_pitch + in.tilt + in.tiltRate * kTurnRate * dt, -kPitchLimit, kPitchLimit);
@@ -153,7 +172,22 @@ namespace vcs::freecam
         g_installed = true;
     }
 
-    bool flying() { return g_installed.load(std::memory_order_relaxed) && trainer::toggle(trainer::FreeCamera) && trainer::ready(); }
+    bool flying()
+    {
+        return g_installed.load(std::memory_order_relaxed) &&
+               ((trainer::toggle(trainer::FreeCamera) && trainer::ready()) || g_placed.load(std::memory_order_acquire));
+    }
+
+    void place(float x, float y, float z, float yaw, float pitch)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_poseMutex);
+            g_place[0] = x, g_place[1] = y, g_place[2] = z, g_place[3] = yaw, g_place[4] = std::clamp(pitch, -kPitchLimit, kPitchLimit);
+        }
+        g_placed.store(true, std::memory_order_release);
+    }
+
+    void unplace() { g_placed.store(false, std::memory_order_release); }
 
     Pose pose()
     {

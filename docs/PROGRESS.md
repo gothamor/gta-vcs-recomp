@@ -1009,6 +1009,12 @@ dropped on uploads (lazy render-target patching).
     5.5 ms (noon) of GPU for all the passes + the G-buffer ~2.5 ms; Shadows & sky Medium 4.1. Checked on D3D11 and
     Vulkan (`rt_check.py --car --debug`). Found on the way (game-internals.md 6p): AddLight's arguments and list, the
     corona table.
+  - **Third delivery** (2026-12-01, "shadows from fences, trees, buildings"): alpha masks - a texture's alpha through
+    the draw's own test as a 128 x 128-bit mask (`cs_mask`), the triangles' texture coordinates in the BVH (64-byte
+    triangles): fences and leaves let light through their holes; the packets the VU culls out of view go to the rays
+    (`GSNativeDraw::rtOnly`); what was seen stays while within reach (45 s) and goes on an area change. No measurable
+    cost. A debug view of what the rays see (9) and the rig's `camera` for fixed views. Tried and left out: making the
+    game send sectors out of view (cost, and not the missing caster; RAY_TRACED_LIGHTING.md "Next").
 
 ## Milestone 9 - Linux (started 2026-10-30)
 
@@ -1169,7 +1175,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_TIMESTEP=N` | independent timing: exactly 1/N s per game frame, unpaced (frame-dependence tests) |
 | `VCS_SKIP_MOVIES=0\|1` | play / skip the intro movies (Display > Skip intro movies); test tools default to 1 |
 | `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view [parts left out]]]` switches it for a run |
-| `VCS_RT_DEBUG=1..8`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays) |
+| `VCS_RT_DEBUG=1..9`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask`, `VCS_RT_OFFSCREEN=0` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce, what the rays see), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha masks), no out-of-view packets for the rays; the rig's `camera x y z yaw pitch` / `camera off` holds the camera for fixed views |
 | `PS2X_MC_BACKUP=0` | no automatic card backup (`<data>/backups/auto-*.zip`) before the game deletes or overwrites a card file |
 | `VCS_MOVIE_LOG=1` | movie playback: sound pushed / queued / played vs the pictures, every second |
 | `VCS_MOVIE_DUMP=<dir>` | before each movie plays, every 30th picture into `<dir>/<MOVIE>_<n>.ppm` (`tools/movie_check.py`) |

@@ -19,16 +19,20 @@ namespace rtl
     static_assert(sizeof(BvhNode) == 32);
     constexpr uint32_t kLeaf = 0x80000000u;
 
-    // 48 bytes: one triangle as Moller-Trumbore takes it (v0, v1 - v0, v2 - v0); v0[3] holds the triangle's colour (the
-    // bits of an RGBA8, the mean of its vertices' colours; 0: none - lit models, peds), for the bounce light; the
-    // other w unused
+    // 64 bytes: one triangle as Moller-Trumbore takes it (v0, v1 - v0, v2 - v0). v0[3] holds the triangle's colour (the
+    // bits of an RGBA8, the mean of its vertices' colours; 0: none - lit models, peds), for the bounce light; e1[3] its
+    // alpha mask (the bits of kCutout*: 0 none - solid), for the shadows of fences and leaves; uv the texture
+    // coordinates of its corners (0..1 over the texture, moved by whole textures to near 0) as half-float pairs
     struct BvhTri
     {
         float v0[4];
         float e1[4];
         float e2[4];
+        uint32_t uv[4]; // corner 0, 1, 2 (u in the low half); [3] unused
     };
-    static_assert(sizeof(BvhTri) == 48);
+    static_assert(sizeof(BvhTri) == 64);
+    // the alpha mask word (e1[3]): the mask tile + 1 (render/shaders/rt.hlsl maskOpen), and how the texture wraps
+    constexpr uint32_t kCutoutTile = 0x00FFFFFFu, kCutoutClampU = 0x40000000u, kCutoutClampV = 0x80000000u;
 
     struct Aabb
     {
@@ -73,11 +77,12 @@ namespace rtl
     void buildBvh(const std::vector<Aabb> &boxes, uint32_t maxLeaf, Bvh &out);
 
     // A triangle strip (the PS2's: n vertices, n - 2 triangles, alternating winding; degenerate ones dropped) as
-    // triangles, from vertices `stride` bytes apart with the position (float3) first: kTriFloats floats each, the three
-    // positions and the bits of the triangle's colour (the mean of `colours`, RGBA8 per vertex; 0 without)
-    constexpr uint32_t kTriFloats = 10;
+    // triangles, from vertices `stride` bytes apart with the position (float3) first: kTriFloats floats each - the three
+    // positions, the bits of the triangle's colour (the mean of `colours`, RGBA8 per vertex; 0 without), the corners'
+    // texture coordinates (from `uvs`, 2 per vertex; 0 without) and the bits of the alpha mask word (`cutout`)
+    constexpr uint32_t kTriFloats = 17;
     void stripTriangles(const uint8_t *vertices, uint32_t stride, uint32_t drawCount, std::vector<float> &tris,
-                        const uint32_t *colours = nullptr);
+                        const uint32_t *colours = nullptr, const float *uvs = nullptr, uint32_t cutout = 0);
 
     // A mesh's BLAS: triangles reordered for the leaves, nodes with relative indices
     struct Blas

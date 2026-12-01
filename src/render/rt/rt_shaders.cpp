@@ -13,6 +13,7 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/rt_temporal_cs.h"
 #include "dxbc/rt_temporal_ms_cs.h"
 #include "dxbc/rt_filter_cs.h"
+#include "dxbc/rt_mask_cs.h"
 #include "dxbc/rt_fullscreen_vs.h"
 #include "dxbc/rt_composite0_ps.h"
 #include "dxbc/rt_composite0_ms_ps.h"
@@ -34,6 +35,7 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/rt_temporal_cs.h"
 #include "spirv/rt_temporal_ms_cs.h"
 #include "spirv/rt_filter_cs.h"
+#include "spirv/rt_mask_cs.h"
 #include "spirv/rt_fullscreen_vs.h"
 #include "spirv/rt_composite0_ps.h"
 #include "spirv/rt_composite0_ms_ps.h"
@@ -55,6 +57,7 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/rt_temporal_cs.h"
 #include "msl/rt_temporal_ms_cs.h"
 #include "msl/rt_filter_cs.h"
+#include "msl/rt_mask_cs.h"
 #include "msl/rt_fullscreen_vs.h"
 #include "msl/rt_composite0_ps.h"
 #include "msl/rt_composite0_ms_ps.h"
@@ -81,6 +84,7 @@ namespace render
     s.temporal[0] = VCS_RT_SHADER(kRtTemporalCS##S);                                                \
     s.temporal[1] = VCS_RT_SHADER(kRtTemporalMsCS##S);                                              \
     s.filter = VCS_RT_SHADER(kRtFilterCS##S);                                                       \
+    s.mask = VCS_RT_SHADER(kRtMaskCS##S);                                                           \
     s.fullscreenVS = VCS_RT_SHADER(kRtFullscreenVS##S);                                             \
     s.composite[0][0] = VCS_RT_SHADER(kRtComposite0PS##S);                                          \
     s.composite[0][1] = VCS_RT_SHADER(kRtComposite0MsPS##S);                                        \

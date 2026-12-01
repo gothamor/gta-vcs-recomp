@@ -92,6 +92,7 @@ struct BvhTri
     float4 v0;
     float4 e1;
     float4 e2;
+    uint4 uv;
 };
 
 struct g_tris
@@ -125,14 +126,20 @@ struct g_lights
     Light _data[1];
 };
 
+struct g_masks
+{
+    uint _data[1];
+};
+
 struct g_exposure
 {
     uint _data[1];
 };
 
-struct g_exposureIn
+struct RtMask
 {
-    uint _data[1];
+    uint4 maskParams;
+    uint4 maskRef;
 };
 
 struct vcs_main_out
@@ -308,7 +315,7 @@ float4 _main(thread const FullOut& i, texture2d_ms<float> g_depth, constant RtFr
     float4 baked = g_baked.read(uint2(int3(p, 0).xy), int3(p, 0).z);
     bool full = ((_75.tune.z > 1.5) && held) && (albedo.w > 0.75);
     uint v = _75.params.w;
-    if (v == 1u)
+    if ((v == 1u) || (v == 9u))
     {
         return float4(vis.xxx, 1.0);
     }

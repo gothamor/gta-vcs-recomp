@@ -36,6 +36,9 @@ struct GSNativeDraw
     // the ray-traced lighting's G-buffer replay only (a packet drawn another way: the C++ clipper's kicks): not drawn,
     // PRIM not written
     bool gbufferOnly = false;
+    // the ray-traced lighting's scene only (a packet the VU would cull: out of view, so it still casts shadows): recorded
+    // with its GS state, not drawn, not replayed, PRIM not written
+    bool rtOnly = false;
 };
 
 // [gta-recomp] A light for the ray-traced lighting (docs/RAY_TRACED_LIGHTING.md), as a game's light list has it

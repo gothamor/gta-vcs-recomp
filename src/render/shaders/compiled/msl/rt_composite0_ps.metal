@@ -92,6 +92,7 @@ struct BvhTri
     float4 v0;
     float4 e1;
     float4 e2;
+    uint4 uv;
 };
 
 struct g_tris
@@ -125,14 +126,20 @@ struct g_lights
     Light _data[1];
 };
 
+struct g_masks
+{
+    uint _data[1];
+};
+
 struct g_exposure
 {
     uint _data[1];
 };
 
-struct g_exposureIn
+struct RtMask
 {
-    uint _data[1];
+    uint4 maskParams;
+    uint4 maskRef;
 };
 
 struct vcs_main_out

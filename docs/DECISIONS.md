@@ -1619,3 +1619,20 @@ The user chose "Start next phase" after the first delivery's report. Choices mad
 - **Peds one BLAS each** by a fast Morton-order builder: per packet was ~1000 builds a frame in a crowd; one SAH BLAS
   over all of them cost 20 ms and every ray entered its street-wide box.
 - **Rejected after measuring**: traversal stacks in group-shared memory (25 % slower on the 1080 Ti).
+
+## 2026-12-01 - Ray-traced lighting, third delivery: shadows through fences and leaves, casters out of view (Claude's)
+
+The user asked to improve the shadows "especially from fences, trees, buildings and any other objects".
+- **Alpha masks baked on the GPU** from the renderer's own textures, as bits (128 x 128 a texture, 2048 tiles): no
+  image-format questions on any backend (a structured buffer), no CPU copy of the textures, the draw's own alpha test
+  applied. The triangles carry half-float texture coordinates (a BVH triangle grew from 48 to 64 bytes: no measurable
+  cost). Blended draws count as solid where alpha >= 64 (half of the GS's opaque 128). A mask only ever comes in for a
+  mesh: the PS2's two-pass alpha draws the same mesh with a failing test too.
+- **Out-of-view packets for the rays only** (`GSNativeDraw::rtOnly`, a runtime change): cheap, and they fill in the off-
+  screen parts of every sector the game sends.
+- **Kept while within reach** (45 s, pool under three quarters) instead of 10 s; everything dropped on an area change.
+- **Not done: making the game send sectors it culls.** Answering the world walk's sphere test and the sector box test
+  "visible" within reach at their call sites only (return addresses; the spawners also ask IsSphereVisible) sent ~20
+  more sectors a frame, cost up to 4 ms a frame, and still did not bring the one caster checked (a hotel on Ocean
+  Drive) from behind. Left out until understood (RAY_TRACED_LIGHTING.md "Next").
+- **Fixed views for checks**: the rig's `camera` holds the trainer's free camera at a pose.

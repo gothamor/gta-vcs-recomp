@@ -33,7 +33,7 @@ cbuffer RtFrame : register(b0) // render/rt/rt_lighting.cpp FrameConstants
     float4 tune2;            // x history samples (sun), y history samples (sky), z filter step, w ray bias
     uint4 lightInfo;         // x lights, y lights with a shadow ray per pixel, z bounce rays on, w: bits 0-7 the bounce
                              // block (one traced pixel of each n x n a frame), bits 8+ parts left out (VCS_RT_ABLATE: 1
-                             // the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce)
+                             // the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 fewer bounce rays, 32 the alpha masks)
     float4 tune3;            // x bounce ray length, y bounce strength, z history samples (lamps), w history (bounce)
     float4 tune4;            // x the largest filter step for sun / sky / lamps (bounce: every step), yzw unused
 };
@@ -46,11 +46,12 @@ struct BvhNode
     float3 bmax;
     uint b;
 };
-struct BvhTri
+struct BvhTri // render/rt/rt_bvh.h
 {
     float4 v0; // w: the bits of the triangle's colour (RGBA8; 0 none)
-    float4 e1;
+    float4 e1; // w: the bits of its alpha mask word (0 solid; maskOpen)
     float4 e2;
+    uint4 uv;  // xyz: its corners' texture coordinates (two half floats each, u low)
 };
 struct Instance // render/rt/rt_lighting.cpp GpuInstance
 {
@@ -70,6 +71,7 @@ StructuredBuffer<BvhTri> g_tris : register(t9);
 StructuredBuffer<Instance> g_insts : register(t10);
 StructuredBuffer<BvhNode> g_tlas : register(t11);
 StructuredBuffer<Light> g_lights : register(t12);
+StructuredBuffer<uint> g_masks : register(t13); // the alpha masks: 128 x 128 bits a tile (cs_mask)
 
 static const uint kLeaf = 0x80000000u;
 static const uint kNone = 0xFFFFFFFFu;
@@ -106,8 +108,8 @@ float slabT(float3 bmin, float3 bmax, float3 o, float3 inv, float tmax)
     return t0 <= t1 ? t0 : kFar;
 }
 
-// Moller-Trumbore: t of the hit, or -1
-float triT(BvhTri t, float3 o, float3 d)
+// Moller-Trumbore: (t, u, v) of the hit, t = -1 for none
+float3 triHit(BvhTri t, float3 o, float3 d)
 {
     const float3 p = cross(d, t.e2.xyz);
     const float det = dot(t.e1.xyz, p);
@@ -122,13 +124,30 @@ float triT(BvhTri t, float3 o, float3 d)
     const float v = dot(d, q) * inv;
     if (v < 0.0 || u + v > 1.0)
         return -1.0;
-    return dot(t.e2.xyz, q) * inv;
+    return float3(dot(t.e2.xyz, q) * inv, u, v);
+}
+
+// Is the hit at (u, v) on the triangle in a hole of its texture (its alpha mask: fences, leaves)?
+bool maskOpen(BvhTri t, float u, float v)
+{
+    const uint word = asuint(t.e1.w);
+    if (word == 0u || (lightInfo.w & 0x2000u) != 0u) // (VCS_RT_ABLATE 32: solid)
+        return false;
+    const float2 c0 = float2(f16tof32(t.uv.x), f16tof32(t.uv.x >> 16));
+    const float2 c1 = float2(f16tof32(t.uv.y), f16tof32(t.uv.y >> 16));
+    const float2 c2 = float2(f16tof32(t.uv.z), f16tof32(t.uv.z >> 16));
+    float2 uv = c0 * (1.0 - u - v) + c1 * u + c2 * v;
+    uv.x = (word & 0x40000000u) != 0u ? saturate(uv.x) : frac(uv.x);
+    uv.y = (word & 0x80000000u) != 0u ? saturate(uv.y) : frac(uv.y);
+    const uint2 texel = min(uint2(uv * 128.0), uint2(127u, 127u));
+    const uint tile = (word & 0x00FFFFFFu) - 1u;
+    return ((g_masks[tile * 512u + texel.y * 4u + (texel.x >> 5)] >> (texel.x & 31u)) & 1u) == 0u;
 }
 
 bool hitTri(BvhTri t, float3 o, float3 d, float tmax)
 {
-    const float h = triT(t, o, d);
-    return h > 1e-5 && h < tmax;
+    const float3 h = triHit(t, o, d);
+    return h.x > 1e-5 && h.x < tmax && !maskOpen(t, h.y, h.z);
 }
 
 float3 safeInv(float3 d)
@@ -255,10 +274,11 @@ void blasClosest(uint root, float3 o, float3 d, inout float tBest, inout uint tr
             const uint count = n.b & ~kLeaf;
             [loop] for (uint i = 0; i < count; ++i)
             {
-                const float t = triT(g_tris[n.a + i], o, d);
-                if (t > 1e-5 && t < tBest)
+                const BvhTri tri = g_tris[n.a + i];
+                const float3 h = triHit(tri, o, d);
+                if (h.x > 1e-5 && h.x < tBest && !maskOpen(tri, h.y, h.z))
                 {
-                    tBest = t;
+                    tBest = h.x;
                     triBest = n.a + i;
                 }
             }
@@ -613,6 +633,18 @@ void traceAt(uint2 id, inout float expB, inout float expL)
         expB = dot(g_baked.Load(int3(p, 0)).rgb * 255.0, kLuma);
         expL = dot(0.5 * (ambient.rgb + sunColour.rgb * nl), kLuma);
     }
+    if (params.w == 9u)
+    {
+        // debug view 9, what the rays see: a ray from the camera to the surface - white where it hits that surface,
+        // grey where something of the rays' scene is in front, black where it finds nothing there (not in the scene, or
+        // in a hole of its alpha mask)
+        const Hit h = closest(camera.xyz, s.pos - camera.xyz, 1.0 + 0.5 / max(s.dist, 1.0));
+        const float seen = h.tri == kNone ? 0.0 : h.t > 1.0 - 0.3 / max(s.dist, 1.0) ? 1.0 : 0.5;
+        g_traced[id] = float4(seen, 1.0, s.dist, 1.0);
+        g_tracedLocal[id] = 0.0;
+        g_tracedBounce[id] = float4(-1.0, 0.0, 0.0, 0.0);
+        return;
+    }
     const float bias = tune2.w * (1.0 + s.dist * 0.01);
     const float3 origin = s.pos + s.nrm * bias;
     // the sun / moon: a direction inside its cone (soft edges)
@@ -683,6 +715,37 @@ void cs_bounce(uint3 id : SV_DispatchThreadID)
     const Hit h = closest(origin, dir, tune3.x);
     const float3 bounce = h.tri != kNone ? bounceFrom(h, origin, dir, t) : 0.0;
     g_tracedBounce[t] = float4(bounce, octEncode(s.nrm).y);
+}
+
+// ---- cs_mask: a texture's alpha as a mask tile (render/rt/rt_lighting.cpp bakeMasks) -------------------------------
+// 128 x 128 bits over the whole texture, a bit set where the draw's alpha test passes (alpha >= / > AREF; blended
+// draws: alpha >= 64, half of the GS's opaque 128). One thread per 32 bits.
+cbuffer RtMask : register(b1)
+{
+    uint4 maskParams; // x the tile, y z the texture's size, w the test (0 >=, 1 >, 2 blended)
+    uint4 maskRef;    // x AREF
+};
+Texture2D<float4> g_maskTexture : register(t0);
+RWStructuredBuffer<uint> g_maskOut : register(u4);
+
+[numthreads(64, 1, 1)]
+void cs_mask(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= 512u)
+        return;
+    const uint y = id.x / 4u, x0 = (id.x % 4u) * 32u;
+    const int2 size = int2(max(maskParams.yz, uint2(1u, 1u)));
+    uint bits = 0u;
+    [loop] for (uint b = 0u; b < 32u; ++b)
+    {
+        const int2 t = min(int2((float2(x0 + b, y) + 0.5) / 128.0 * float2(size)), size - 1);
+        const float a = floor(g_maskTexture.Load(int3(t, 0)).a * 255.0 + 0.5);
+        const float r = float(maskRef.x);
+        const bool solid = maskParams.w == 0u ? a >= r : maskParams.w == 1u ? a > r : a >= 64.0;
+        if (solid)
+            bits |= 1u << b;
+    }
+    g_maskOut[maskParams.x * 512u + id.x] = bits;
 }
 
 // ---- cs_temporal: this frame's rays with the reprojected history ----------------------------------------------------
@@ -912,9 +975,9 @@ float4 ps_composite(FullOut i) : SV_Target0
     const bool full = tune.z > 1.5 && held && albedo.a > 0.75;
 #if COMPOSITE == 3
     // debug views (VCS_RT_DEBUG): 1 sun, 2 sky, 3 normal, 4 albedo, 5 baked light, 6 G-buffer held (green) / not (red),
-    // 7 the lamps' light, 8 the bounce (light units / 128)
+    // 7 the lamps' light, 8 the bounce (light units / 128), 9 what the rays see (traceAt)
     const uint v = params.w;
-    if (v == 1u) return float4(vis.xxx, 1.0);
+    if (v == 1u || v == 9u) return float4(vis.xxx, 1.0);
     if (v == 2u) return float4(vis.yyy, 1.0);
     if (v == 3u) return float4(n * 0.5 + 0.5, 1.0);
     if (v == 4u) return float4(albedo.rgb, 1.0);

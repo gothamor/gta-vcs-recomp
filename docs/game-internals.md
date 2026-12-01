@@ -1822,6 +1822,21 @@ before the GS: there is no per-pixel lighting anywhere.
     the effect's bytes / 256 x the time cycle's `+0x3300` of `*0x486838` (0 by day: lamps go dark), and registers a
     corona (`FUN_0027DD80`). So a street lamp's light exists for the game only while the lamp is processed and within
     22 m; the ray-traced lighting hooks AddLight and takes every call, before the 22 m test.
+  - **Sector culling, from the ray-traced lighting's side** (2026-12-01): the world walk `FUN_0023E748` (and the
+    translucent-sector queue `FUN_0023E548`) tests each sector entry's bounding sphere with `CCamera::IsSphereVisible`
+    (`FUN_003816F8(cam 0x6F44D0, centre, camera matrix 0x6F4F70, radius f12)`; returns to `0x23F4A0`, `0x23F5B4`,
+    `0x23F940`, `0x23FADC`, `0x240014`, `0x23E61C`) before it calls the sector draw `FUN_00240ED8`; the centre and
+    radius are half floats in the entry (+2..+0xA), relative to the current world cell like the draws (a sector 53 m
+    from the camera read 1650 m off as map coordinates). `FUN_00240ED8` sets the sector's matrix with `FUN_002F55B0`
+    (which keeps the matrix pointer at `0x4882B8`) and tests the unit box with `FUN_002F7528(box, 1)` (box: two float4,
+    min / max, through the current matrix; 0 culled, 1 inside, 2 partly; returns to `0x240FC0`); "partly" draws through
+    `FUN_002409C8(.., 1)`, which tests each part's box the same way (returns to `0x240B38`) and turns the VU's clip
+    test on for it (`FUN_002F5E30(result == 2)`). The sector draw and the queue return early when the packet buffer
+    (`FUN_00476770(0x520F90)`, 0xE6670 units) has less than 0x12C00 left - peak use 25 000-51 000 in the city. Packets
+    the VU then culls: ~12 % of world packets (27 000 of 230 000 per 10 s on Ocean Drive).
+  - **The barracks' interior stands where Fort Baxter's yard is**: a save there starts in area 2 (the interior) and the
+    rig's teleport switches to area 0; geometry kept from the interior shaded the yard for the rays until they dropped
+    what they kept on an area change (`CGame::currArea` `0x489F7C`).
   - **Coronas** (CCoronas::Update `FUN_0027C308`, CRegisteredCorona::Update `FUN_0027BFF8`): 56 slots of 0x90 at
     `0x512560`. +0x10 position, +0x20 id (0 = free), +0x2C size, +0x34 draw distance, +0x40..+0x42 colour bytes, +0x43
     the wanted intensity, +0x44 the current one (faded by step x 15 a frame), +0x45 registered this frame, +0x48 flags
