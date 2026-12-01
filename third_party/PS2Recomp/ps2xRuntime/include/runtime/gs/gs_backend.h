@@ -39,6 +39,16 @@ struct GSNativeDraw
     // the ray-traced lighting's scene only (a packet the VU would cull: out of view, so it still casts shadows): recorded
     // with its GS state, not drawn, not replayed, PRIM not written
     bool rtOnly = false;
+    // [gta-recomp] SubmitRtGeometry: a world packet a game's handler rebuilt from the game's own world list - one the game
+    // did not draw (behind the camera, never in view). Same mesh (key and vertex layout) as when it is drawn natively, so
+    // the two are one; its texture named by the raster's guest address (0: none) and the vertex program's texture rows
+    // (STQ = uv.x * r0 + uv.y * r1 + uv.z * r2), for the rays to see its holes. rtDrop: no mesh - the static object at
+    // `world` goes (an entry the game hid: a level of detail swapped)
+    bool rtFed = false, rtDrop = false;
+    uint32_t rtRaster = 0;
+    uint16_t rtTexW = 0, rtTexH = 0;
+    float rtUvRows[9] = {};
+    bool rtClampU = false, rtClampV = false;
 };
 
 // [gta-recomp] A light for the ray-traced lighting (docs/RAY_TRACED_LIGHTING.md), as a game's light list has it

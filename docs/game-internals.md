@@ -1826,14 +1826,45 @@ before the GS: there is no per-pixel lighting anywhere.
     translucent-sector queue `FUN_0023E548`) tests each sector entry's bounding sphere with `CCamera::IsSphereVisible`
     (`FUN_003816F8(cam 0x6F44D0, centre, camera matrix 0x6F4F70, radius f12)`; returns to `0x23F4A0`, `0x23F5B4`,
     `0x23F940`, `0x23FADC`, `0x240014`, `0x23E61C`) before it calls the sector draw `FUN_00240ED8`; the centre and
-    radius are half floats in the entry (+2..+0xA), relative to the current world cell like the draws (a sector 53 m
-    from the camera read 1650 m off as map coordinates). `FUN_00240ED8` sets the sector's matrix with `FUN_002F55B0`
+    radius are half floats in the entry (+4..+0xA, in the map's coordinates - an earlier reading from +2 took the
+    resource number for x and put a sector 1650 m off; corrected 2026-12-01, see "The world's list" below). `FUN_00240ED8` sets the sector's matrix with `FUN_002F55B0`
     (which keeps the matrix pointer at `0x4882B8`) and tests the unit box with `FUN_002F7528(box, 1)` (box: two float4,
     min / max, through the current matrix; 0 culled, 1 inside, 2 partly; returns to `0x240FC0`); "partly" draws through
     `FUN_002409C8(.., 1)`, which tests each part's box the same way (returns to `0x240B38`) and turns the VU's clip
     test on for it (`FUN_002F5E30(result == 2)`). The sector draw and the queue return early when the packet buffer
     (`FUN_00476770(0x520F90)`, 0xE6670 units) has less than 0x12C00 left - peak use 25 000-51 000 in the city. Packets
     the VU then culls: ~12 % of world packets (27 000 of 230 000 per 10 s on Ocean Drive).
+  - **The world's list, read directly** (2026-12-01, for the ray-traced lighting's world feed `src/game/vcs_rt_world.cpp`;
+    found by decompiling the walk `FUN_0023E748`, the entry draw `FUN_00240ED8` and the sector draw `FUN_002409C8`, then
+    a probe that dumped the current cell's list and logged each entry draw and world packet). The current cell
+    (`level + 0x248`) has its draw lists at `*(cell + 0x20) + 8`: nine pointers bounding eight groups of 0x50-byte
+    entries - groups 0-3 drawn in the walk's first pass, 4-5 in the second, 6-7 queued for the translucent pass
+    (`FUN_0023E548`); a city cell (22, 12) had 698 (43 / 25 / 449 / 16 / 46 / 0 / 74 / 45), 74 of them hidden, ~95 within
+    160 m of the camera. An entry: `+0` id (bit 15 hidden - the walk skips it; ids below 0x20 are moving parts whose
+    matrices the walk's first loop rewrites every frame from slots at `level + 0x5E0 + id * 0xD0`), `+2` a resource
+    number (`**(level + 0x1C) + n * 0xC`: +0 the resource, +4 its cached packets), `+4..+0xA` the bounding sphere as
+    half floats **in the map's coordinates** (centre, radius; half -> float is `FUN_00471E20`: exponent + 0x70, no
+    denormals), `+0xC` an optional matrix pointer, `+0x10` the 4 x 4 matrix (rows; translation relative to the current
+    cell's origin, scale per axis, e.g. 128 / 128 / 4). `FUN_002F55B0` copies that matrix to the RSL object matrix
+    `0x520860` (`FUN_001AA998(0x520860, m)`), so the world draws' VU 0-3 are exactly it. Each draw folds the world
+    program's position scale / offset (VU 42 / 43: 3.0518e-05 and 1.5259e-05 per axis, w 1 - the 16-bit positions to
+    about -1..1) into it. One entry of radius 1778 (13 m below the sea, 129 parts) is the level's far model; it is drawn
+    too. Besides the list, a dynamic one: per group a chain of 16-byte nodes from `level + 0x32A4` (nodes at
+    `level + 0x1FE4`: +6 the resource number, +8 a matrix pointer), drawn by `FUN_00241A88` with no sphere test.
+  - **A geometry resource** (what `FUN_002409C8` draws): `+0` the part count, `+2` the data's offset from `+4`, parts from
+    `+4`, 0x18 bytes each - `+0` a word (`>> 5`: the qwc of the part's block, which `FUN_002F7EB0` REFs; bit 0 a depth
+    bias), `+4` the material (a resource number: the texture - `+8` its pixels (the raster), `+0xC` log2 width (bits
+    0-5), log2 height (6-11), bits per pixel (12-17: 8 -> T8, else T4), mip count (20-23), clamp u / v (bits 18 / 19);
+    `+4` & 0x0F000000: a scrolling texture, `FUN_002407B8`), `+6` / `+8` the texture scale as half floats (doubled;
+    `FUN_0023C728` makes the texture matrix for VU 44-46: rows (su, 0, 0), (0, sv, 0), (-floor(su / 2), -floor(sv / 2),
+    1), offsets 0 where clamped - `FUN_0044A1E8` is floorf), `+0xA` a flag word, `+0xC..+0x16` the part's box (shorts x
+    2^-15, through the entry's matrix: the per-part box test). The blocks follow one another from the data offset. Every
+    packet in one is the same VIF sequence (seen over a cell's geometries): `UNPACK V4-32 x1 -> 0` (header: count in z,
+    `0x8000 | count` in w), `STMASK 0x40404040` (w from ROW), `STROW 0`, `UNPACK V3-16 x n -> 1` (signed positions),
+    `STMASK 0x50505050`, `STROW (0, 0, 255, 0)`, `UNPACK V2-8 usn x n -> 0x48` (texture coordinates, z 255), `UNPACK
+    V4-5 x n -> 0x8F` (colours: each 5-bit channel << 3, alpha bit << 7), `MSCAL 6` (the world program 0x0030), all
+    TOP-relative. Nothing depends on what VU memory held before (STMOD is 0: the colours' blue would carry ROW's 255
+    otherwise), so a packet can be rebuilt from memory exactly as the native draw sees it - its mesh key included.
   - **The barracks' interior stands where Fort Baxter's yard is**: a save there starts in area 2 (the interior) and the
     rig's teleport switches to area 0; geometry kept from the interior shaded the yard for the rays until they dropped
     what they kept on an area change (`CGame::currArea` `0x489F7C`).

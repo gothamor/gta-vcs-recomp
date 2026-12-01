@@ -17,6 +17,7 @@
 #include "debug/rsl_shadow.h"
 #include "game/vcs_hle_world.h"
 #include "game/vcs_lighting.h"
+#include "game/vcs_rt_world.h"
 #include "render/rt/rt_lighting.h"
 
 #include <algorithm>
@@ -87,11 +88,8 @@ namespace
     }
 
     // rows r0..r3 folded with scale s / offset o exactly as the VU does (MULAx/MADDAy/MADDAz/MADDw, then MULx/y/z)
-    void foldMatrix(const uint8_t *vu, uint32_t firstRow, Vec4 m[4])
+    void foldRows(Vec4 m[4], const Vec4 &s, const Vec4 &o)
     {
-        for (int i = 0; i < 4; ++i)
-            m[i] = loadF(vu, firstRow + i);
-        const Vec4 s = loadF(vu, 42), o = loadF(vu, 43);
         Vec4 r3;
         for (int c = 0; c < 4; ++c)
         {
@@ -107,6 +105,14 @@ namespace
             m[1].v[c] *= s.v[1];
             m[2].v[c] *= s.v[2];
         }
+    }
+
+    // rows firstRow.. of VU memory folded with the position scale / offset (VU 42 / 43)
+    void foldMatrix(const uint8_t *vu, uint32_t firstRow, Vec4 m[4])
+    {
+        for (int i = 0; i < 4; ++i)
+            m[i] = loadF(vu, firstRow + i);
+        foldRows(m, loadF(vu, 42), loadF(vu, 43));
     }
 
     Vec4 transform(const Vec4 m[4], const Vec4 &p) // ACC = r0*x + r1*y + r2*z; r3*1 + ACC
@@ -1989,6 +1995,7 @@ namespace
     void rtWorld(GSNativeDraw &d, const uint8_t *vu, bool fold)
     {
         vcs::lighting::flushPointLights(); // the lights the game added since, into this frame (game/vcs_lighting.h)
+        vcs::rtworld::flush();             // the world entries fed since (game/vcs_rt_world.h)
         Vec4 m[4];
         if (fold)
             foldMatrix(vu, 0, m);
@@ -2245,6 +2252,20 @@ namespace
             putRow(k + 44 + r * 4, cm[r]);
         d.constantCount = 60;
         rtWorld(d, vu, true);
+        if (d.hasWorld && rtl::recording())
+        {
+            // the position scale / offset for the world feed's matrices (game/vcs_rt_world.h), when they change
+            static thread_local uint8_t last[32] = {};
+            if (std::memcmp(last, vu + 42u * 16u, 32) != 0)
+            {
+                std::memcpy(last, vu + 42u * 16u, 32);
+                const Vec4 s = loadF(vu, 42), o = loadF(vu, 43);
+                vcs::rtworld::noteScaleOffset(s.v, o.v);
+            }
+            static const bool rtLog = std::getenv("VCS_RT_LOG") && std::atoi(std::getenv("VCS_RT_LOG")) > 0;
+            if (rtLog)
+                vcs::rtworld::noteDrawn(d.meshKey, d.world, d.vertices, d.vertexCount * 32u);
+        }
 
         // the kick's GIFtag (49, the unclipped path's) carries PRIM
         const IVec4 tag = loadI(vu, 49);
@@ -3152,3 +3173,33 @@ namespace
 void vcs::hleworld::setMeshCapture(WorldMesh *capture) { t_meshCapture = capture; }
 void vcs::hleworld::setMeshHint(const WorldMesh *hint) { t_meshHint = hint; }
 void vcs::hleworld::setRdram(uint8_t *rdram) { g_rdram = rdram; }
+
+uint64_t vcs::hleworld::worldMeshKey(const int32_t (*pos)[4], const int32_t (*uv)[4], const int32_t (*col)[4], uint32_t count)
+{
+    // as drawNative: the three streams' qwords, each from its own base
+    uint64_t key = 0xCBF29CE484222325ull ^ count;
+    key = hashQwords(reinterpret_cast<const uint8_t *>(pos), 0, count, key);
+    key = hashQwords(reinterpret_cast<const uint8_t *>(uv), 0, count, key);
+    key = hashQwords(reinterpret_cast<const uint8_t *>(col), 0, count, key);
+    return key;
+}
+
+bool vcs::hleworld::worldMatrix(const float rows[16], const float scale[4], const float offset[4], float out[12])
+{
+    // as rtWorld(fold): the rows folded as the VU folds them, then the cell's origin added
+    Vec4 m[4], s, o;
+    for (int r = 0; r < 4; ++r)
+        std::memcpy(m[r].v, rows + r * 4, 16);
+    std::memcpy(s.v, scale, 16);
+    std::memcpy(o.v, offset, 16);
+    foldRows(m, s, o);
+    for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 3; ++k)
+            out[r * 3 + k] = m[r].v[k];
+    float origin[3];
+    if (!worldOrigin(origin))
+        return false;
+    for (int k = 0; k < 3; ++k)
+        out[9 + k] += origin[k];
+    return true;
+}

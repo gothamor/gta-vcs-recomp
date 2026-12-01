@@ -752,9 +752,11 @@ namespace rtl
                                 inReach += o.nodeAt != ~0u && distanceTo(worldBounds(o.bounds, o.world)) < preset(quality()).radius ? 1u : 0u;
                             }
                             std::fprintf(stderr, "[rt] objects: %zu built (%zu within reach), %zu waiting for a (re)build; %u builds done, %u "
-                                                 "submitted since\n",
-                                         built, inReach, stale, m_statObjects, m_statSubmits);
+                                                 "submitted since; %.1f fed packets a frame, %llu objects dropped (hidden)\n",
+                                         built, inReach, stale, m_statObjects, m_statSubmits, double(m_statFed) / double(m_statFrames),
+                                         static_cast<unsigned long long>(m_statFedDrops));
                             m_statObjects = m_statSubmits = 0;
+                            m_statFed = m_statFedDrops = 0;
                         }
                         m_statScene = m_statTotal = 0.0;
                         m_statFrames = 0;
@@ -1227,6 +1229,23 @@ namespace rtl
                 const auto tTransient = Clock::now();
                 for (const Instance &in : view.instances)
                 {
+                    if (in.drop) // an entry the game hid (a level of detail swapped): its object goes
+                    {
+                        auto it = m_objects.find(matrixKey(in.world));
+                        if (it != m_objects.end() && !it->second.building)
+                        {
+                            freeSlots(it->second.nodeAt, it->second.nodeCount, it->second.triAt, it->second.triCount);
+                            m_objects.erase(it);
+                            ++m_statFedDrops;
+                        }
+                        continue;
+                    }
+                    if (in.fed && (ablate() & 128)) // (checking the feed: its packets left out)
+                        continue;
+                    if (in.fed)
+                        ++m_statFed;
+                    else if (in.persistent && (ablate() & 64)) // (checking the feed: the drawn world left out)
+                        continue;
                     if (!in.meshKey)
                     {
                         if (!in.vertices || in.stride < 12)
@@ -1277,9 +1296,11 @@ namespace rtl
                             std::memcpy(o.world, in.world, sizeof(o.world));
                         o.seen = now;
                         const uint64_t mk = in.meshKey ^ (static_cast<uint64_t>(in.drawCount) << 52);
-                        const uint32_t word = maskWord(in.cutout);
                         auto [member, fresh] = o.members.try_emplace(mk, Object::Member{in.meshKey, in.drawCount});
-                        if (word && member->second.cutoutWord != word) // a mask comes in (never goes: see ensureBlas)
+                        // a mask comes in (never goes: see ensureBlas); a fed packet's (its texture's alpha, the world's
+                        // usual test) only while the member has none - a draw's own test wins
+                        const uint32_t word = !in.fed || member->second.cutoutWord == 0 ? maskWord(in.cutout) : 0u;
+                        if (word && member->second.cutoutWord != word)
                         {
                             member->second.cutoutWord = word;
                             member->second.cutout = in.cutout;
@@ -1553,6 +1574,7 @@ namespace rtl
             std::vector<TransientGroup> m_transientGroups; // this frame's: the first m_transientUsed
             size_t m_transientUsed = 0;
             uint64_t m_statTransientGroups = 0;
+            uint64_t m_statFed = 0, m_statFedDrops = 0; // packets rebuilt from the game's world list; objects it hid
             uint64_t m_statTransientPackets = 0, m_statTransientTris = 0;
             double m_statTransientMs = 0.0, m_statTransientBuildMs = 0.0;
             int m_historyIndex = 0;

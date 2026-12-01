@@ -50,7 +50,7 @@ namespace rtl
     int debugView();
     // parts left out, for measuring (VCS_RT_ABLATE): 1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce
     // hit's lamps, 8 the bounce, 16 a quarter of the bounce rays (one pixel of each 8 x 8 a frame), 32 the alpha masks
-    // (all solid)
+    // (all solid), 64 the drawn world (only the world feed's packets: checking it, game/vcs_rt_world.h)
     void setAblate(int mask);
     int ablate();
     // the camera position the last relight worked out (the game's world coordinates as the draws give them)
@@ -87,6 +87,10 @@ namespace rtl
         uint32_t drawCount = 0;
         float world[12] = {};
         bool persistent = false; // static world geometry: kept a while after it leaves the view (off-screen shadows)
+        // rebuilt from the game's world list (not drawn: behind the camera, never in view; game/vcs_rt_world.cpp) - the
+        // same mesh as a drawn one, so the two are one member of their object; its mask counts only until a draw's comes.
+        // drop: no mesh - the static object at `world` goes (the game hid that entry)
+        bool fed = false, drop = false;
         Cutout cutout;
     };
 

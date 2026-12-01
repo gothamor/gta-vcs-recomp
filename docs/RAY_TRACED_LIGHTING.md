@@ -7,8 +7,10 @@ D3D11 (feature level 11_0), Vulkan 1.3 and Metal (Apple Silicon) run the same HL
 Status (2026-12-01): **sun / moon shadows and sky occlusion** in both modes (first delivery, 2026-11-30); in Full also
 **the game's lamps** (street lamps, headlights, tail lights) as ray-traced lights with shadows, **one bounce** of light
 and the game's own brightness kept (second delivery); in both modes **shadows through the holes of fences and leaves**
-(alpha masks), the packets the VU culls out of view and what was seen kept while within reach (third, 2026-12-01). Not
-yet: casters behind the camera the game never sent, a variance-guided denoiser. See "Next" at the end.
+(alpha masks), the packets the VU culls out of view and what was seen kept while within reach (third, 2026-12-01); and
+**the loaded world within reach whether the game drew it or not** - read from the game's own world list, so a building
+behind the camera after a teleport casts its shadow (the world feed, 2026-12-01). Not yet: a variance-guided denoiser.
+See "Next" at the end.
 
 | Setting (vcs.ini key, environment) | Values | Default |
 |---|---|---|
@@ -24,7 +26,9 @@ where it hits that surface, grey where something of the rays' scene is in front,
 peds' BLASes and CPU cost every 5 s), `VCS_RT_POOL_MB` (BVH pool, default 96), `VCS_RT_LIGHTLOG=1` (the game's light
 block as it changes, game-internals.md 6p), `VCS_RT_ABLATE=mask` (parts left out, for measuring: 1 the lamps' shadow
 rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha
-masks - all solid; the rig's `rt <mode> <quality> <view> <mask>` sets it for a run). The rig's `camera <x> <y> <z>
+masks - all solid, 64 the drawn world - only the world feed's packets, 128 the world feed's packets; the rig's `rt <mode>
+<quality> <view> <mask>` sets it for a run - set 64 / 128 from the start, `VCS_RT_ABLATE`, or objects built before stay),
+`VCS_RT_WORLD=0` (no world feed: only what the game draws). The rig's `camera <x> <y> <z>
 <yaw> <pitch>` / `camera off` holds the camera at a pose (the trainer's free camera, `vcs::freecam::place`) for fixed
 views to compare.
 
@@ -96,7 +100,17 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
    3 m of the first - are one BLAS, built every frame by a fast builder (Morton order, halves; `buildBlasFast`) into the
    pool's tail, within 30 / 40 / 60 / 60 m by quality. (A BLAS per packet was ~1000 SAH builds a frame in a crowd, 13 ms
    of CPU; one SAH BLAS over all the peds 20 ms, and a box over the whole street that every ray entered; a BLAS per ped
-   with the fast builder: ~1.4 ms for 20 000 triangles.) A TLAS over it all every frame. The draws' matrices are relative
+   with the fast builder: ~1.4 ms for 20 000 triangles.) **The world feed** (`src/game/vcs_rt_world.cpp`): the game
+   draws an entry of the current cell's world list - a geometry resource and its matrix - only when its sphere is in
+   view, so a building behind the camera that was never on screen sent nothing. A before-hook on the world walk goes
+   through that list itself every frame (~700 entries, ~100 within reach at Medium) and, for each entry within the
+   rays' reach + 60 m, rebuilds its packets from the game's memory - the world blocks' VIF streams decoded into VU
+   qwords exactly as the native draw sees them (game-internals.md 6p), so the same mesh key and vertices - with the
+   entry's matrix folded as the draw folds it, its texture (by the raster's address: `gsHwTextureForRaster`) and
+   texture rows. They go to the renderer as geometry for the rays only (`GSNativeDraw::rtFed`), each entry again every
+   4 s while within reach; a fed packet and the drawn one are one member of their object (the drawn one's mask is
+   kept). Fed meshes get no vertex buffer until the game draws them. An entry the game hides (a level of detail
+   swapped) drops what was fed of it. A TLAS over it all every frame. The draws' matrices are relative
    to the world cell the streaming follows (game-internals.md 6p): the handler adds the cell's origin, so all of this is
    in the map's own coordinates.
 6. **Rays** (`cs_trace`, one thread per traced pixel): the surface from the scene's depth (`pixelToWorld`, the camera
@@ -155,9 +169,11 @@ light block (lit models) ───┘           (frame copy / bloom), or the fra
 
 ## What the rays see
 
-What the game drew near the camera, and what it sent and the VU culled; kept as point 5 says. A building behind the
-camera that was never on screen - after a teleport, say - casts no shadow until it has been: the game sends no packets
-for a sector out of view (its world walk tests each sector's sphere first; see "Next"). Fences, leaves and other
+The world the game has loaded within reach - its cell's world list, drawn or not (the world feed) - and what it drew
+near the camera besides (props, vehicles, peds), and what it sent and the VU culled; kept as point 5 says. Not fed:
+the dynamic part of the world list (a short chain the walk draws without a sphere test - drawn when in view as
+before), the level's far model, and whatever the game draws as model instances rather than world-list entries (lit and
+rigid models: vehicles, peds and the like - they cast once drawn, as before). Fences, leaves and other
 alpha-tested or blended geometry let light through their holes. Peds are in (rebuilt every frame, solid),
 vehicles too (rigid lit packets, and the env-mapped ones as RT-only geometry). The lamps are the lights the game itself
 adds (its 2D effects with a range, vehicles' lights): neon, lit windows and lights painted into the world are not
@@ -173,7 +189,8 @@ lights for the rays ("Original light kept" mixes them back).
 | `src/render/shaders/rt.hlsl` | trace (sun, sky, lamps, exposure sums), bounce, temporal, filter, composite |
 | `src/render/shaders/gs_draw.hlsl` (`GBUFFER=1`) | the G-buffer replay |
 | `src/game/vcs_lighting.cpp` | the settings; the AddLight hook (the game's lights) |
-| `src/game/vcs_hle_world.cpp` | world matrices, light block, RT-only geometry |
+| `src/game/vcs_hle_world.cpp` | world matrices, light block, RT-only geometry; the mesh key / matrix fold the world feed shares |
+| `src/game/vcs_rt_world.cpp` | the world feed: the world list walked, geometry resources decoded (VIF), entries handed to the renderer |
 | `third_party/.../gs_hw.cpp` (`rtFrameStart` ... `rtRelight`, `SubmitRtGeometry`) | recording (+ the frame's lights, `RtLights`) and the replay (only draws within the rays' reach) |
 | `src/rhi/*` | compute, storage textures / buffers, half-float formats, extra colour targets (all backends) |
 
@@ -229,6 +246,20 @@ in 10 s windows, the median. City (-675, 1425) from a car, 3x (1920x1344), the p
 (Shadows & sky Medium 3.9-4.4 ms, Full Medium 6.1-6.9 ms all passes, within the runs' spread) nor the frame time; the
 masks' bake is ~300 a minute at first, then none.
 
+**The world feed (2026-12-01).** The same bench, city (-675, 1425) at noon, feed on / off (`VCS_RT_WORLD=0`), one run
+each: GPU time within the runs' spread (Shadows & sky Medium all passes 4.5 / 3.9 ms, Full Medium 6.8 / 7.7 ms); the
+rays' scene 82 objects (57 within reach) / 35, the BVH pool 528k / 405k triangles of 944k; the main thread's scene CPU
+2.4 / 2.0 ms a frame; the game thread 0.02 ms a frame in the feed (0.5-2.9 ms at most, in a frame that decodes new
+geometries). Steady state ~110-160 entries within reach at Medium, 1-2 fed a frame (10-15 packets: each again every
+4 s); a teleport feeds ~110 geometries in the first frames. The mesh cache (12 000) stays as full as before (fed
+meshes have no vertex buffer and go first). Ultra at the same spot: the pool 258k / 128k triangles, 185 / 31 objects
+within reach on Ocean Drive's lawn. The stutter rig (`tools/cruise.py`, Shadows & sky, a 6 km flight over the roofs at
+144 km/h, quick build): with up to 1500 fed packets a frame 24 / 14 / 13 hitches against 13 / 10 / 13 without the feed;
+with the bursts capped at 400 packets and 8 new geometries a frame 13 / 13 (206-220 ms lost a minute against 153-196) -
+within the runs' spread. The rays' main-thread scene work during that flight is 3-12 ms a frame with or without the
+feed (thousands of small BLASes a second for the packets new since their object's last build): a cost of fast travel
+that was there before.
+
 ## Checks done
 
 - **Off is the authentic frame**: nothing is recorded or run (no `RtRecord`, no replay-only draw, no pass, the depth
@@ -250,6 +281,14 @@ masks' bake is ~300 a minute at first, then none.
   see) white over the fronds and the fence - the masks agree with what the game draws (a few specks at the fronds' soft
   edges, alpha under 64). D3D11 and Vulkan. Off: the culled packets' path, the frontend's PRIM write and the free
   camera are as before unless the option is on (or the rig's `camera` is used).
+- **The world feed** (2026-12-01): the camera placed before the first frame on Ocean Drive's lawn facing away from the
+  hotels (470, -600, 22; 16:00): without the feed the lawn is in full sun (sun visibility white), with it the hotels'
+  shadow covers it as it does once they have been seen (`build/rt/feed_on` / `feed_off`). Decoding checked against
+  the game's own draws (`VCS_RT_LOG`: every world packet the game draws looked up among the fed ones): 0 geometries
+  unusable over the city, Fort Baxter and a 6 km flight; every fed mesh the game also drew had the drawn mesh's
+  key and bytes (100 %); the fed matrices equal the drawn ones to 0.1 mm (the rest are instanced meshes placed by
+  other entries). With only the fed packets (`VCS_RT_ABLATE=64`) the sun visibility at Fort Baxter and on Ocean Drive
+  matches the normal picture (HUD aside), except the chain-link fence's fine pattern ("Next").
 - **Not checked**: Metal (no Mac in this session: written to the same contract, compiled shaders committed; if a
   shader or pipeline fails there the renderer reports it and the option locks itself), the Vulkan validation layer (not
   installed here), Linux, MSAA with the option on, the launcher's settings, long play (memory over hours).
@@ -263,10 +302,12 @@ masks' bake is ~300 a minute at first, then none.
   edges where a pixel has neither a sample nor history yet (the filter weighs them out by distance).
 - Lamps: one shadow ray picked by weighted reservoir sampling among all the lamps at a pixel (now the strongest few get
   one, the rest none); the coronas (`FUN_0027C308`, game-internals.md 6p) for neon and lights the game doesn't add.
-- Casters the game never sent: a sector out of view is dropped by the world walk before any packet is made (its
-  sphere through `CCamera::IsSphereVisible`, then the sector's box; game-internals.md 6p). Answering both "visible /
-  partly" within the rays' reach (at those call sites only) did send them (~20 more sectors a frame, culled packet by
-  packet, given to the rays) for +0.5 ms of the game thread and up to +4 ms a frame, but the hotel north-west of
-  Ocean Drive that shades the lawn at 16:00 still did not reach the rays from behind (it does once seen) - left out
-  until that is understood.
+- Casters the game never sent: done by the world feed (2026-12-01). The first try - answering the walk's culling tests
+  "visible" within reach - sent ~20 more sectors a frame for up to +4 ms a frame and still missed the hotel; reading
+  the list directly costs ~0.02 ms of the game thread and has it. Still out: the dynamic chain (`level + 0x32A4`), and
+  model instances (vehicles, peds) never drawn.
+- One fence mask looked different between a run with only the fed packets (`VCS_RT_ABLATE=64`: the chain link casts a
+  fine diamond pattern) and a normal run (posts and rails only), though both had the same members, texture, test, rows,
+  mesh bytes and matrices (to 0.1 mm) - normal play with the feed matches the play before it; worth a look at when a
+  mask tile is baked (its texture's contents then).
 - A better denoiser (variance-guided, SVGF-like) and smooth normals for the prelit world (per packet).

@@ -1636,3 +1636,26 @@ The user asked to improve the shadows "especially from fences, trees, buildings 
   more sectors a frame, cost up to 4 ms a frame, and still did not bring the one caster checked (a hotel on Ocean
   Drive) from behind. Left out until understood (RAY_TRACED_LIGHTING.md "Next").
 - **Fixed views for checks**: the rig's `camera` holds the trainer's free camera at a pose.
+
+## 2026-12-01 - Ray-traced lighting: the rays see the loaded world, not only what the game drew (Claude's)
+
+The user picked "shadows from buildings you haven't looked at yet" as the next step.
+- **Read the world's list, don't make the game draw it.** The world walk draws an entry of the current cell's list (a
+  geometry resource and its matrix) only when its sphere is in view; the earlier try - answering the culling tests
+  "visible" - cost the game thread and still missed the hotel. Reading the list directly (`src/game/vcs_rt_world.cpp`,
+  a before-hook on the walk) costs the game thread ~0.02 ms a frame and covers every entry within reach, culled or not.
+  The hotel missing from the earlier try was in the list all along (the probe found its pieces 30-140 m from the lawn);
+  that try's sphere reading was off by 2 bytes (game-internals.md 6p).
+- **Rebuild the packets exactly as the native draw sees them**, rather than a geometry format of our own: the world
+  blocks' VIF streams leave nothing to earlier VU state, so decoding them gives the same VU qwords and so the same mesh
+  key and vertices (checked: every fed mesh the game also drew had the drawn bytes, 100 %). A fed packet and the drawn one
+  are then one member of one object - no double geometry, no rule about which source wins - and the drawn one's mask
+  (its real alpha test) is kept over the fed one's guess (alpha >= 8, the world's usual test).
+- **Fed meshes have no vertex buffer** until the game draws them (`m_rtOnlyFed`, then a full `MeshCreate`): most of them
+  the rays alone see, and they are re-sent every few seconds.
+- **Each entry again every 4 s** while within reach + 60 m (the rays keep an object 10 s); at most 8 new geometries
+  and 400 packets a frame (a teleport spreads over a few frames; 1500 a frame doubled the hitches in one of three fast
+  flights over the city, 400 left them within the runs' spread). Hidden entries (a level of detail swapped) drop what
+  was fed of them. The level's far model (radius 1778 m) is left to the draws.
+- **`VCS_RT_WORLD=0`** turns it off; `VCS_RT_ABLATE` 64 / 128 leave the drawn world / the fed packets out of the rays
+  (checking one against the other).

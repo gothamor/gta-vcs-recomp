@@ -446,6 +446,13 @@ namespace
         uint32_t drawCount = 0, transientOffset = 0, stride = 0;
         bool transient = false, persistent = false;
         float world[12] = {};
+        // GSNativeDraw::rtFed / rtDrop: rebuilt from the game's world list; its texture (by the raster's renderer key,
+        // looked up here on the GS stage) and texture rows for the rays' alpha masks
+        bool fed = false, drop = false;
+        uint64_t fedTexKey = 0;
+        uint16_t fedTexW = 0, fedTexH = 0;
+        float fedUvRows[9] = {};
+        bool fedClampU = false, fedClampV = false;
     };
     // Bumped by the executor when it makes its rtl::Lighting: the GS stage sends every mesh again (MeshDelete + MeshCreate
     // as they are next drawn), so the new mirror has them all
@@ -2896,7 +2903,28 @@ namespace
                 in.stride = r.stride;
                 in.drawCount = r.drawCount;
                 in.persistent = r.persistent;
+                in.fed = r.fed;
+                in.drop = r.drop;
                 std::memcpy(in.world, r.world, sizeof(in.world));
+                // a world packet rebuilt from the game's list: its texture's alpha (as the world's draws test it: alpha
+                // 8 or more, ATST GEQUAL) when the renderer has the texture
+                if (r.fed && r.fedTexKey && r.fedTexW && r.fedTexH)
+                {
+                    auto tex = m_textures.find(r.fedTexKey);
+                    if (tex != m_textures.end() && tex->second)
+                    {
+                        rtl::Cutout &c = in.cutout;
+                        c.texKey = r.fedTexKey;
+                        c.texture = tex->second.get();
+                        std::memcpy(c.uvRows, r.fedUvRows, sizeof(c.uvRows));
+                        c.texW = r.fedTexW;
+                        c.texH = r.fedTexH;
+                        c.test = 0u;
+                        c.aref = 8u;
+                        c.clampU = r.fedClampU;
+                        c.clampV = r.fedClampV;
+                    }
+                }
                 // a texture whose alpha cuts holes (alpha test: fences, leaves; or blended): the rays see the holes
                 if (r.native >= 0 && static_cast<size_t>(r.native) < f.nativeDraws.size())
                 {
@@ -4802,6 +4830,18 @@ namespace
             else
             {
                 lru->second = m_frameIndex;
+                // [gta-recomp] a mesh the ray-traced lighting's world feed made (no vertex buffer): drawn now, so a full one
+                if (!m_rtOnlyFed.empty() && m_rtOnlyFed.erase(draw.meshKey) && draw.vertices)
+                {
+                    MeshCreate mc;
+                    mc.key = draw.meshKey;
+                    mc.stride = draw.vertexStride;
+                    mc.count = draw.vertexCount;
+                    const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
+                    mc.bytes.assign(bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
+                    f.cmds.push_back({CmdType::MeshCreate, static_cast<uint32_t>(f.meshes.size())});
+                    f.meshes.push_back(std::move(mc));
+                }
             }
             NativeDrawCmd nd;
             nd.s = s;
@@ -4863,6 +4903,7 @@ namespace
                 f.meshDeletes.push_back(key);
             }
             m_meshLru.clear();
+            m_rtOnlyFed.clear();
         }
 
         // [gta-recomp] GSRasterBackend::SubmitRtGeometry: a mesh and an instance for the rays, nothing drawn
@@ -4884,6 +4925,14 @@ namespace
                 }
                 return;
             }
+            if (rtl::recording() && draw.rtDrop && draw.hasWorld) // an object the game's world list hid
+            {
+                RtRecord r;
+                r.drop = r.fed = r.persistent = true;
+                std::memcpy(r.world, draw.world, sizeof(r.world));
+                m_frame->rtInstances.push_back(r);
+                return;
+            }
             if (!rtl::recording() || !draw.hasWorld || !draw.vertices || !draw.vertexCount || draw.vertexStride < 12)
                 return;
             Frame &f = *m_frame;
@@ -4896,6 +4945,10 @@ namespace
                 mc.stride = draw.vertexStride;
                 mc.count = draw.vertexCount;
                 mc.rtOnly = true;
+                // a fed world packet has a drawn packet's key and layout: when the game draws it, SubmitNative makes it a
+                // full mesh (until then no vertex buffer for the many the rays alone see)
+                if (draw.rtFed)
+                    m_rtOnlyFed.insert(draw.meshKey);
                 const auto *bytes = static_cast<const uint8_t *>(draw.vertices);
                 mc.bytes.assign(bytes, bytes + size_t(draw.vertexStride) * draw.vertexCount);
                 f.cmds.push_back({CmdType::MeshCreate, static_cast<uint32_t>(f.meshes.size())});
@@ -4912,6 +4965,16 @@ namespace
             r.stride = draw.vertexStride;
             r.persistent = draw.kind == GSNativeDraw::VcsWorld; // clipped world packets; env-mapped vehicles move
             std::memcpy(r.world, draw.world, sizeof(r.world));
+            if (draw.rtFed)
+            {
+                r.fed = true;
+                r.fedTexKey = draw.rtRaster ? gsHwTextureForRaster(draw.rtRaster) : 0u; // (a texture the renderer has seen)
+                r.fedTexW = draw.rtTexW;
+                r.fedTexH = draw.rtTexH;
+                std::memcpy(r.fedUvRows, draw.rtUvRows, sizeof(r.fedUvRows));
+                r.fedClampU = draw.rtClampU;
+                r.fedClampV = draw.rtClampV;
+            }
             f.rtInstances.push_back(r);
         }
 
@@ -4927,6 +4990,7 @@ namespace
                 f.cmds.push_back({CmdType::MeshDelete, static_cast<uint32_t>(f.meshDeletes.size())});
                 f.meshDeletes.push_back(byAge[i].first);
                 m_meshLru.erase(byAge[i].first);
+                m_rtOnlyFed.erase(byAge[i].first);
             }
         }
 
@@ -5835,6 +5899,7 @@ namespace
         uint64_t m_skippedUploads = 0;
         std::unordered_map<uint64_t, uint64_t> m_texLru;  // key -> last frame used
         std::unordered_map<uint64_t, uint64_t> m_meshLru; // [gta-recomp] native draws' meshes: key -> last frame used
+        std::unordered_set<uint64_t> m_rtOnlyFed;          // [gta-recomp] of them, made by the world feed without a vertex buffer
         std::unordered_map<uint32_t, RtInfo> m_rts;       // fbp -> extent (game thread's view)
         struct TexBindInput // [gta-recomp] bindTexture cache (see there)
         {

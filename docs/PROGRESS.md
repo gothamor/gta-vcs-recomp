@@ -1015,6 +1015,12 @@ dropped on uploads (lazy render-target patching).
     (`GSNativeDraw::rtOnly`); what was seen stays while within reach (45 s) and goes on an area change. No measurable
     cost. A debug view of what the rays see (9) and the rig's `camera` for fixed views. Tried and left out: making the
     game send sectors out of view (cost, and not the missing caster; RAY_TRACED_LIGHTING.md "Next").
+  - **The world feed** (2026-12-01, "shadows from buildings you haven't looked at yet"): the rays get the loaded world
+    from the game's own list (the current cell's entries within reach, drawn or not), rebuilt packet by packet exactly as
+    the native draw sees them (same mesh keys and vertices) - a building behind the camera after a teleport casts its
+    shadow (the hotel over the lawn on Ocean Drive). Game thread ~0.02 ms a frame; no measurable GPU cost; ~2x the
+    static objects in reach. `src/game/vcs_rt_world.cpp`; found on the way (game-internals.md 6p): the list's layout,
+    the geometry resource, the material's texture, the world blocks' VIF sequence.
 
 ## Milestone 9 - Linux (started 2026-10-30)
 
@@ -1175,7 +1181,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_TIMESTEP=N` | independent timing: exactly 1/N s per game frame, unpaced (frame-dependence tests) |
 | `VCS_SKIP_MOVIES=0\|1` | play / skip the intro movies (Display > Skip intro movies); test tools default to 1 |
 | `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view [parts left out]]]` switches it for a run |
-| `VCS_RT_DEBUG=1..9`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask`, `VCS_RT_OFFSCREEN=0` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce, what the rays see), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha masks), no out-of-view packets for the rays; the rig's `camera x y z yaw pitch` / `camera off` holds the camera for fixed views |
+| `VCS_RT_DEBUG=1..9`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask`, `VCS_RT_OFFSCREEN=0`, `VCS_RT_WORLD=0` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce, what the rays see), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha masks, 64 the drawn world, 128 the world feed's packets), no out-of-view packets for the rays, no world feed (only what the game draws); the rig's `camera x y z yaw pitch` / `camera off` holds the camera for fixed views |
 | `PS2X_MC_BACKUP=0` | no automatic card backup (`<data>/backups/auto-*.zip`) before the game deletes or overwrites a card file |
 | `VCS_MOVIE_LOG=1` | movie playback: sound pushed / queued / played vs the pictures, every second |
 | `VCS_MOVIE_DUMP=<dir>` | before each movie plays, every 30th picture into `<dir>/<MOVIE>_<n>.ppm` (`tools/movie_check.py`) |
