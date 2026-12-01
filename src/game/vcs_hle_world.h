@@ -20,15 +20,4 @@ namespace vcs::hleworld
     void setMeshCapture(WorldMesh *capture);
     // the next world packet takes its mesh from here when it has the same vertex count (the replay of the same block)
     void setMeshHint(const WorldMesh *hint);
-    // the game's memory: the ray-traced lighting reads the world cell the draws' matrices are relative to
-    void setRdram(uint8_t *rdram);
-
-    // For the ray-traced lighting's world feed (vcs_rt_world.cpp), which rebuilds world packets the game did not draw:
-    // a world packet's mesh key as the native draw makes it, from its three streams as the VIF leaves them in VU memory
-    // (count qwords each: positions, texture coordinates, colours)
-    uint64_t worldMeshKey(const int32_t (*pos)[4], const int32_t (*uv)[4], const int32_t (*col)[4], uint32_t count);
-    // an object matrix (4 rows of 4 floats, relative to the current world cell) folded with the world program's position
-    // scale / offset (VU 42 / 43) and moved to the map's coordinates, as the native draw gives it to the rays (false: no
-    // level loaded)
-    bool worldMatrix(const float rows[16], const float scale[4], const float offset[4], float out[12]);
 }

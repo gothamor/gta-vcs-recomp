@@ -111,9 +111,6 @@ add_library(vcs_render STATIC
     presenter.cpp
     gs_shaders.cpp
     ui_renderer.cpp
-    rt/rt_bvh.cpp
-    rt/rt_lighting.cpp
-    rt/rt_shaders.cpp
     ${VCS_SHADER_HEADERS}
 )
 target_include_directories(vcs_render PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${VCS_SHADER_OUT}")

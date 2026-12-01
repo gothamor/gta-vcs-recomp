@@ -8,10 +8,8 @@ launcher's Metal renderer (launcher/CMakeLists.txt). Standard library only.
 The one HLSL source (docs/NATIVE_RENDERER.md) goes through glslang to SPIR-V - as tools/hlsl_spirv.py, with its
 dual-source patch (the second colour output at Location 0 Index 1, MSL's [[color(0), index(1)]]) - and SPIRV-Cross to
 MSL. Metal has a table per kind (buffers, textures, samplers) and only 16 sampler slots, so the D3D11 registers map
-straight to the slots: cbuffer bN -> [[buffer(N)]], texture tN -> [[texture(N)]] (StructuredBuffer tN ->
-[[buffer(N)]]), sampler sN -> [[sampler(N)]] (--msl-decoration-binding, by register class: --hlsl-iomap); only the
-compute shaders' uN move, to 16 + N, past the textures (RWTexture2D u0.. -> [[texture(16..)]], RWStructuredBuffer
-u4.. -> [[buffer(20..)]]). Vertex buffers are bound at buffer 30 by the backend.
+straight to the slots: cbuffer bN -> [[buffer(N)]], texture tN -> [[texture(N)]], sampler sN -> [[sampler(N)]]
+(--msl-decoration-binding; no binding shifts as for Vulkan). Vertex buffers are bound at buffer 30 by the backend.
 
 Clip space needs no flip: Metal's is D3D's (y up, depth 0..1). VCS_SPIRV=1 is defined as for Vulkan (the point size,
 which Metal needs for points too); VCS_MSL=1 as well, and VCS_MSL_VERTEX=1 for vertex shaders.
@@ -40,8 +38,7 @@ def compile_msl(glslang, spirv_cross, stage, entry, defines, source, workdir):
     fd, patched = tempfile.mkstemp(suffix=".spv", dir=workdir)
     os.close(fd)
     try:
-        cmd = [glslang, "-D", "-V", "--target-env", "vulkan1.3", "--hlsl-iomap", "--shift-UAV-binding", "16", "-DVCS_SPIRV=1",
-               "-DVCS_MSL=1"]
+        cmd = [glslang, "-D", "-V", "--target-env", "vulkan1.3", "-DVCS_SPIRV=1", "-DVCS_MSL=1"]
         if stage == "vert":
             cmd.append("-DVCS_MSL_VERTEX=1")  # the point size: an output of the vertex stage only
         cmd += ["-D" + d for d in defines]
@@ -88,7 +85,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--glslang", required=True)
     ap.add_argument("--spirv-cross", required=True)
-    ap.add_argument("--stage", required=True, choices=("vert", "frag", "comp"))
+    ap.add_argument("--stage", required=True, choices=("vert", "frag"))
     ap.add_argument("--entry", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--out", required=True)

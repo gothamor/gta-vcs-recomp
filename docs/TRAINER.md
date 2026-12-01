@@ -99,9 +99,6 @@ The switches are not saved: every start is the original game (DECISIONS.md 2026-
   (the user's report, 2026-10-30; game-internals.md 12b). No script runs per frame. The pad reads give the
   game a pad left alone meanwhile (`src/game/vcs_input.cpp`) and the mouse is left for the camera; the trainer menu
   open, the camera holds still. `VCS_FREECAM=0` leaves the game's camera code alone (the switch does nothing).
-  The rig's `camera <x> <y> <z> <yaw> <pitch>` (degrees; yaw from +x toward +y) holds the free camera at a pose without
-  the controls until `camera off` (`vcs::freecam::place`): fixed views for checks (2026-12-01, the ray-traced
-  lighting's pictures).
 - **Missions** are listed from MAIN.SCM, read from the disc at start (`vcs::trainer::setMissionScript`): each
   mission opens with `LOAD_MISSION_TEXT "<name>"` (0x033A) or `SCRIPT_NAME` (0x0238), and a story mission's title is
   the text key of that name with a two-digit number (`JER_A1` -> `JER_A01` "Soldier"). A launch is refused while a

@@ -39,7 +39,7 @@ TOOL_INPUTS = ["tools/hlsl_spirv.py", "tools/hlsl_msl.py", "tools/shader_tools/C
 class Shader:
     def __init__(self, file, entry, profile, name, header, defines):
         self.file, self.entry, self.profile, self.name, self.header, self.defines = file, entry, profile, name, header, defines
-        self.stage = "vert" if profile.startswith("vs") else "comp" if profile.startswith("cs") else "frag"
+        self.stage = "vert" if profile.startswith("vs") else "frag"
         self.base = header[:-2] if header.endswith(".h") else header
 
 

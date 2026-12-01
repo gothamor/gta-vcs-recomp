@@ -8,9 +8,6 @@
 #include "debug/game_info.h"
 #include "debug/profiler.h"
 #include "debug/rig.h"
-#include "game/vcs_hle_world.h"
-#include "game/vcs_lighting.h"
-#include "game/vcs_rt_world.h"
 #include "game/vcs_trainer.h"
 #include "debug/rsl_shadow.h"
 #include "debug/rsl_trace.h"
@@ -1196,9 +1193,6 @@ namespace
         vcs::prompts::install(runtime);    // button prompts by device (game/vcs_prompts.h; chains onto the 2D hooks above)
         vcs::freecam::install(runtime);    // the trainer's free camera (game/vcs_freecam.h)
         vcs::aim::install(runtime);        // free aim with the mouse / right stick (game/vcs_aim.h)
-        vcs::hleworld::setRdram(runtime.memory().getRDRAM()); // the ray-traced lighting's world origin (game/vcs_hle_world.h)
-        vcs::lighting::install(runtime);   // ... and the game's lights as its lamps (game/vcs_lighting.h)
-        vcs::rtworld::install(runtime);    // ... and the loaded world, drawn or not (game/vcs_rt_world.h)
         vcs::carcam::install(runtime);     // the mouse on the camera behind a vehicle (game/vcs_carcam.h)
         vcs::world::install(runtime);      // density and draw distance (game/vcs_world_detail.h)
         vcs::driveby::install(runtime);    // the NPC drive-by's fire rate (game/vcs_driveby.h)

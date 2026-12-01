@@ -16,9 +16,6 @@
 #include "runtime/gs/gs_draw_source.h"
 #include "debug/rsl_shadow.h"
 #include "game/vcs_hle_world.h"
-#include "game/vcs_lighting.h"
-#include "game/vcs_rt_world.h"
-#include "render/rt/rt_lighting.h"
 
 #include <algorithm>
 #if defined(USE_SSE2NEON) // arm64 (macOS): the SSE code through NEON
@@ -88,8 +85,11 @@ namespace
     }
 
     // rows r0..r3 folded with scale s / offset o exactly as the VU does (MULAx/MADDAy/MADDAz/MADDw, then MULx/y/z)
-    void foldRows(Vec4 m[4], const Vec4 &s, const Vec4 &o)
+    void foldMatrix(const uint8_t *vu, uint32_t firstRow, Vec4 m[4])
     {
+        for (int i = 0; i < 4; ++i)
+            m[i] = loadF(vu, firstRow + i);
+        const Vec4 s = loadF(vu, 42), o = loadF(vu, 43);
         Vec4 r3;
         for (int c = 0; c < 4; ++c)
         {
@@ -105,14 +105,6 @@ namespace
             m[1].v[c] *= s.v[1];
             m[2].v[c] *= s.v[2];
         }
-    }
-
-    // rows firstRow.. of VU memory folded with the position scale / offset (VU 42 / 43)
-    void foldMatrix(const uint8_t *vu, uint32_t firstRow, Vec4 m[4])
-    {
-        for (int i = 0; i < 4; ++i)
-            m[i] = loadF(vu, firstRow + i);
-        foldRows(m, loadF(vu, 42), loadF(vu, 43));
     }
 
     Vec4 transform(const Vec4 m[4], const Vec4 &p) // ACC = r0*x + r1*y + r2*z; r3*1 + ACC
@@ -450,33 +442,6 @@ namespace
         L.clamp = loadF(vu, 0x9Cu + 8u);
         L.alpha = mi.v[3];
         return L;
-    }
-
-    // VCS_RT_LIGHTLOG=1 (research for the ray-traced lighting, docs/RAY_TRACED_LIGHTING.md): the lit models' light block
-    // as the game uploads it (VU 0x9C + 0..8: direction rows x / y / z with one light per lane, four colours, ambient,
-    // clamp), each new block at most twice a second
-    void logLightBlock(const uint8_t *vu, const char *kind)
-    {
-        static const bool on = std::getenv("VCS_RT_LIGHTLOG") != nullptr;
-        if (!on)
-            return;
-        static float last[9][4] = {};
-        static auto at = ps2x::hostNow();
-        float now[9][4];
-        for (uint32_t r = 0; r < 9u; ++r)
-            for (int k = 0; k < 4; ++k)
-                now[r][k] = loadF(vu, 0x9Cu + r).v[k];
-        if (std::memcmp(now, last, sizeof(now)) == 0 || ps2x::hostNow() - at < std::chrono::milliseconds(500))
-            return;
-        at = ps2x::hostNow();
-        std::memcpy(last, now, sizeof(now));
-        const IVec4 mat = loadI(vu, 51);
-        std::fprintf(stderr, "[rt-light] %s material %d %d %d %d\n", kind, mat.v[0], mat.v[1], mat.v[2], mat.v[3]);
-        for (int k = 0; k < 4; ++k)
-            std::fprintf(stderr, "[rt-light]   lane %d dir (%8.4f %8.4f %8.4f) colour (%8.3f %8.3f %8.3f %8.3f)\n", k, now[0][k], now[1][k],
-                         now[2][k], now[3 + k][0], now[3 + k][1], now[3 + k][2], now[3 + k][3]);
-        std::fprintf(stderr, "[rt-light]   ambient (%8.3f %8.3f %8.3f %8.3f) clamp (%8.3f %8.3f %8.3f %8.3f)\n", now[7][0], now[7][1],
-                     now[7][2], now[7][3], now[8][0], now[8][1], now[8][2], now[8][3]);
     }
 
     LitLights rigidLights(const uint8_t *vu)
@@ -1963,92 +1928,6 @@ namespace
         std::memcpy(out, r.v, 16);
     }
 
-    // ---- ray-traced lighting (docs/RAY_TRACED_LIGHTING.md): what the renderer needs besides the draw -----------------
-    uint8_t *g_rdram = nullptr; // setRdram
-
-    // The draws' matrices are relative to the world cell the streaming follows (game-internals.md 6b / 6p): its origin on
-    // the hex grid (125 x 108.25, odd rows half a cell over), from the current cell slot (level + 0x248 -> slot, grid
-    // x / y at +8 / +0xC). The rays work in the game's absolute coordinates: kept instances and the history stay put when
-    // the cell changes.
-    bool worldOrigin(float origin[3])
-    {
-        if (!g_rdram)
-            return false;
-        auto rd32 = [](uint32_t a) {
-            uint32_t v;
-            std::memcpy(&v, g_rdram + (a & 0x01FFFFFFu), 4);
-            return v;
-        };
-        const uint32_t level = rd32(0x48F4F8u);
-        const uint32_t cell = level ? rd32(level + 0x248u) : 0u;
-        if (!cell)
-            return false;
-        const int32_t gx = static_cast<int32_t>(rd32(cell + 8u)), gy = static_cast<int32_t>(rd32(cell + 0xCu));
-        origin[0] = (static_cast<float>(gx) + 0.5f - static_cast<float>(gy & 1) * 0.5f) * 125.0f - 2400.0f;
-        origin[1] = (static_cast<float>(gy) + 0.5f) * 108.25f - 2000.0f;
-        origin[2] = 0.0f;
-        return true;
-    }
-
-    // The object -> world matrix (VU 0-3), folded with the position scale / offset (42 / 43) where the window matrix is,
-    // moved to absolute coordinates
-    void rtWorld(GSNativeDraw &d, const uint8_t *vu, bool fold)
-    {
-        vcs::lighting::flushPointLights(); // the lights the game added since, into this frame (game/vcs_lighting.h)
-        vcs::rtworld::flush();             // the world entries fed since (game/vcs_rt_world.h)
-        Vec4 m[4];
-        if (fold)
-            foldMatrix(vu, 0, m);
-        else
-            for (int r = 0; r < 4; ++r)
-                m[r] = loadF(vu, static_cast<uint32_t>(r));
-        d.hasWorld = true;
-        for (int r = 0; r < 4; ++r)
-            for (int k = 0; k < 3; ++k)
-                d.world[r * 3 + k] = m[r].v[k];
-        float origin[3];
-        if (worldOrigin(origin))
-            for (int k = 0; k < 3; ++k)
-                d.world[9 + k] += origin[k];
-    }
-
-    // The lit models' light block (VU 0x9C, world space: rows 0-2 the directions with one light per lane, 3-6 the
-    // colours, 7 the ambient): light 0 is the sun (the moon at night; game-internals.md, "Lighting")
-    void rtLights(GSNativeDraw &d, const uint8_t *vu)
-    {
-        d.hasLights = true;
-        for (int k = 0; k < 3; ++k)
-        {
-            d.lightDir[k] = loadF(vu, 0x9Cu + static_cast<uint32_t>(k)).v[0];
-            d.lightColour[k] = loadF(vu, 0x9Fu).v[k];
-            d.ambient[k] = loadF(vu, 0xA3u).v[k];
-        }
-    }
-
-    // A packet drawn as GS primitives (clipped, env-mapped) as geometry for the rays only: its positions (V3-16 at
-    // posBase, as ITOF0 gives them) and strip length. Keyed by the positions alone (salted: never a drawn mesh's key).
-    void rtGeometry(const uint8_t *vu, uint32_t posBase, uint32_t count, uint32_t drawCount, bool moving)
-    {
-        if (!rtl::recording() || !count || count > 256u)
-            return;
-        GSNativeDraw d;
-        d.kind = moving ? GSNativeDraw::VcsLit : GSNativeDraw::VcsWorld; // (VcsWorld: static, kept a while for the rays)
-        d.vertexStride = 16;
-        d.vertexCount = count;
-        d.drawCount = std::min(drawCount, count);
-        d.meshKey = hashQwords(vu, posBase, count, 0x5254474Full ^ (uint64_t(count) << 40));
-        static thread_local std::vector<uint8_t> verts;
-        verts.assign(size_t(count) * 16u, 0);
-        for (uint32_t i = 0; i < count; ++i)
-            std::memcpy(verts.data() + size_t(i) * 16u, itof(loadI(vu, posBase + i)).v, 12);
-        d.vertices = verts.data();
-        rtWorld(d, vu, true);
-        ps2hle::gs()->submitRtGeometry(d);
-    }
-
-    // The ray-traced lighting's scene takes the packets the VU culls (out of view: they still cast shadows into it)
-    bool rtOffscreen() { return vcs::lighting::offscreenOn(); }
-
     // vcs_hle_world.h: the RSL world replay's mesh hint / capture for the next world packet (this thread)
     thread_local const vcs::hleworld::WorldMesh *t_meshHint = nullptr;
     thread_local vcs::hleworld::WorldMesh *t_meshCapture = nullptr;
@@ -2115,30 +1994,12 @@ namespace
             any |= f;
             all &= f;
         }
-        bool rtOnly = false;
         if (all != 0u)
         {
             ++g_native.culled;
-            if (!rtl::recording() || !rtOffscreen())
-                return true; // the VU program ends without drawing or touching VU memory the game reads
-            // the ray-traced lighting: out of view, but it casts shadows into it - the packet for the rays only
-            rtOnly = true;
+            return true; // the VU program ends without drawing or touching VU memory the game reads
         }
-        // (a culled packet leaves the RSL world replay's mesh hint / capture to the next one, as before)
-        struct KeepMeshHint
-        {
-            bool on;
-            const vcs::hleworld::WorldMesh *hint = t_meshHint;
-            vcs::hleworld::WorldMesh *capture = t_meshCapture;
-            ~KeepMeshHint()
-            {
-                if (on)
-                    t_meshHint = hint, t_meshCapture = capture;
-            }
-        } keepMeshHint{rtOnly};
-        if (rtOnly)
-            t_meshHint = nullptr, t_meshCapture = nullptr;
-        const bool clipped = !rtOnly && (any & 0xFC0u) != 0u;
+        const bool clipped = (any & 0xFC0u) != 0u;
         // Packets the VU would send through its clipper stay on the VU1 by default: GPU clipping drew some of them
         // black (the poolside ground in GON_C3's cutscene, game-internals.md 6h); PS2X_HLE_CLIPPED=1 draws them
         // natively (GPU-clipped at the clip test's near / far planes) for working on that.
@@ -2146,7 +2007,6 @@ namespace
             const char *e = std::getenv("PS2X_HLE_CLIPPED");
             return e && e[0] == '1';
         }();
-        bool gbufferOnly = false;
         if (clipped && !clippedNative)
         {
             // the VU's clipper in C++ (vcs_vu_clipper.cpp, checked bit-exact with PS2X_HLE_VERIFY): its GIF packets go to
@@ -2170,16 +2030,10 @@ namespace
             const int32_t variant = 711; // 52.z, as the VU leaves it after its clipper
             std::memcpy(vu + 52u * 16u + 8u, &variant, 4);
             ++g_native.clippedCpu;
-            if (!rtl::recording())
-                return true;
-            // the ray-traced lighting: the packet as a native draw only its G-buffer replay draws (the near ground is
-            // nearly all clipped packets), with its mesh and world matrix for the rays
-            gbufferOnly = true;
+            return true;
         }
 
         GSNativeDraw d;
-        d.gbufferOnly = gbufferOnly;
-        d.rtOnly = rtOnly;
         d.kind = GSNativeDraw::VcsWorld;
         d.vertexStride = 32;
         d.vertexCount = count;
@@ -2251,21 +2105,6 @@ namespace
         for (int r = 0; r < 4; ++r)
             putRow(k + 44 + r * 4, cm[r]);
         d.constantCount = 60;
-        rtWorld(d, vu, true);
-        if (d.hasWorld && rtl::recording())
-        {
-            // the position scale / offset for the world feed's matrices (game/vcs_rt_world.h), when they change
-            static thread_local uint8_t last[32] = {};
-            if (std::memcmp(last, vu + 42u * 16u, 32) != 0)
-            {
-                std::memcpy(last, vu + 42u * 16u, 32);
-                const Vec4 s = loadF(vu, 42), o = loadF(vu, 43);
-                vcs::rtworld::noteScaleOffset(s.v, o.v);
-            }
-            static const bool rtLog = std::getenv("VCS_RT_LOG") && std::atoi(std::getenv("VCS_RT_LOG")) > 0;
-            if (rtLog)
-                vcs::rtworld::noteDrawn(d.meshKey, d.world, d.vertices, d.vertexCount * 32u);
-        }
 
         // the kick's GIFtag (49, the unclipped path's) carries PRIM
         const IVec4 tag = loadI(vu, 49);
@@ -2273,13 +2112,9 @@ namespace
         const uint64_t prim = (tagLo >> 47) & 0x7FFu;
         if (!ps2hle::gs()->submitNative(prim, d))
         {
-            if (gbufferOnly || rtOnly)
-                return true; // drawn by the clipper's kicks already / culled
             ++g_native.fallback;
             return false;
         }
-        if (gbufferOnly || rtOnly)
-            return true;
         // VU memory the program leaves for later ones: the kick variant (52.z: 698 fast path, 711 after clipping)
         const int32_t variant = clipped ? 711 : 698;
         std::memcpy(vu + 52u * 16u + 8u, &variant, 4);
@@ -2312,7 +2147,6 @@ namespace
         if (count == 0u || count > 256u)
             return false;
         ++g_nativeRigid.packets;
-        logLightBlock(vu, "rigid");
         Vec4 cm[4];
         foldMatrix(vu, 24, cm);
         uint32_t any = 0, all = 0;
@@ -2331,17 +2165,13 @@ namespace
                 all &= f;
             }
         }
-        bool rtOnly = false;
         if (all != 0u)
         {
             ++g_nativeRigid.culled;
-            if (!rtl::recording() || !rtOffscreen())
-                return true;
-            rtOnly = true; // (as drawNative: out of view, for the rays only)
+            return true;
         }
-        const bool clipped = !rtOnly && (any & 0xFC0u) != 0u;
+        const bool clipped = (any & 0xFC0u) != 0u;
         GSNativeDraw d;
-        d.rtOnly = rtOnly;
         d.kind = GSNativeDraw::VcsLit;
         d.vertexStride = 48;
         d.vertexCount = count;
@@ -2390,19 +2220,13 @@ namespace
         putRow(k + 80, L.clamp);
         k[84] = static_cast<float>(L.alpha);
         d.constantCount = 88;
-        rtWorld(d, vu, true);
-        rtLights(d, vu);
         const IVec4 tag = loadI(vu, 49);
         const uint64_t tagLo = uint64_t(uint32_t(tag.v[0])) | (uint64_t(uint32_t(tag.v[1])) << 32);
         if (!ps2hle::gs()->submitNative((tagLo >> 47) & 0x7FFu, d))
         {
-            if (rtOnly)
-                return true;
             ++g_nativeRigid.fallback;
             return false;
         }
-        if (rtOnly)
-            return true;
         const int32_t variant = clipped ? 711 : 698;
         std::memcpy(vu + 52u * 16u + 8u, &variant, 4);
         (clipped ? g_nativeRigid.clipped : g_nativeRigid.drawn) += 1;
@@ -2416,7 +2240,6 @@ namespace
         if (!litPacket(c, lp))
             return false;
         ++g_nativeLit.packets;
-        logLightBlock(vu, "skinned");
         skin(vu, lp);
         // the skinning stage writes the skinned position (xyz) and normal (xyz) back over its inputs; a later pass
         // over the same buffer (stage table 0x13) reads them
@@ -2479,8 +2302,6 @@ namespace
         putRow(k + 80, L.clamp);
         k[84] = static_cast<float>(L.alpha);
         d.constantCount = 88;
-        rtWorld(d, vu, false); // skinned positions: no scale / offset (the window matrix is 28-31 as they are)
-        rtLights(d, vu);
         const IVec4 tag = loadI(vu, 49);
         const uint64_t tagLo = uint64_t(uint32_t(tag.v[0])) | (uint64_t(uint32_t(tag.v[1])) << 32);
         if (!ps2hle::gs()->submitNative((tagLo >> 47) & 0x7FFu, d))
@@ -2517,7 +2338,6 @@ namespace
             ++g_nativeEnv.culled;
             return true;
         }
-        rtGeometry(vu, posBase, count, static_cast<uint32_t>(loadI(vu, posBase - 1u).v[3]), true); // drawn as GS primitives below
         static thread_local std::vector<std::vector<uint8_t>> kicks;
         if ((any & 0xFC0u) != 0u)
         {
@@ -3172,34 +2992,3 @@ namespace
 
 void vcs::hleworld::setMeshCapture(WorldMesh *capture) { t_meshCapture = capture; }
 void vcs::hleworld::setMeshHint(const WorldMesh *hint) { t_meshHint = hint; }
-void vcs::hleworld::setRdram(uint8_t *rdram) { g_rdram = rdram; }
-
-uint64_t vcs::hleworld::worldMeshKey(const int32_t (*pos)[4], const int32_t (*uv)[4], const int32_t (*col)[4], uint32_t count)
-{
-    // as drawNative: the three streams' qwords, each from its own base
-    uint64_t key = 0xCBF29CE484222325ull ^ count;
-    key = hashQwords(reinterpret_cast<const uint8_t *>(pos), 0, count, key);
-    key = hashQwords(reinterpret_cast<const uint8_t *>(uv), 0, count, key);
-    key = hashQwords(reinterpret_cast<const uint8_t *>(col), 0, count, key);
-    return key;
-}
-
-bool vcs::hleworld::worldMatrix(const float rows[16], const float scale[4], const float offset[4], float out[12])
-{
-    // as rtWorld(fold): the rows folded as the VU folds them, then the cell's origin added
-    Vec4 m[4], s, o;
-    for (int r = 0; r < 4; ++r)
-        std::memcpy(m[r].v, rows + r * 4, 16);
-    std::memcpy(s.v, scale, 16);
-    std::memcpy(o.v, offset, 16);
-    foldRows(m, s, o);
-    for (int r = 0; r < 4; ++r)
-        for (int k = 0; k < 3; ++k)
-            out[r * 3 + k] = m[r].v[k];
-    float origin[3];
-    if (!worldOrigin(origin))
-        return false;
-    for (int k = 0; k < 3; ++k)
-        out[9 + k] += origin[k];
-    return true;
-}

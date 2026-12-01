@@ -4,9 +4,7 @@
 // - Metal's clip space is D3D's (y up, depth 0..1, pixel centres at +0.5): no flip.
 // - Shaders are MSL text (tools/hlsl_msl.py: HLSL -> SPIR-V -> SPIRV-Cross), compiled here at run time with fast math
 //   off - the Command Line Tools have no Metal compiler, the OS does. Bindings follow the D3D registers: cbuffer bN ->
-//   [[buffer(N)]] in both stages, tN -> [[texture(N)]] (StructuredBuffer t8..t13 -> [[buffer(8..13)]]), sN ->
-//   [[sampler(N)]]; compute's uN -> 16 + N (RWTexture2D u0..u3 -> [[texture(16..19)]], RWStructuredBuffer u4..u7 ->
-//   [[buffer(20..23)]]); vertex buffers at buffer 30.
+//   [[buffer(N)]] in both stages, tN -> [[texture(N)]], sN -> [[sampler(N)]]; vertex buffers at buffer 30.
 // - Unbound texture slots read zeros (a 1x1 black texture and a default sampler), as D3D's null views do; so does a
 //   texture that is also the pass's target.
 // - State (pipeline, buffers, textures, viewport, scissor) stays set across draws and passes, as in D3D11; beginPass
@@ -49,9 +47,6 @@ namespace rhi
         constexpr uint32_t kUniformSlots = 4;       // cbuffer b0..b3
         constexpr uint32_t kTextureSlots = 8;       // t0..t7 / s0..s7
         constexpr uint32_t kVertexBufferIndex = 30; // tools/hlsl_msl.py
-        constexpr uint32_t kBufferSlots = 6;        // StructuredBuffer t8..t13 -> buffer 8..13
-        constexpr uint32_t kStructuredIndex = 8;
-        constexpr uint32_t kStorageIndex = 16;      // uN -> texture / buffer 16 + N (tools/hlsl_msl.py's UAV shift)
         constexpr size_t kRingChunk = 8u << 20;
         constexpr size_t kRingAlign = 256u;
 
@@ -62,16 +57,11 @@ namespace rhi
             case Format::RGBA8: return MTLPixelFormatRGBA8Unorm;
             case Format::R32F: return MTLPixelFormatR32Float;
             case Format::D32F: return MTLPixelFormatDepth32Float;
-            case Format::RGBA16F: return MTLPixelFormatRGBA16Float;
-            case Format::RG16F: return MTLPixelFormatRG16Float;
-            case Format::R16F: return MTLPixelFormatR16Float;
-            case Format::R8: return MTLPixelFormatR8Unorm;
-            case Format::R32U: return MTLPixelFormatR32Uint;
             default: return MTLPixelFormatInvalid;
             }
         }
 
-        uint32_t bytesPerPixel(Format f) { return formatBytes(f); }
+        uint32_t bytesPerPixel(Format f) { return f == Format::Unknown ? 0u : 4u; }
 
         MTLBlendFactor blendFactor(BlendFactor f)
         {
@@ -87,8 +77,6 @@ namespace rhi
             case BlendFactor::InvSrc1Alpha: return MTLBlendFactorOneMinusSource1Alpha;
             case BlendFactor::Constant: return MTLBlendFactorBlendColor;
             case BlendFactor::InvConstant: return MTLBlendFactorOneMinusBlendColor;
-            case BlendFactor::SrcColor: return MTLBlendFactorSourceColor;
-            case BlendFactor::DstColor: return MTLBlendFactorDestinationColor;
             }
             return MTLBlendFactorOne;
         }
@@ -205,10 +193,8 @@ namespace rhi
             id<MTLFunction> vs = nil, ps = nil;
             MTLVertexDescriptor *vertexDescriptor = nil;
             MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
-            std::unordered_map<uint64_t, id<MTLRenderPipelineState>> variants; // by (colour, depth, samples, extra targets)
+            std::unordered_map<uint32_t, id<MTLRenderPipelineState>> variants; // by (colour, depth, samples)
             bool failed = false;
-            id<MTLComputePipelineState> compute = nil; // createComputePipeline
-            MTLSize groupSize = MTLSizeMake(1, 1, 1);
         };
 
         struct Ring
@@ -335,8 +321,7 @@ namespace rhi
                 auto t = std::make_unique<MtlTexture>(this, desc);
                 const uint32_t w = std::max(1u, desc.width), h = std::max(1u, desc.height);
                 const bool msaa = desc.samples > 1u;
-                const bool storage = (desc.usage & UsageStorage) != 0u && !msaa;
-                const bool target = (desc.usage & (UsageRenderTarget | UsageDepth)) != 0u || storage; // storage: cleared like a target
+                const bool target = (desc.usage & (UsageRenderTarget | UsageDepth)) != 0u;
                 const bool mips = desc.mipLevels != 1u && !msaa;
                 uint32_t levels = 1u;
                 if (mips)
@@ -351,8 +336,6 @@ namespace rhi
                 td.usage = MTLTextureUsageShaderRead;
                 if (target || mips)
                     td.usage |= MTLTextureUsageRenderTarget;
-                if (storage)
-                    td.usage |= MTLTextureUsageShaderWrite;
                 td.storageMode = (target || msaa) ? MTLStorageModePrivate : MTLStorageModeShared;
                 t->texture = [m_device newTextureWithDescriptor:td];
                 if (!t->texture)
@@ -529,12 +512,9 @@ namespace rhi
 
             std::unique_ptr<Buffer> createBuffer(const BufferDesc &desc, const void *data) override
             {
-                BufferDesc d = desc;
-                if (d.usage == BufferUsage::Storage && d.writable)
-                    d.dynamic = false; // written by the GPU: storage of its own
-                auto b = std::make_unique<MtlBuffer>(this, d);
+                auto b = std::make_unique<MtlBuffer>(this, desc);
                 const size_t size = std::max<size_t>(desc.size, 16u);
-                if (d.dynamic)
+                if (desc.dynamic)
                 {
                     b->shadow.assign(size, 0);
                     if (data)
@@ -569,25 +549,6 @@ namespace rhi
                 size_t offset;
                 std::memcpy(ringAlloc(size, src, offset), data, size);
                 [blitEncoder() copyFromBuffer:src sourceOffset:offset toBuffer:b.buffer destinationOffset:0 size:(size + 3u) & ~size_t(3)];
-                m_uploadBytes += size;
-            }
-
-            void updateBufferRange(Buffer &buffer, size_t offset, const void *data, size_t size) override
-            {
-                auto &b = static_cast<MtlBuffer &>(buffer);
-                if (!data || !size || offset >= b.desc().size)
-                    return;
-                size = std::min(size, b.desc().size - offset);
-                if (b.desc().dynamic)
-                {
-                    std::fprintf(stderr, "[rhi] metal: updateBufferRange on a dynamic buffer\n");
-                    return;
-                }
-                // in command order, as updateBuffer (Metal blits want 4-byte sizes and offsets: the callers keep them so)
-                id<MTLBuffer> src;
-                size_t at;
-                std::memcpy(ringAlloc(size, src, at), data, size);
-                [blitEncoder() copyFromBuffer:src sourceOffset:at toBuffer:b.buffer destinationOffset:offset size:(size + 3u) & ~size_t(3)];
                 m_uploadBytes += size;
             }
 
@@ -665,86 +626,15 @@ namespace rhi
                 p->primitive = primitive(desc.topology);
                 if (std::getenv("VCS_METAL_EAGER_PIPELINES")) // the usual pass formats now, not at the first draw
                 {
-                    const MTLPixelFormat none[3] = {MTLPixelFormatInvalid, MTLPixelFormatInvalid, MTLPixelFormatInvalid};
-                    variant(*p, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid, 1, none);
-                    variant(*p, MTLPixelFormatRGBA8Unorm, MTLPixelFormatDepth32Float, 1, none);
+                    variant(*p, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid, 1);
+                    variant(*p, MTLPixelFormatRGBA8Unorm, MTLPixelFormatDepth32Float, 1);
                 }
                 return p;
             }
 
-            // ---- compute ------------------------------------------------------------------------------------------
-            bool supportsCompute() const override { return true; } // every Apple Silicon GPU (Metal 3)
-
-            std::unique_ptr<Pipeline> createComputePipeline(const ComputePipelineDesc &desc) override
+            id<MTLRenderPipelineState> variant(MtlPipeline &p, MTLPixelFormat color, MTLPixelFormat depth, uint32_t samples)
             {
-                auto p = std::make_unique<MtlPipeline>(this);
-                id<MTLFunction> fn = function(desc.compute, desc.name);
-                if (!fn)
-                    return nullptr;
-                NSError *error = nil;
-                p->compute = [m_device newComputePipelineStateWithFunction:fn error:&error];
-                if (!p->compute)
-                {
-                    std::fprintf(stderr, "[rhi] metal: compute pipeline '%s' failed: %s\n", desc.name ? desc.name : "?",
-                                 error ? [[error localizedDescription] UTF8String] : "?");
-                    return nullptr;
-                }
-                p->groupSize = MTLSizeMake(desc.groupSize[0], desc.groupSize[1], desc.groupSize[2]);
-                return p;
-            }
-
-            void dispatch(Pipeline &pipeline, const ComputeBindings &b, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override
-            {
-                auto &p = static_cast<MtlPipeline &>(pipeline);
-                if (!p.compute || !groupsX || !groupsY || !groupsZ)
-                    return;
-                ensureCommandBuffer();
-                if (m_enc && m_inPass)
-                    ++m_suspendsThisFrame; // the pass's next draw starts a new render encoder that loads its targets
-                endEncoders();
-                id<MTLComputeCommandEncoder> enc = [m_cmd computeCommandEncoder];
-                [enc setComputePipelineState:p.compute];
-                for (uint32_t i = 0; i < ComputeBindings::kConstants; ++i)
-                {
-                    id<MTLBuffer> buf = m_zeroBuffer;
-                    size_t offset = 0;
-                    if (b.constants[i])
-                        resolveBuffer(*static_cast<MtlBuffer *>(b.constants[i]), buf, offset);
-                    [enc setBuffer:buf offset:offset atIndex:i];
-                }
-                for (uint32_t i = 0; i < ComputeBindings::kTextures; ++i)
-                    [enc setTexture:b.textures[i] ? static_cast<MtlTexture *>(b.textures[i])->texture : m_dummyTexture atIndex:i];
-                for (uint32_t i = 0; i < ComputeBindings::kSamplers; ++i)
-                    [enc setSamplerState:b.samplers[i] ? static_cast<MtlSampler *>(b.samplers[i])->state : m_defaultSampler atIndex:i];
-                for (uint32_t i = 0; i < ComputeBindings::kBuffers; ++i)
-                {
-                    id<MTLBuffer> buf = m_zeroBuffer;
-                    size_t offset = 0;
-                    if (b.buffers[i])
-                        resolveBuffer(*static_cast<MtlBuffer *>(b.buffers[i]), buf, offset);
-                    [enc setBuffer:buf offset:offset atIndex:kStructuredIndex + i];
-                }
-                for (uint32_t i = 0; i < ComputeBindings::kStorageTextures; ++i)
-                    if (b.storageTextures[i])
-                        [enc setTexture:static_cast<MtlTexture *>(b.storageTextures[i])->texture atIndex:kStorageIndex + i];
-                for (uint32_t i = 0; i < ComputeBindings::kStorageBuffers; ++i)
-                {
-                    id<MTLBuffer> buf = m_zeroBuffer;
-                    size_t offset = 0;
-                    if (b.storageBuffers[i])
-                        resolveBuffer(*static_cast<MtlBuffer *>(b.storageBuffers[i]), buf, offset);
-                    [enc setBuffer:buf offset:offset atIndex:kStorageIndex + ComputeBindings::kStorageTextures + i];
-                }
-                [enc dispatchThreadgroups:MTLSizeMake(groupsX, groupsY, groupsZ) threadsPerThreadgroup:p.groupSize];
-                [enc endEncoding]; // encoders in one command buffer run in order: later ones see what it wrote
-            }
-
-            id<MTLRenderPipelineState> variant(MtlPipeline &p, MTLPixelFormat color, MTLPixelFormat depth, uint32_t samples,
-                                               const MTLPixelFormat extra[3])
-            {
-                const uint64_t key = (static_cast<uint64_t>(color) & 0x3FF) | ((static_cast<uint64_t>(depth) & 0x3FF) << 10) |
-                                     (static_cast<uint64_t>(samples & 0xFF) << 20) | ((static_cast<uint64_t>(extra[0]) & 0x3FF) << 28) |
-                                     ((static_cast<uint64_t>(extra[1]) & 0x3FF) << 38) | ((static_cast<uint64_t>(extra[2]) & 0x3FF) << 48);
+                const uint32_t key = (static_cast<uint32_t>(color) << 16) ^ (static_cast<uint32_t>(depth) << 4) ^ samples;
                 auto it = p.variants.find(key);
                 if (it != p.variants.end())
                     return it->second;
@@ -768,21 +658,6 @@ namespace rhi
                     ca.destinationAlphaBlendFactor = blendFactor(b.dstAlpha);
                     ca.alphaBlendOperation = blendOp(b.alphaOp);
                     ca.writeMask = writeMask(b.writeMask);
-                    // the pass's extra targets: written with the same blend by a pipeline made for them, left alone by others
-                    for (uint32_t i = 0; i < 3u && extra[i] != MTLPixelFormatInvalid; ++i)
-                    {
-                        MTLRenderPipelineColorAttachmentDescriptor *xa = rd.colorAttachments[1 + i];
-                        xa.pixelFormat = extra[i];
-                        const bool written = i < p.desc.extraTargets;
-                        xa.blendingEnabled = written && b.enable;
-                        xa.sourceRGBBlendFactor = ca.sourceRGBBlendFactor;
-                        xa.destinationRGBBlendFactor = ca.destinationRGBBlendFactor;
-                        xa.rgbBlendOperation = ca.rgbBlendOperation;
-                        xa.sourceAlphaBlendFactor = ca.sourceAlphaBlendFactor;
-                        xa.destinationAlphaBlendFactor = ca.destinationAlphaBlendFactor;
-                        xa.alphaBlendOperation = ca.alphaBlendOperation;
-                        xa.writeMask = written ? ca.writeMask : MTLColorWriteMaskNone;
-                    }
                 }
                 rd.depthAttachmentPixelFormat = depth;
                 // points read the vertex shader's point size; any other class with one written is refused, so the
@@ -830,11 +705,6 @@ namespace rhi
                 m_passSkip = false;
                 m_passColor = nil;
                 m_passDepth = pass.depth ? static_cast<MtlTexture *>(pass.depth)->texture : nil;
-                for (uint32_t i = 0; i < 3u; ++i)
-                {
-                    m_passExtra[i] = (!pass.depthOnly && pass.color && pass.extraColor[i]) ? static_cast<MtlTexture *>(pass.extraColor[i])->texture : nil;
-                    m_passExtraFormats[i] = m_passExtra[i] ? [m_passExtra[i] pixelFormat] : MTLPixelFormatInvalid;
-                }
                 uint32_t w = m_width, h = m_height;
                 if (!pass.depthOnly)
                 {
@@ -889,11 +759,6 @@ namespace rhi
                 m_inPass = false;
                 m_passColor = nil;
                 m_passDepth = nil;
-                for (uint32_t i = 0; i < 3u; ++i)
-                {
-                    m_passExtra[i] = nil;
-                    m_passExtraFormats[i] = MTLPixelFormatInvalid;
-                }
             }
 
             void setViewport(float x, float y, float width, float height) override
@@ -955,14 +820,6 @@ namespace rhi
                     return;
                 m_constants[slot] = &static_cast<MtlBuffer &>(buffer);
                 m_constantsDirty |= 1u << slot;
-            }
-
-            void setBuffer(uint32_t slot, Buffer *buffer) override
-            {
-                if (slot >= kBufferSlots)
-                    return;
-                m_structured[slot] = static_cast<MtlBuffer *>(buffer);
-                m_structuredDirty |= 1u << slot;
             }
 
             void draw(uint32_t vertexCount, uint32_t firstVertex) override
@@ -1068,9 +925,6 @@ namespace rhi
                 if (m_indexBuffer == b)
                     m_indexBuffer = nullptr;
                 for (MtlBuffer *&c : m_constants)
-                    if (c == b)
-                        c = nullptr;
-                for (MtlBuffer *&c : m_structured)
                     if (c == b)
                         c = nullptr;
             }
@@ -1203,13 +1057,6 @@ namespace rhi
                     rp.colorAttachments[0].clearColor = MTLClearColorMake(m_pass.clearRgba[0], m_pass.clearRgba[1], m_pass.clearRgba[2],
                                                                           m_pass.clearRgba[3]);
                     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                    for (uint32_t i = 0; i < 3u && m_passExtra[i]; ++i)
-                    {
-                        rp.colorAttachments[1 + i].texture = m_passExtra[i];
-                        rp.colorAttachments[1 + i].loadAction = rp.colorAttachments[0].loadAction;
-                        rp.colorAttachments[1 + i].clearColor = rp.colorAttachments[0].clearColor;
-                        rp.colorAttachments[1 + i].storeAction = MTLStoreActionStore;
-                    }
                 }
                 if (m_passDepth)
                 {
@@ -1226,7 +1073,6 @@ namespace rhi
                 m_pipelineDirty = m_viewportDirty = m_scissorDirty = m_blendDirty = m_vertexDirty = true;
                 m_constantsDirty = (1u << kUniformSlots) - 1u;
                 m_texturesDirty = (1u << kTextureSlots) - 1u;
-                m_structuredDirty = (1u << kBufferSlots) - 1u;
                 return true;
             }
 
@@ -1236,7 +1082,7 @@ namespace rhi
                     return false;
                 if (m_pipelineDirty)
                 {
-                    id<MTLRenderPipelineState> state = variant(*m_pipeline, m_passColorFormat, m_passDepthFormat, m_passSamples, m_passExtraFormats);
+                    id<MTLRenderPipelineState> state = variant(*m_pipeline, m_passColorFormat, m_passDepthFormat, m_passSamples);
                     if (!state)
                         return false;
                     [m_enc setRenderPipelineState:state];
@@ -1288,25 +1134,12 @@ namespace rhi
                     if (!(m_texturesDirty & (1u << slot)))
                         continue;
                     id<MTLTexture> t = m_textures[slot].texture;
-                    if (!t || t == m_passColor || t == m_passDepth || t == m_passExtra[0] || t == m_passExtra[1] ||
-                        t == m_passExtra[2]) // D3D unbinds a texture that is the target: zeros
+                    if (!t || t == m_passColor || t == m_passDepth) // D3D unbinds a texture that is the target: zeros
                         t = m_dummyTexture;
                     [m_enc setFragmentTexture:t atIndex:slot];
                     [m_enc setFragmentSamplerState:m_textures[slot].sampler ? m_textures[slot].sampler : m_defaultSampler atIndex:slot];
                 }
                 m_texturesDirty = 0;
-                for (uint32_t slot = 0; m_structuredDirty && slot < kBufferSlots; ++slot)
-                {
-                    if (!(m_structuredDirty & (1u << slot)))
-                        continue;
-                    id<MTLBuffer> buf = m_zeroBuffer;
-                    size_t offset = 0;
-                    if (m_structured[slot])
-                        resolveBuffer(*m_structured[slot], buf, offset);
-                    [m_enc setVertexBuffer:buf offset:offset atIndex:kStructuredIndex + slot];
-                    [m_enc setFragmentBuffer:buf offset:offset atIndex:kStructuredIndex + slot];
-                }
-                m_structuredDirty = 0;
                 return true;
             }
 
@@ -1372,9 +1205,6 @@ namespace rhi
                 for (uint32_t i = 0; i < kUniformSlots; ++i)
                     if (m_constants[i] == b)
                         m_constantsDirty |= 1u << i;
-                for (uint32_t i = 0; i < kBufferSlots; ++i)
-                    if (m_structured[i] == b)
-                        m_structuredDirty |= 1u << i;
             }
 
             void reportStats()
@@ -1434,8 +1264,6 @@ namespace rhi
             PassDesc m_pass;
             bool m_inPass = false, m_passStarted = false, m_passSkip = false;
             id<MTLTexture> m_passColor = nil, m_passDepth = nil;
-            id<MTLTexture> m_passExtra[3] = {nil, nil, nil}; // PassDesc::extraColor
-            MTLPixelFormat m_passExtraFormats[3] = {MTLPixelFormatInvalid, MTLPixelFormatInvalid, MTLPixelFormatInvalid};
             MTLPixelFormat m_passColorFormat = MTLPixelFormatInvalid, m_passDepthFormat = MTLPixelFormatInvalid;
             uint32_t m_passSamples = 1, m_passWidth = 1, m_passHeight = 1;
 
@@ -1447,8 +1275,6 @@ namespace rhi
             bool m_index32 = false;
             std::array<MtlBuffer *, kUniformSlots> m_constants{};
             std::array<BoundTexture, kTextureSlots> m_textures{};
-            std::array<MtlBuffer *, kBufferSlots> m_structured{}; // setBuffer
-            uint32_t m_structuredDirty = 0;
             MTLViewport m_viewport{};
             MTLScissorRect m_scissor{};
             bool m_scissorEmpty = false;

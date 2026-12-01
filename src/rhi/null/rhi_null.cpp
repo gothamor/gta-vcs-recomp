@@ -47,7 +47,7 @@ namespace rhi
             bool readTexture(Texture &texture, uint32_t, uint32_t, uint32_t width, uint32_t height, void *out,
                              uint32_t rowPitch) override
             {
-                const uint32_t bpp = texture.desc().format == Format::D32F ? 0u : formatBytes(texture.desc().format);
+                const uint32_t bpp = texture.desc().format == Format::RGBA8 || texture.desc().format == Format::R32F ? 4 : 0;
                 if (!bpp || !out)
                     return false;
                 const uint32_t pitch = rowPitch ? rowPitch : width * bpp;
@@ -68,16 +68,9 @@ namespace rhi
                 return std::make_unique<NullBuffer>(desc);
             }
             void updateBuffer(Buffer &, const void *, size_t) override {}
-            void updateBufferRange(Buffer &, size_t, const void *, size_t) override {}
 
             std::unique_ptr<Sampler> createSampler(const SamplerDesc &) override { return std::make_unique<NullSampler>(); }
             std::unique_ptr<Pipeline> createPipeline(const PipelineDesc &) override { return std::make_unique<NullPipeline>(); }
-            bool supportsCompute() const override { return true; } // accepted like everything else (the CPU side runs)
-            std::unique_ptr<Pipeline> createComputePipeline(const ComputePipelineDesc &) override
-            {
-                return std::make_unique<NullPipeline>();
-            }
-            void dispatch(Pipeline &, const ComputeBindings &, uint32_t, uint32_t, uint32_t) override {}
 
             void beginPass(const PassDesc &) override {}
             void endPass() override {}
@@ -89,7 +82,6 @@ namespace rhi
             void setIndexBuffer(Buffer &, bool) override {}
             void setTexture(uint32_t, Texture *, Sampler *) override {}
             void setConstants(uint32_t, Buffer &) override {}
-            void setBuffer(uint32_t, Buffer *) override {}
             void draw(uint32_t, uint32_t) override {}
             void drawIndexed(uint32_t, uint32_t, int32_t) override {}
             void pushMarker(const char *) override {}

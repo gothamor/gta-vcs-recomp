@@ -28,9 +28,4 @@ namespace vcs::freecam
         float fov = 70;           // degrees
     };
     Pose pose(); // any thread: as of the last camera update
-
-    // Any thread (the rig's `camera` command): the camera held at a pose (yaw, pitch in radians as Pose) until
-    // unplace() - fixed views for checks and pictures. While placed the free camera flies, without the controls.
-    void place(float x, float y, float z, float yaw, float pitch);
-    void unplace();
 }

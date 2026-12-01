@@ -4,8 +4,6 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_control.h"
 #include "runtime/gs/gs_hw.h" // gsdraws
-#include "render/rt/rt_lighting.h" // the rt command
-#include "game/vcs_freecam.h"        // the camera command
 
 #include <algorithm>
 #include <atomic>
@@ -263,48 +261,6 @@ namespace vcs::rig
                 if (args != "on" && args != "off")
                     return reply("error usage: pause on|off");
                 g_paused.store(args == "on");
-                reply("ok");
-            });
-            // rt <mode> [<quality> [<debug view> [<parts left out>]]]: the ray-traced lighting for this run
-            // (render/rt/rt_lighting.h; vcs.ini untouched) -> ok <mode> <quality> <debug view> <supported> <camera x y z>
-            ps2control::addCommand("rt", [](const std::string &args, ps2control::Reply reply) {
-                const auto w = words(args);
-                if (w.size() >= 1)
-                    rtl::setMode(std::atoi(w[0].c_str()));
-                if (w.size() >= 2)
-                    rtl::setQuality(std::atoi(w[1].c_str()));
-                if (w.size() >= 3)
-                    rtl::setDebugView(std::atoi(w[2].c_str()));
-                if (w.size() >= 4)
-                    rtl::setAblate(std::atoi(w[3].c_str()));
-                float cam[3];
-                rtl::lastCamera(cam);
-                reply(fmt("ok %d %d %d %d %.2f %.2f %.2f", rtl::mode(), rtl::quality(), rtl::debugView(), rtl::supported() ? 1 : 0,
-                          cam[0], cam[1], cam[2]));
-            });
-            // rtprobe <x> <y> <z>: a sun ray from there through the rays' static objects (CPU), the hits to the log
-            ps2control::addCommand("rtprobe", [](const std::string &args, ps2control::Reply reply) {
-                const auto w = words(args);
-                if (w.size() != 3)
-                    return reply("error usage: rtprobe <x> <y> <z>");
-                const float at[3] = {std::strtof(w[0].c_str(), nullptr), std::strtof(w[1].c_str(), nullptr), std::strtof(w[2].c_str(), nullptr)};
-                rtl::probeSun(at);
-                reply("ok");
-            });
-            // camera <x> <y> <z> <yaw deg> <pitch deg> | camera off: the camera held at a pose (the free camera's,
-            // game/vcs_freecam.h; yaw from +x toward +y, pitch up) - fixed views for checks
-            ps2control::addCommand("camera", [](const std::string &args, ps2control::Reply reply) {
-                const auto w = words(args);
-                if (w.size() == 1 && w[0] == "off")
-                {
-                    vcs::freecam::unplace();
-                    return reply("ok");
-                }
-                if (w.size() != 5)
-                    return reply("error usage: camera <x> <y> <z> <yaw deg> <pitch deg> | camera off");
-                const float d = 3.14159265f / 180.0f;
-                vcs::freecam::place(std::strtof(w[0].c_str(), nullptr), std::strtof(w[1].c_str(), nullptr), std::strtof(w[2].c_str(), nullptr),
-                                    std::strtof(w[3].c_str(), nullptr) * d, std::strtof(w[4].c_str(), nullptr) * d);
                 reply("ok");
             });
             // frames -> ok <game frames since start>

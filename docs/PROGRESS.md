@@ -989,43 +989,6 @@ dropped on uploads (lazy render-target patching).
   `PS2X_HW_DUMP_KEY=1` (issue 89: Bandicam's and Steam's key; checked: 0 `[draw]` lines without, 893 with); vcs.exe's
   icon and version information (issue 91: the launcher's icon - since 2026-11-11 its own, the same scene by day in lighter colours -, VERSION through a header only the resource file sees;
   checked: Explorer's details read 0.2.4, "GTA: Vice City Stories PC port").
-- **Ray-traced lighting** (2026-11-30 - 12-01, the user's request; docs/RAY_TRACED_LIGHTING.md, DECISIONS.md): Graphics >
-  **Ray-traced lighting** Off (default) / Shadows & sky / Full, **Ray tracing quality** Low..Ultra (Medium), **Original
-  light kept (Full)** 25 %. Software ray tracing in compute shaders on any GPU (D3D11 FL 11_0, Vulkan, Metal): the RHI
-  gained compute, storage textures / buffers, half-float formats and extra colour targets on every backend; a two-level
-  BVH (object BLASes on a worker thread, a TLAS per frame); the G-buffer as a replay of the frame's native draws on the
-  scene's own depth; sun / moon shadow and sky-occlusion rays, a temporal + a-trous filter, a composite that changes
-  only the 3D pixels' light. First delivery: sun + sky (the user's choice). Checked on D3D11 and Vulkan (GTX 1080 Ti):
-  `tools/rt_check.py` (every mode and debug view, three spots, three hours); cost at 1920x1344 Medium 0.8-2.1 ms (Shadows
-  & sky), High 3.4-9 ms. Off: the same shaders' bytes, nothing recorded. Not checked: Metal (no Mac here), MSAA with it
-  on, hours of play. Found on the way (game-internals.md 6p): light 0 of the lit models' block is the sun; the draws'
-  matrices are relative to the current world cell.
-  - **Second delivery** (2026-12-01, "Start next phase"): in Full, the game's own lights - street lamps, headlights, tail
-    lights from CPointLights::AddLight (hooked; the game keeps only 32 within 22 m, the hook takes all ~550 a frame) - as
-    ray-traced lights with shadow rays; one bounce of light (its own pass, `cs_bounce`, a ray per 16 pixels a frame; the
-    triangles' colours from the prelit world's vertex colours); the game's own brightness kept (an exposure match summed
-    in the trace: at night Full had come out twice as bright as the game). Peds now one BLAS each by a fast builder (CPU
-    21 -> 3.5 ms at 300 % pedestrians). Cost at 1920x1344, city at the game's densities: Full Medium 7.8 ms (22:00) /
-    5.5 ms (noon) of GPU for all the passes + the G-buffer ~2.5 ms; Shadows & sky Medium 4.1. Checked on D3D11 and
-    Vulkan (`rt_check.py --car --debug`). Found on the way (game-internals.md 6p): AddLight's arguments and list, the
-    corona table.
-  - **Third delivery** (2026-12-01, "shadows from fences, trees, buildings"): alpha masks - a texture's alpha through
-    the draw's own test as a 128 x 128-bit mask (`cs_mask`), the triangles' texture coordinates in the BVH (64-byte
-    triangles): fences and leaves let light through their holes; the packets the VU culls out of view go to the rays
-    (`GSNativeDraw::rtOnly`); what was seen stays while within reach (45 s) and goes on an area change. No measurable
-    cost. A debug view of what the rays see (9) and the rig's `camera` for fixed views. Tried and left out: making the
-    game send sectors out of view (cost, and not the missing caster; RAY_TRACED_LIGHTING.md "Next").
-  - **The world feed** (2026-12-01, "shadows from buildings you haven't looked at yet"): the rays get the loaded world
-    from the game's own list (the current cell's entries within reach, drawn or not), rebuilt packet by packet exactly as
-    the native draw sees them (same mesh keys and vertices) - a building behind the camera after a teleport casts its
-    shadow (the hotel over the lawn on Ocean Drive). Game thread ~0.02 ms a frame; no measurable GPU cost; ~2x the
-    static objects in reach. `src/game/vcs_rt_world.cpp`; found on the way (game-internals.md 6p): the list's layout,
-    the geometry resource, the material's texture, the world blocks' VIF sequence.
-  - **A steady scene** (2026-12-01, the user's report: "shadows on the ground change, disappear and reappear while
-    moving"): seven causes in how the rays kept the still world (docs/RAY_TRACED_LIGHTING.md "The scene, steady"),
-    fixed at their roots; the lists read exactly as the walk draws them, and the game's objects (palms, lamp posts) placed
-    from their pools. Revisiting a street (the sun visibility pose by pose, there and back): 18.8 % of the pixels
-    differed before, 1.8 % now. Debug: the rig's `rtprobe x y z` (a sun ray through the rays' objects, its hits logged).
 
 ## Milestone 9 - Linux (started 2026-10-30)
 
@@ -1185,8 +1148,6 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_TIMING=0\|1`, `VCS_FPS=30\|60\|120\|144\|-1\|0` | game timing original / frame-rate independent; frame rate cap (-1 display refresh, 0 unlimited) |
 | `VCS_TIMESTEP=N` | independent timing: exactly 1/N s per game frame, unpaced (frame-dependence tests) |
 | `VCS_SKIP_MOVIES=0\|1` | play / skip the intro movies (Display > Skip intro movies); test tools default to 1 |
-| `VCS_RT=0\|1\|2`, `VCS_RT_QUALITY=0..3`, `VCS_RT_ORIGINAL=0..100` | the ray-traced lighting (Graphics > Ray-traced lighting: Off / Shadows & sky / Full; Low..Ultra; original light kept in Full, %) - docs/RAY_TRACED_LIGHTING.md; the rig's `rt <mode> [quality [view [parts left out]]]` switches it for a run |
-| `VCS_RT_DEBUG=1..9`, `VCS_RT_LOG=1`, `VCS_RT_POOL_MB=n`, `VCS_RT_LIGHTLOG=1`, `VCS_RT_ABLATE=mask`, `VCS_RT_OFFSCREEN=0`, `VCS_RT_WORLD=0` | its debug views (sun, sky, normals, albedo, baked light, G-buffer coverage, the lamps' light, the bounce, what the rays see), its log (scene, BVH pool, where the relight went in, the game's lights), its BVH pool size (96 MB), the game's light block as it changes, parts left out for measuring (1 the lamps' shadow rays, 2 the bounce hit's sun ray, 4 the bounce hit's lamps, 8 the bounce, 16 a quarter of the bounce rays, 32 the alpha masks, 64 the drawn world, 128 the world feed's packets), no out-of-view packets for the rays, no world feed (only what the game draws); the rig's `camera x y z yaw pitch` / `camera off` holds the camera for fixed views; `rtprobe x y z` logs what a sun ray from there hits |
 | `PS2X_MC_BACKUP=0` | no automatic card backup (`<data>/backups/auto-*.zip`) before the game deletes or overwrites a card file |
 | `VCS_MOVIE_LOG=1` | movie playback: sound pushed / queued / played vs the pictures, every second |
 | `VCS_MOVIE_DUMP=<dir>` | before each movie plays, every 30th picture into `<dir>/<MOVIE>_<n>.ppm` (`tools/movie_check.py`) |

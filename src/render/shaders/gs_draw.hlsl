@@ -15,11 +15,6 @@
 #ifndef SHADER_DEPTH
 #define SHADER_DEPTH 1
 #endif
-// GBUFFER=1: the ray-traced lighting's G-buffer replay (render/rt/rt_lighting.h, docs/RAY_TRACED_LIGHTING.md): vs_world /
-// vs_lit also give the world position (camera-relative) and normal; ps_gbuffer writes albedo, baked light and normal
-#ifndef GBUFFER
-#define GBUFFER 0
-#endif
 
 cbuffer Draw : register(b0)
 {
@@ -63,10 +58,6 @@ struct VSOut
     noperspective float fog : TEXCOORD1;
     noperspective float depth : TEXCOORD2;
     float2 clip : SV_ClipDistance0; // native draws: the PS2 clip test's near / far planes
-#if GBUFFER
-    float3 wpos : TEXCOORD3; // world position - camera position
-    float3 wnrm : TEXCOORD4; // world normal (lit models; 0 for the prelit world: the triangle's own in ps_gbuffer)
-#endif
 #if VCS_POINT_SIZE
     // Vulkan and Metal points need one (D3D11's are always 1 pixel). Metal: the vertex stage's output only - a pixel
     // shader input the vertex shader doesn't write ([[point_size]] is not a varying) fails the pipeline
@@ -97,18 +88,6 @@ cbuffer Native : register(b1)
 {
     float4 nat[32];
 };
-#if GBUFFER
-cbuffer RtDraw : register(b2) // rtl::ReplayConstants
-{
-    float4 rtWorld[4]; // object -> world rows (xyz): world = x * [0] + y * [1] + z * [2] + [3]
-    float4 rtCamera;   // xyz: the camera position; w: depth added towards the camera (the replay on the scene's depth)
-};
-
-float3 rtWorldPos(float3 p)
-{
-    return p.x * rtWorld[0].xyz + p.y * rtWorld[1].xyz + p.z * rtWorld[2].xyz + (rtWorld[3].xyz - rtCamera.xyz);
-}
-#endif
 // VcsWorld: 0-3 GS window matrix rows (scale / offset folded in, VU data 28-31, 42, 43), 4-6 texture matrix rows * 1/255
 //   (44-46), 7-9 prelit colour scale / offset / clamp (0x9c-0x9e), 10 fog (x on, y bias, z scale per w; 53),
 //   11-14 clip-test matrix rows, folded (24-27)
@@ -161,10 +140,6 @@ VSOut vs_world(WorldIn i)
     o.col = trunc(min(nat[8] + nat[7] * c, nat[9])) / 255.0;
     o.colFlat = o.col;
     o.fog = nativeFog(nat[10], S.w);
-#if GBUFFER
-    o.wpos = rtWorldPos(i.pos);
-    o.pos.z += rtCamera.w * o.pos.w; // the scene's depth came from the same draw (or the clipper's few units off)
-#endif
     return o;
 }
 
@@ -187,12 +162,6 @@ VSOut vs_lit(LitIn i)
     o.col = float4(c.rgb, nat[21].x) / 255.0;
     o.colFlat = o.col;
     o.fog = nativeFog(nat[7], S.w);
-#if GBUFFER
-    o.wpos = rtWorldPos(i.pos);
-    o.pos.z += rtCamera.w * o.pos.w;
-    // the rows carry the position scale: their directions alone turn the normal
-    o.wnrm = i.nrm.x * normalize(rtWorld[0].xyz) + i.nrm.y * normalize(rtWorld[1].xyz) + i.nrm.z * normalize(rtWorld[2].xyz);
-#endif
     return o;
 }
 
@@ -459,70 +428,3 @@ PSOut ps_main(VSOut i)
 #endif
     return o;
 }
-
-#if GBUFFER
-// ---- the ray-traced lighting's G-buffer (render/rt/rt_lighting.h GBuffer) ---------------------------------------------
-struct GBufferOut
-{
-    float4 albedo : SV_Target0; // texture colour; a: 1 lit surface, 0.5 unlit (decal, untextured)
-    float4 baked : SV_Target1;  // vertex colour / 255 (the game's light); a: fog factor (1 no fog)
-    float2 normal : SV_Target2; // world normal, octahedral
-};
-
-float2 octEncode(float3 n)
-{
-    n /= abs(n.x) + abs(n.y) + abs(n.z);
-    const float2 s = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-    return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * s;
-}
-
-// The same texel and alpha test as ps_main (SAMPLE_MODE 0: every way, from the constants); only the passing pixels
-GBufferOut ps_gbuffer(VSOut i)
-{
-    GBufferOut o;
-    g_pixel = i.pos.xy;
-    float3 n = i.wnrm;
-    const float3 geometric = cross(ddy(i.wpos), ddx(i.wpos));
-    if (dot(n, n) < 0.25)
-        n = geometric;
-    n = normalize(n);
-    if (dot(n, i.wpos) > 0.0) // facing the camera (strips come in either winding)
-        n = -n;
-    const float4 vc = floor((linearIipFgeAte.y == 1 ? i.col : i.colFlat) * 255.0 + 0.5);
-    float4 c = vc;
-    float4 t = float4(255.0, 255.0, 255.0, 255.0);
-    const int tfx = tmeTfxTccFst.y;
-    const bool textured = tmeTfxTccFst.x == 1;
-    if (textured)
-    {
-        const float2 uv = (tmeTfxTccFst.w == 1) ? i.stq.xy : (i.stq.xy / i.stq.z) * float2(texSizeWrap.xy);
-        t = sampleTex(uv);
-        const bool tcc = tmeTfxTccFst.z == 1;
-        if (tfx == 0) c.a = tcc ? t.a * vc.a / 128.0 : vc.a;
-        else if (tfx == 1) c.a = tcc ? t.a : vc.a;
-        else if (tfx == 2) c.a = tcc ? t.a + vc.a : vc.a;
-        else c.a = tcc ? t.a : vc.a;
-    }
-    c.a = clamp(floor(c.a), 0.0, 255.0);
-    bool passed = true;
-    if (linearIipFgeAte.w == 1)
-    {
-        const float a = c.a, r = float(atstArefAfailRt.y);
-        const int atst = atstArefAfailRt.x;
-        if (atst == 0) passed = false;
-        else if (atst == 2) passed = a < r;
-        else if (atst == 3) passed = a <= r;
-        else if (atst == 4) passed = a == r;
-        else if (atst == 5) passed = a >= r;
-        else if (atst == 6) passed = a > r;
-        else if (atst == 7) passed = a != r;
-    }
-    if (!passed)
-        discard;
-    const bool lit = textured && tfx != 1;
-    o.albedo = float4(t.rgb / 255.0, lit ? 1.0 : 0.5);
-    o.baked = float4(vc.rgb / 255.0, linearIipFgeAte.z == 1 ? floor(i.fog * 255.0 + 0.5) / 255.0 : 1.0);
-    o.normal = octEncode(n);
-    return o;
-}
-#endif
