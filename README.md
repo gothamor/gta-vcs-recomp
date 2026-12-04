@@ -1,5 +1,7 @@
 # GTA: Vice City Stories — Native PC port (PS2 static recompilation)
 
+[![Listed on Reversed with AI](https://reversedwithai.com/badge.svg)](https://reversedwithai.com/p/gta-vice-city-stories-ps2-recomp-claude)
+
 A native **Windows and Linux** port of **Grand Theft Auto: Vice City Stories** (PS2, USA, SLUS-21590), made by
 recompiling the game's PS2 executable into C++. Both are built from the same source and run natively: Direct3D 11 on
 Windows, Vulkan on Linux.
