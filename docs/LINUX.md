@@ -142,3 +142,63 @@ prompt) or opens a terminal with the command. `VCS_LAUNCHER_VIDEO=x11|wayland`, 
 | The changes of 2026-11-10 - 11-14 (RSL memory limit, the on-foot wall fix, the macOS port's shared code, full screen by default, the motion blur's history, the MMI fixes, the radio off the air) | done (2026-11-14, quick build, HD 520, window shown): the recompile changed no generated file (#80: VCS uses none of the seven); `VCS_SELFTEST=1` all ok (the seven MMI macros included); `controls_check.py` 77 of 77; a night drive at 60 fps: `[gs-hw] motion blur` ghost 34-35 ms behind, 4 pictures kept, as on Windows; `[music-timing]` hooked; `[rsl-world] memory` lines; `saves.py`, `shakedown.py`, the launcher's `--self-test` pass. `controls_check`'s wall check now runs in god mode: Vic died in 2 of 10 rounds there and respawned at a hospital, where the mouse's turn measured nothing. Not checked: `memcheck.py`'s full run, a ThinLTO build |
 | The changes of 2026-11-26 / 27 (own MPEG-2 decoder, no FFmpeg, the recompiler's own libraries, own deflate, committed shaders) | done (2026-11-27, quick build, HD 520, window shown): `recompile.py --compare` against the generated/ee of 2026-11-14 (the old recompiler, the same inputs) - identical, 10,386 files, 1196 warnings / 561 errors. The game built without a warning; a fresh build folder fetches only SDL3, Dear ImGui, Vulkan-Headers, volk and VMA, and its recompiler and libraries build. `shaders.py check --rebuild`: the pinned glslang / SPIRV-Cross build here and give the committed bytes. `movie_check.py`: STINGS 321 / 321, INTRO 2527 / 2527, none dropped, at most 0.07 s from the sound. No FFmpeg baseline here, so FFmpeg's pictures came from GStreamer (`avdec_mpeg2video`, I420) through the game's own BT.601 formula: lowest 57.47 dB, median 60.7, largest difference 7 (Mac 57.38, Windows 57.5). Two cautions for that route: GStreamer's demuxer gives 2526 INTRO pictures, so the game's picture n is its n-1, and its `videoconvert` RGB reads ~43 dB against the game, while libmpeg2 and FFmpeg agree at ~60 - a colour conversion difference, not the decoder. Gameplay from the user card copy: three city spots and a 45 s drive draw normally on Vulkan; screenshots (our deflate) inflate through Python's zlib with valid CRCs. Launcher build + `--self-test` on the HD 520; `release.py --platform linux --worktree --allow-new-glibc`: 27 MB AppImage that self-tests, an old deps cache (with zlib, fmt, ELFIO...) fetched again with only the five, the shader inputs inside and current, and the payload configures offline from its deps/. Not checked: a ThinLTO build, the rig suite |
 | Performance on this laptop (i5 Skylake, HD 520: the "modest hardware" target) in PERFORMANCE.md | 30 locked (original timing), 60 locked at a 60 cap, ~83 shown fps uncapped (frame-rate independent; PERFORMANCE.md 16-18) |
+
+## Immutable distributions (Bazzite, Fedora Silverblue/Kinoite, SteamOS)
+
+On image-based distributions the system can't install the build dependencies directly. Build and run the game inside a [Distrobox](https://distrobox.it/) container instead. It shares your home folder, display, sound and GPU with the host, so the game runs natively. Tested on Bazzite with a Fedora 43 container (AMD RX 9060 XT, RADV).
+
+1. Create and enter the container (on the host):
+
+   ```
+   distrobox create --name vcsbox --image registry.fedoraproject.org/fedora-toolbox:43
+   distrobox enter vcsbox
+   ```
+
+2. Get the source (inside the container):
+
+   ```
+   git clone --recursive https://github.com/gothamor/gta-vcs-recomp.git ~/games/vcs-recomp
+   cd ~/games/vcs-recomp
+   ```
+
+3. Install the dependencies. `python3 tools/build.py --check-deps` lists them; on Fedora 43 it is the following, plus `cmake`/`ninja-build` (so the build doesn't download its own) and the Vulkan driver and tools for the container:
+
+   ```
+   sudo dnf install -y pkgconf-pkg-config glslang ffmpeg-free-devel libX11-devel libXext-devel \
+       libXrandr-devel libXcursor-devel libXi-devel libXfixes-devel libXScrnSaver-devel \
+       wayland-devel wayland-protocols-devel libxkbcommon-devel libdecor-devel pipewire-devel \
+       pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel clang lld llvm \
+       vulkan-headers vulkan-loader-devel freetype-devel fontconfig-devel \
+       cmake ninja-build mesa-vulkan-drivers vulkan-tools
+   ```
+
+4. Check that the container sees your GPU:
+
+   ```
+   vulkaninfo --summary
+   ```
+
+   Your GPU should be listed (not only `llvmpipe`). Loader warnings about `libvulkan_dzn.so` can be ignored.
+
+5. Build, giving the path to your disc (your home folder is shared, so it can stay where it is, e.g. in `~/Downloads`):
+
+   ```
+   python3 tools/build.py --recompile ~/Downloads/"Grand Theft Auto - Vice City Stories (USA).iso"
+   ```
+
+6. Play from inside the container with `./build/vcs`, or from the host's application menu with a launcher in `~/.local/share/applications/gta-vcs.desktop`:
+
+   ```
+   [Desktop Entry]
+   Type=Application
+   Name=GTA Vice City Stories
+   Exec=distrobox enter vcsbox -- /home/YOUR_USER/games/vcs-recomp/build/vcs
+   Path=/home/YOUR_USER/games/vcs-recomp/build
+   Icon=applications-games
+   Terminal=false
+   Categories=Game;
+   ```
+
+   Replace `YOUR_USER` with your user name.
+
+To update later: `distrobox enter vcsbox`, then `cd ~/games/vcs-recomp && git pull && python3 tools/build.py --recompile-if-needed`.
