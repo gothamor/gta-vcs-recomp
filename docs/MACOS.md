@@ -27,9 +27,8 @@ part of that check:
 | What | How |
 |---|---|
 | CMake, Ninja | any on PATH (Homebrew's, CMake.app), else Kitware's universal tarball / Ninja's mac zip into `build/build-tools` |
-| glslang, SPIRV-Cross (the Metal shaders) | built once from `tools/shader_tools/CMakeLists.txt` into `build/build-tools/shader-tools` (`tools/shader_tools.py`, ~1 min). `VCS_GLSLANG` / `VCS_SPIRV_CROSS` take other copies |
-| FFmpeg (movies) | FFmpeg 7.1.2's source release with only the MPEG-2 decoder, its parser and swscale, static and LGPL (`ps2xRuntime/CMakeLists.txt`, ~1 min once per build tree). `-DVCS_FFMPEG=system` takes pkg-config's (Homebrew's) |
-| SDL3, Dear ImGui, zlib, sse2neon, ... | FetchContent, as on the other platforms |
+| glslang, SPIRV-Cross (the Metal shaders) | not for a build since 2026-11-27: the MSL is committed (`src/render/shaders/compiled/msl`). Only `tools/shaders.py build`, after a shader edit, builds them (`tools/shader_tools.py`, ~1 min) |
+| SDL3, Dear ImGui, sse2neon | FetchContent, as on the other platforms |
 
 - **The compiler is Apple's clang only** (`toolchain.macos_compiler_defines`: `xcrun -f clang`). Homebrew's LLVM is
   never taken: its bitcode can't go through Apple's linker for ThinLTO.
@@ -49,7 +48,7 @@ part of that check:
   GPU). `VCS_RHI=null` draws nothing (the CPU side alone). The window is a Retina window: it draws at the screen's own
   pixels.
 - **Shaders** are the one HLSL source as MSL text (`tools/hlsl_msl.py`: glslang -> SPIR-V, with the dual-source patch
-  of `hlsl_spirv.py` -> SPIRV-Cross), compiled by the OS at run time with fast math off (`MTLMathModeSafe`) - the
+  of `hlsl_spirv.py` -> SPIRV-Cross; made once by `tools/shaders.py build` and committed), compiled by the OS at run time with fast math off (`MTLMathModeSafe`) - the
   Command Line Tools have no Metal compiler. All of the game's 39 take ~50 ms on an M1.
 - **Vertical sync is on by default** on macOS (Display > Vertical sync; DECISIONS.md 2026-11-13); the log says
   `[rhi] metal: vertical sync on|off`.
@@ -74,7 +73,7 @@ part of that check:
 
 ## The launcher
 
-`VCSLauncher.app` (`python3 tools/build.py --launcher`, ~20 s plus the shader tools the first time): Cocoa, Metal and
+`VCSLauncher.app` (`python3 tools/build.py --launcher`, ~20 s; its shader is committed MSL): Cocoa, Metal and
 Core Text, no third-party code (docs/LAUNCHER.md "macOS"). The window keeps macOS' traffic lights over the UI's own
 title bar. Its Build tools step installs the Command Line Tools (`build.py --install-deps` runs `xcode-select
 --install`). `--self-test` and `--screenshot` work as on the other platforms.
@@ -84,19 +83,18 @@ title bar. Its Build tools step installs the Command Line Tools (`build.py --ins
 | Area | Windows | Linux | macOS | Why |
 |---|---|---|---|---|
 | Renderer | D3D11 | Vulkan | Metal | Each platform's own API; Vulkan on macOS would need MoltenVK |
-| Shaders | DXBC (d3dcompiler_47) | SPIR-V (glslang) | MSL text (glslang + SPIRV-Cross), compiled at run time | One HLSL source |
+| Shaders | DXBC (d3dcompiler_47) | SPIR-V (glslang) | MSL text (glslang + SPIRV-Cross, committed), compiled at run time | One HLSL source |
 | SSE | native | native | sse2neon (precise) | arm64 |
 | Rounding mode | MXCSR | MXCSR | FPCR | arm64 |
 | Write watch | `GetWriteWatch` | userfaultfd, opt-in | off | No gain measured on Linux; 16 KB pages here |
 | Card creation time | `GetFileAttributesExW` | `statx` | `st_birthtimespec` | The card's directory order |
-| FFmpeg | prebuilt (LGPL) | the distribution's | built from source (movie decoder only) | Nothing to install beyond Apple's tools |
 
 ## Work list
 
 | Step | Status |
 |---|---|
 | Toolchain: Apple clang + ld64, ARM64 CPU level, CMake / Ninja downloads, `--check-deps` / `--install-deps` | done (2026-11-12) |
-| FFmpeg and the shader tools from pinned sources | done |
+| The shader tools from pinned sources (FFmpeg too, until the movies got their own decoder on 2026-11-26) | done |
 | Recompile on macOS; the game builds (`--quick`) | done: 10,386 generated files, unchanged; only our own code needed the SSE include |
 | Runtime: FPCR, thread stacks, exe / data folders, card times, crash handler | done |
 | Bit-exact checks: `PS2X_VU0_VERIFY=1`, `PS2X_HLE_VERIFY=1` (150 s, flyover + intro) | done: VU0 0 differences in millions of runs; HLE setup programs, re-draws, C++ clipper, env pass exact; world fast path 11 within 1 / 14 off of 2.56 M - as Windows' llvm-mingw reference |
@@ -108,6 +106,7 @@ title bar. Its Build tools step installs the Command Line Tools (`build.py --ins
 | The rig on macOS (2026-11-13, M1, window shown, from the user's Fort Baxter card - `build/rig/saves/fortbaxter`, a copy of their Mac save "1 Cleaning House") | controls_check 77 / 77 (after a fix to the check itself, below), hud_check, menu_check 33 / 33, prompts_check, trainer_check 41 / 41, saves.py (save, Load Game, delete, card backup), shakedown, haze_check: all pass. Quick tour (`--every 9 --limit 18`): 15 ok, 2 relocated, 1 falling at (-925, 1175) - the same as Windows (the known spot, PROGRESS.md). controls_check's "mouse pitch at once" assumed the camera at its lowest after its teleport; here it stayed up and the step ran into the game's upper limit (+0.252 for +0.3): the check now puts it at its lowest first. "A gun on a vehicle: the game's limit" read +67.5 deg once in three runs (5 frames after a large turn): timing, passed the other two. Not run yet: regress (needs Windows' baseline), soundcheck, soak, finale_check, cruise |
 | The changes of 2026-11-13 / 14 on macOS (M1, quick build after `--recompile-if-needed`, window shown) | Full screen by default: a fresh copy with no vcs.ini starts full screen at the panel's own pixels (2880x1800), vertical sync on, 59 fps; shown test runs stay a window. MMI fix (issue 80): `VCS_SELFTEST=1` 0 failures - all seven macros through sse2neon, 0 of 64 inputs differ. Light trails: night downtown, the `[gs-hw] motion blur` ghost 33.3 ms behind at 30, 60 and 120 fps (3 / 4 / 7 pictures kept), the same frame rate with `PS2X_HW_BLUR_HISTORY=0`; at 3x scale + 4x MSAA (GPU-bound, ~23 fps) 22.3 against 23.6 fps without the history - the copy is still made each frame though nothing reads it below ~40 fps. Radio (issue 117): stations off the air count 30.0 a second at 60 and 120 fps (109 with `VCS_MUSIC_TIMESTEP=0`). hud_check and menu_check (33 / 33) pass |
 | The changes of 2026-11-14 (sprint camera, particles / effects on the time step, the weaker blur, Reduce Post Processing Effects) on macOS (M1, quick build, window shown) | Builds without a warning or a recompile. `framerate_audit.py --only particles,effects --steps 30,60,144`: exhaust 267 / 273 / 271 ms, rain 1080 a second, PS2 frames, clouds, video flips, dash and lightning rolls the same at all three; explosions 3033 / 3017 / 3007 ms, 91 steps (a first 30 fps run read 3.28 s: the molotovs set off longer explosions near the spot in that run; a second gave 3033 ms). controls_check 78 / 78 twice (the sprint check -0.62 rad); a first run failed the two "in a car, free aim" checks once (drive-by camera mode 32, the camera not following) and stopped on the aim's lost target - not seen again in two runs. At 144 fps at night the blend is FIX 12 from the history; with Reduce Post Processing Effects on FIX 16 from the last frame, back to the history when off; the menu's Effects label shows whole. Found: shown test runs (`VCS_TEST_VISIBLE=1`, how this Mac runs them) rewrote the player's vcs.ini and ran at the player's timing - fixed (`VCS_KEEP_SETTINGS`, `toolchain.test_window`); vcs.ini unchanged byte for byte across controls_check since |
+| The changes of 2026-11-26 / 27 (own MPEG-2 decoder, no FFmpeg, the recompiler's own libraries, own deflate, committed shaders) on macOS (M1, window shown) | Recompiler: `recompile.py --compare` against the Mac's previous generated/ee - identical, 10,386 files, the same 1196 warnings / 561 errors. Game: one break, `src/video/yuv.cpp` used `size_t` with only `<cstdint>` (Apple's libc++ does not bring it in) - `yuv.h` includes `<cstddef>`. A fresh build folder builds in 2 min 55 s (quick) fetching only SDL3, Dear ImGui and sse2neon, no glslang, no warning. `shaders.py check --rebuild`: the committed SPIR-V / MSL are the same bytes as a compile here. movie_check against Homebrew's FFmpeg (its yuv420p through the game's own BT.601 formula): STINGS 321 / 321, INTRO 2527 / 2527, none dropped, at most 0.07 s from the sound, lowest 57.38 dB (Windows: 57.5). From the Fort Baxter card: barracks and two city spots draw normally, screenshots through the control channel (our deflate) inflate through Python's zlib with valid CRCs. Launcher self-test (Metal, Core Text) and `release.py --platform macos --worktree`: 20 MB image, deps/ 63 MB (SDL3, Dear ImGui, sse2neon), all 41 MSL files inside, no game files |
 | ARM memory ordering: a ThreadSanitizer run | done (200 s: boot, flyover, intro): one report - the pause menu reading a guest byte on the main thread (`vcs_frontend.cpp:92`) while the game thread writes it, an intended peek (one byte can't tear; at worst a frame late). Nothing on the render worker / GS stage handoffs. Gameplay not covered (no card) |
 | Performance: `bench.py` | done (ThinLTO, M1, new game - no card): 60 fps at a 60 cap at every spot and on the drive; game thread 3.7-4.5 ms, render worker 2.3-3.6 ms, GS stage 2.1-3.9 ms a frame |
 | `preserve_none` on arm64 | measured, left off: exceptions unwind through it on Darwin, but the game thread was 4.28 ms against 4.05 without (`ps2_guest_cc.h`) |

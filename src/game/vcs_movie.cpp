@@ -5,9 +5,13 @@
 // IPU and streams the sound through the IOP. Here Play is replaced: the file is read from the disc and demuxed
 // (MPEG-2 program stream: video in stream 0xE0; sound in private stream 1, sub-stream 0xFF, behind a 4-byte header -
 // a Sony "SShd" header (type 1 = 16-bit little-endian PCM, 48 kHz, 2 channels, 512-byte interleave: 256 left samples,
-// then 256 right), "SSbd" + size, then the samples), the video decoded with FFmpeg into RGBA and shown by the presenter
-// at 4:3 (runtime/ps2_present.h), the sound mixed into the audio output (runtime/ps2_audio_out.h) - its played-sample
-// count is the clock the pictures follow. The game thread waits in here, as it did in the game's own player.
+// then 256 right), "SSbd" + size, then the samples), the video decoded by our MPEG-2 decoder (src/video/mpeg2.h) into
+// RGBA and shown by the presenter at 4:3 (runtime/ps2_present.h), the sound mixed into the audio output
+// (runtime/ps2_audio_out.h) - its played-sample count is the clock the pictures follow. The game thread waits in here,
+// as it did in the game's own player.
+//
+// VCS_MOVIE_DUMP=<dir>: before a movie plays, every 30th picture is written there as <MOVIE>_<n>.ppm (the reference
+// tools/movie_check.py compares with).
 #include "game/vcs_movie.h"
 
 #include "ps2_runtime.h"
@@ -16,6 +20,8 @@
 #include "runtime/ps2_disc_image.h"
 #include "runtime/ps2_pad.h"
 #include "runtime/ps2_present.h"
+#include "video/mpeg2.h"
+#include "video/yuv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,18 +33,6 @@
 #include <thread>
 #include <vector>
 #include "runtime/ps2_host_std.h"
-
-#if __has_include(<libavcodec/avcodec.h>)
-#define VCS_MOVIES 1
-extern "C"
-{
-#include <libavcodec/avcodec.h>
-#include <libavutil/frame.h>
-#include <libswscale/swscale.h>
-}
-#else
-#define VCS_MOVIES 0
-#endif
 
 namespace vcs
 {
@@ -177,7 +171,53 @@ namespace vcs
             return std::chrono::duration<double>(ps2x::hostNow().time_since_epoch()).count();
         }
 
-#if VCS_MOVIES
+        // the decoder's problems, if it met any (none on the disc's movies: tools/movie_check.py)
+        void report(const std::string &path, const video::Mpeg2Decoder &decoder)
+        {
+            const video::Mpeg2Stats &s = decoder.stats();
+            if (s.sliceErrors || s.unsupported || s.skippedB)
+                std::fprintf(stderr, "[movie] %s: %llu slice errors, %llu pictures not supported, %llu B pictures skipped (%s)\n",
+                             path.c_str(), static_cast<unsigned long long>(s.sliceErrors),
+                             static_cast<unsigned long long>(s.unsupported), static_cast<unsigned long long>(s.skippedB),
+                             decoder.lastError().c_str());
+        }
+
+        // VCS_MOVIE_DUMP=<dir>: every 30th picture of the movie as <dir>/<MOVIE>_<n>.ppm (n in display order)
+        void dump(const std::string &path, const std::vector<uint8_t> &es, const char *dir)
+        {
+            std::string name = path;
+            const size_t slash = name.find_last_of("\\/");
+            if (slash != std::string::npos)
+                name = name.substr(slash + 1);
+            name = name.substr(0, name.find('.'));
+            video::Mpeg2Decoder decoder;
+            decoder.open(es.data(), es.size());
+            video::Mpeg2Picture p;
+            std::vector<uint8_t> rgba;
+            uint64_t index = 0, written = 0;
+            while (decoder.next(p))
+            {
+                if (index % 30u == 0u)
+                {
+                    rgba.resize(static_cast<size_t>(p.width) * p.height * 4u);
+                    video::yuv420ToRgba(p.y, p.yStride, p.cb, p.cr, p.cStride, p.width, p.height, rgba.data());
+                    char file[64];
+                    std::snprintf(file, sizeof(file), "/%s_%04llu.ppm", name.c_str(), static_cast<unsigned long long>(index));
+                    if (FILE *f = std::fopen((std::string(dir) + file).c_str(), "wb"))
+                    {
+                        std::fprintf(f, "P6\n%d %d\n255\n", p.width, p.height);
+                        for (size_t i = 0; i < rgba.size(); i += 4)
+                            std::fwrite(&rgba[i], 1, 3, f);
+                        std::fclose(f);
+                        ++written;
+                    }
+                }
+                ++index;
+            }
+            std::fprintf(stderr, "[movie] %s: %llu pictures, %llu written to %s\n", path.c_str(),
+                         static_cast<unsigned long long>(index), static_cast<unsigned long long>(written), dir);
+        }
+
         // Plays one movie; false if it could not be read or decoded (then the game goes on as if it was skipped).
         bool play(const std::string &path, uint32_t skipAfterFrames, PS2Runtime *runtime)
         {
@@ -198,19 +238,11 @@ namespace vcs
             std::vector<uint8_t>().swap(file);
             const std::vector<int16_t> sound = soundFrames(pss.sound);
 
-            const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
-            AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : nullptr;
-            AVCodecParserContext *parser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
-            if (!decoder || !parser || avcodec_open2(decoder, codec, nullptr) < 0)
-            {
-                avcodec_free_context(&decoder);
-                if (parser)
-                    av_parser_close(parser);
-                return false;
-            }
-            AVPacket *packet = av_packet_alloc();
-            AVFrame *frame = av_frame_alloc();
-            SwsContext *scaler = nullptr;
+            if (const char *dir = std::getenv("VCS_MOVIE_DUMP"); dir && *dir)
+                dump(path, pss.video, dir);
+            video::Mpeg2Decoder decoder;
+            decoder.open(pss.video.data(), pss.video.size());
+            video::Mpeg2Picture picture;
             std::vector<uint8_t> rgba;
 
             // the sound starts the clock (or the host clock without audio output)
@@ -246,49 +278,14 @@ namespace vcs
                 return soundClock + (nowSeconds() - soundClockAt);
             };
 
-            double frameRate = 30000.0 / 1001.0; // the stream's own rate once the decoder knows it
+            double frameRate = 30000.0 / 1001.0; // the stream's own rate (STINGS 29.97, INTRO 30)
             uint64_t shown = 0, decoded = 0, dropped = 0;
             bool skipHeld = skipPressed(), skipped = false;
-            size_t offset = 0;
-            bool flushing = false, done = false;
             const double started = nowSeconds();
-            while (!done && !runtime->isStopRequested())
+            while (!runtime->isStopRequested() && decoder.next(picture))
             {
-                // next decoded picture
-                int got = avcodec_receive_frame(decoder, frame);
-                if (got == AVERROR(EAGAIN))
-                {
-                    if (offset < pss.video.size())
-                    {
-                        uint8_t *data = nullptr;
-                        int dataSize = 0;
-                        const int used = av_parser_parse2(parser, decoder, &data, &dataSize, pss.video.data() + offset,
-                                                          static_cast<int>(std::min<size_t>(4096u, pss.video.size() - offset)),
-                                                          AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
-                        offset += static_cast<size_t>(std::max(used, 0));
-                        if (dataSize > 0)
-                        {
-                            packet->data = data;
-                            packet->size = dataSize;
-                            avcodec_send_packet(decoder, packet);
-                        }
-                    }
-                    else if (!flushing)
-                    {
-                        avcodec_send_packet(decoder, nullptr);
-                        flushing = true;
-                    }
-                    else
-                        done = true;
-                    continue;
-                }
-                if (got < 0)
-                {
-                    done = true;
-                    continue;
-                }
-                if (decoder->framerate.num > 0 && decoder->framerate.den > 0)
-                    frameRate = av_q2d(decoder->framerate);
+                if (picture.frameRate > 0.0)
+                    frameRate = picture.frameRate;
                 const double due = pss.videoStart + decoded / frameRate;
                 ++decoded;
                 // late by more than a frame: drop it (keeps the pictures with the sound)
@@ -297,12 +294,9 @@ namespace vcs
                     ++dropped;
                     continue;
                 }
-                scaler = sws_getCachedContext(scaler, frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
-                                              frame->width, frame->height, AV_PIX_FMT_RGBA, SWS_POINT, nullptr, nullptr, nullptr);
-                rgba.resize(static_cast<size_t>(frame->width) * frame->height * 4u);
-                uint8_t *planes[1] = {rgba.data()};
-                const int strides[1] = {frame->width * 4};
-                sws_scale(scaler, frame->data, frame->linesize, 0, frame->height, planes, strides);
+                rgba.resize(static_cast<size_t>(picture.width) * picture.height * 4u);
+                video::yuv420ToRgba(picture.y, picture.yStride, picture.cb, picture.cr, picture.cStride, picture.width,
+                                    picture.height, rgba.data());
                 // wait for the picture's moment, feeding the sound and watching for a skip
                 while (clock() < due && !runtime->isStopRequested())
                 {
@@ -329,7 +323,7 @@ namespace vcs
                 if (skipped)
                     break;
                 // the PS2 showed the 512x448 picture across a 4:3 TV
-                ps2ShowMovieFrame(rgba.data(), frame->width, frame->height, 4.0f / 3.0f);
+                ps2ShowMovieFrame(rgba.data(), picture.width, picture.height, 4.0f / 3.0f);
                 ++shown;
                 pushSound();
             }
@@ -343,17 +337,12 @@ namespace vcs
             }
             ps2AudioMovieReset();
             ps2EndMovieFrames();
+            report(path, decoder);
             std::fprintf(stderr, "[movie] %s: %llu pictures shown, %llu dropped, %.1f s%s%s\n", path.c_str(),
                          static_cast<unsigned long long>(shown), static_cast<unsigned long long>(dropped), nowSeconds() - started,
                          skipped ? ", skipped" : "", audio ? "" : ", no sound output (host clock)");
-            sws_freeContext(scaler);
-            av_frame_free(&frame);
-            av_packet_free(&packet);
-            av_parser_close(parser);
-            avcodec_free_context(&decoder);
-            return true;
+            return decoded > 0;
         }
-#endif
 
         // replaces CMoviePlayer::Play(path, 0, skipAfterFrames) (0x40D8B8)
         PS2_GUEST_CC void moviePlay(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -362,15 +351,8 @@ namespace vcs
             const uint32_t skipAfter = GPR_U32(ctx, 6);
             if (g_skipIntro.load(std::memory_order_relaxed))
                 std::fprintf(stderr, "[movie] %s skipped (Display > Intro movies)\n", path.c_str());
-#if VCS_MOVIES
             else
                 play(path, skipAfter, runtime);
-#else
-            else
-                std::fprintf(stderr, "[movie] %s: built without FFmpeg, skipped\n", path.c_str());
-            (void)skipAfter;
-            (void)runtime;
-#endif
             SET_GPR_U64(ctx, 2, 0);
             ctx->pc = GPR_U32(ctx, 31);
         }

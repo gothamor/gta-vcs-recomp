@@ -22,19 +22,19 @@ step loses players, and the README's *Problems* table is mostly those steps goin
 ## A release
 
 `python tools/release.py` (CI on a `v*` tag: `.github/workflows/launcher.yml`) writes
-`build/dist/VCS-Recomp-<version>-windows.zip` (82 MB) and its `.sha256`. One folder inside:
+`build/dist/VCS-Recomp-<version>-windows.zip` (38 MB since 2026-11-27; 82 MB with FFmpeg and the old libraries) and its `.sha256`. One folder inside:
 
 | What | |
 |---|---|
 | `VCSLauncher.exe` | the launcher, one static exe (4 MB) |
 | `VERSION`, `RELEASE.json` | the release's number (the repository's `VERSION`, also built into VCSLauncher.exe's version information; a `v*` tag must match it); its repository, commit and file list (tools/update.py) |
 | `python/` | python.org's embeddable CPython (the version that made the release). Not on PATH: the build hands it to CMake (`-DPython3_EXECUTABLE`, `toolchain.python_defines`), which runs `tools/hlsl_dxbc.py` for the shaders - without it a PC with no Python of its own stopped at "Could NOT find Python3" (0.2.1, issues 67-73) |
-| `deps/` | the libraries CMake would download (tools/deps.py): SDL3, Dear ImGui, zlib, ELFIO, toml11, fmt, libdwarf, rabbitizer, nlohmann/json, and the FFmpeg LGPL build - 136 MB unpacked |
+| `deps/` | the libraries CMake would download (tools/deps.py): SDL3 and Dear ImGui (until 2026-11-26 also FFmpeg's LGPL build, a 35 MB archive: the movies have their own decoder now; until 2026-11-27 zlib, ELFIO, toml11, fmt, libdwarf, rabbitizer and nlohmann/json: DECISIONS.md) |
 | `THIRD_PARTY_LICENSES.txt` | their licences, collected from the libraries themselves |
 | the source | the repository at the tag (`git archive`; `--worktree` for tests) |
 
 With `deps/` there, `toolchain.configure` points CMake at it (`FETCHCONTENT_SOURCE_DIR_<NAME>`,
-`-DFFMPEG_PREBUILT_URL=<zip>`, `FETCHCONTENT_FULLY_DISCONNECTED=ON`): the build needs neither git nor internet - except for
+`FETCHCONTENT_FULLY_DISCONNECTED=ON`): the build needs neither git nor internet - except for
 the compiler: the first build downloads llvm-mingw (~190 MB, once; DECISIONS.md 2026-11-03). Nothing is left to
 install (with `VCS_TOOLCHAIN=msvc` Visual Studio's compiler, which the launcher installs).
 
@@ -73,7 +73,7 @@ GitHub release as the Windows zip, and only when both were made (DECISIONS.md 20
 |---|---|
 | `AppRun` -> `usr/bin/VCSLauncher` | the launcher (2.4 MB: the C++ runtime linked in; needs glibc 2.35+) |
 | `gta-vcs-launcher.desktop`, `.png`, `.DirIcon` | the desktop entry and icon (the name is the Wayland app id) |
-| `usr/share/vcs-recomp/release/` | the release's files as in the zip, without Python (the system's `python3`) and FFmpeg (the system's): the source, `VERSION`, `RELEASE.json`, `deps/` (Linux's list: with Vulkan-Headers, volk and VMA; `deps.py --platform linux`), `THIRD_PARTY_LICENSES.txt` (with the AppImage runtime's) - 174 MB, 5,316 files unpacked |
+| `usr/share/vcs-recomp/release/` | the release's files as in the zip, without Python (the system's `python3`): the source, `VERSION`, `RELEASE.json`, `deps/` (Linux's list: with Vulkan-Headers, volk and VMA; `deps.py --platform linux`), `THIRD_PARTY_LICENSES.txt` (with the AppImage runtime's) - 174 MB, 5,316 files unpacked |
 
 - **The install folder.** The image is read-only and the game is built inside its release folder, so at start the
   launcher compares the image's `RELEASE.json` with the one in `$XDG_DATA_HOME/VCSRecomp/install` (`VCS_INSTALL_DIR`)
@@ -214,7 +214,7 @@ static exe, 17 s from scratch. Layers, each using only those below it:
 | `launcher/main.cpp` | entry, the command-line forms, the frame loop, `--screenshot` |
 | `launcher/screens/` | the window: `screens.cpp` (which mode, transitions, the model's readings), `titlebar`, `backdrop`, `setup`, `home`, `task`, `sheets`, `overlays` (dialogs, toasts), `gallery` |
 | `launcher/ui/` | immediate-mode widgets with retained animation state (`ui.cpp`: ids, hover / press / focus, input layers, `animate` / `spring`, `wakeAt`, tooltips; `widgets.cpp`: buttons, segmented control, toggle, choice rows, cards, pills, status badges that morph, progress bar, rolling numbers, scroll areas, the log view), `theme.h` (every colour and size) |
-| `launcher/render/` | `icons.cpp`: the icons, drawn from distance shapes into the atlas (both OSes); `draw.cpp`: the draw list - one 96-byte instance per primitive (rounded rect with gradient and border, glyph - sharp or Gaussian-blurred, sampled only inside its own texels -, Gaussian shadow, line, arc), base and overlay layers, clip / opacity / offset stacks; `font.cpp`: the glyph atlas (R8, shelf-packed, grows 1024 -> 4096 without moving glyphs, quarter-pixel variants), layout, ellipsis, wrapping; `font_dwrite.cpp` / `font_freetype.cpp`: DirectWrite / FreeType rasterise; `renderer.h`, `d3d11/` (`ui.hlsl`, compiled by fxc at build time) and `vulkan/` (the same `ui.hlsl` through glslang) |
+| `launcher/render/` | `icons.cpp`: the icons, drawn from distance shapes into the atlas (both OSes); `draw.cpp`: the draw list - one 96-byte instance per primitive (rounded rect with gradient and border, glyph - sharp or Gaussian-blurred, sampled only inside its own texels -, Gaussian shadow, line, arc), base and overlay layers, clip / opacity / offset stacks; `font.cpp`: the glyph atlas (R8, shelf-packed, grows 1024 -> 4096 without moving glyphs, quarter-pixel variants), layout, ellipsis, wrapping; `font_dwrite.cpp` / `font_freetype.cpp`: DirectWrite / FreeType rasterise; `renderer.h`, `d3d11/` (`ui.hlsl`, compiled by fxc at build time) and `vulkan/` (the same `ui.hlsl` as committed SPIR-V; `render/compiled`, made by `tools/shaders.py build`) |
 | `launcher/platform/` | `platform.h` (window, input, time, wake, dialogs); `platform_win32.cpp`; `platform_linux.cpp` + `linux/` (`x11.cpp`, `wayland.cpp`, `dbus.cpp`) |
 | `launcher/core/` | `math.h` (rects and rect cutting, sRGB colours, `damp`, a sub-stepped `Spring`, easings), `png.cpp` |
 | `launcher/model/` | the state and the tools it runs: `tasks.cpp` (App, Task, the `@vcs` events, `errorHelp`, settings), `process.cpp` (Job Objects; output and exit wake the UI), `disc_check.cpp`, `system.cpp`, `json.cpp` |
@@ -388,7 +388,7 @@ recompiler, the runtime headers it compiles in, the translate / sync scripts; `r
 | `python tools/report.py [OUT]` | build logs, the newest four game logs (crash reports included), state files, doctor's JSON, Windows / CPU / GPU names; never the disc, generated code or the card |
 | `python tools/update.py check / apply [--zip F]` | GitHub's latest release vs RELEASE.json; apply replaces the release's files, removes the ones the new release dropped, keeps build/ and generated/ and anything added; files in use (the launcher, the running Python) are renamed `*.old` and removed next time, a file held open is tried again for a few seconds; a file it still can't write is skipped and named, `VERSION` / `RELEASE.json` stay the old ones and it fails with `update_incomplete` (the launcher offers the update again; issue 66); checks the `.sha256`; its result says `restart: true` when it put a new release in place (the launcher's Restart button) |
 | `python tools/rip_disc.py list / rip E: OUT.iso` | a disc's sectors (the size its ISO 9660 volume gives) to an .iso, retries, then the check |
-| `python tools/deps.py list / fetch [DIR] / check [DIR]` | the FetchContent pins read from the CMake files (one list); nlohmann/json from its release archive (0.2 MB instead of a 188 MB clone) |
+| `python tools/deps.py list / fetch [DIR] / check [DIR]` | the FetchContent pins read from the CMake files (one list): a shallow clone of each at its tag |
 | `python tools/release.py [--ref vX / --worktree] [--version X] [--launcher EXE]` | the release zip |
 | `python tools/vcs_disc.py check ISO [--json]` | the disc check, for scripts |
 
@@ -508,7 +508,7 @@ On the dev laptop (Mint 22.3, XFCE on X11, i7-6600U, HD 520, Mesa 25), the launc
 | Linux: idle (reduce motion, `--hidden --quit-after 20`) | 7 frames in 20 s (the entrance and the doctor's answer), then none; **5 ms of CPU in all** |
 | Linux: Home, moving (`--hidden --quit-after 10`, paced at 60 Hz) | 346 frames in 10 s (~33 a second after the entrance); 0.96 ms a frame on the laptop at its idle clock (0.33 of it the renderer: upload + submit); 40 ms of CPU a second |
 | `doctor.py` | 0.8 s |
-| Release zip | 82 MB; 1 min to make with the libraries cached, +17 s to fetch them |
+| Release zip | 82 MB (38 MB since 2026-11-27: SDL3 and Dear ImGui are all `deps/` holds); 1 min to make with the libraries cached, +17 s to fetch them |
 | First build from the release, through the hidden launcher (i7-7700K, 8 threads, ThinLTO, offline) | **8 min 42 s**: configure 52 s (with the recompiler), MIPS -> C++ 36 s, configure again 41 s, compile + link 6 min 25 s (786 steps) |
 | The release folder after it | 1.13 GB (build/ 0.75, generated/ 0.20, deps/ 0.12, python/ 0.02) |
 | The built game started by `--play` (hidden, a test card) | boots from the disc, the intro movie 321 pictures, 0 dropped |

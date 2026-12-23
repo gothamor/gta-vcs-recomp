@@ -7,75 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-include(FetchContent)
-
-FetchContent_Declare(
-    elfio
-    GIT_REPOSITORY https://github.com/serge1/ELFIO.git
-    GIT_TAG Release_3.12
-    GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(elfio)
-
-FetchContent_Declare(
-    toml11
-    GIT_REPOSITORY https://github.com/ToruNiina/toml11.git
-    GIT_TAG v4.4.0
-    GIT_SHALLOW TRUE # [gta-recomp] tag only, not the history: toml11's is 348 MB (PS2RECOMP_PATCHES.md)
-    GIT_SUBMODULES "" # [gta-recomp] its submodules are its tests' and docs' (344 MB); TOML11_BUILD_TESTS is off
-)
-FetchContent_MakeAvailable(toml11)
-
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-    GIT_TAG 12.1.0
-    GIT_SHALLOW TRUE # [gta-recomp] tag only, not the history (PS2RECOMP_PATCHES.md)
-)
-FetchContent_MakeAvailable(fmt)
- 
-FetchContent_Declare(
-    libdwarf
-    GIT_REPOSITORY https://github.com/davea42/libdwarf-code.git
-    GIT_TAG v2.2.0
-    GIT_SHALLOW TRUE
-)
-
-set(BUILD_DWARFDUMP    OFF CACHE BOOL "" FORCE)
-set(BUILD_DWARFEXAMPLE OFF CACHE BOOL "" FORCE)
-set(BUILD_DWARFGEN     OFF CACHE BOOL "" FORCE)
-
-set(BUILD_SHARED   OFF CACHE BOOL "" FORCE)
-set(BUILD_NON_SHARED ON CACHE BOOL "" FORCE)
-
-FetchContent_MakeAvailable(libdwarf)
-
-set(LIBDWARF_INCLUDE_DIR "${libdwarf_SOURCE_DIR}/src/lib/libdwarf")
-
-FetchContent_Declare(
-    rabbitizer
-    GIT_REPOSITORY https://github.com/Decompollaborate/rabbitizer.git
-    GIT_TAG 1.14.3
-    GIT_SHALLOW TRUE # [gta-recomp] tag only, not the history (PS2RECOMP_PATCHES.md)
-)
-FetchContent_MakeAvailable(rabbitizer)
-
-if (NOT TARGET rabbitizer)
-    file(GLOB_RECURSE RABBITIZER_SOURCES CONFIGURE_DEPENDS
-        "${rabbitizer_SOURCE_DIR}/src/analysis/*.c"
-        "${rabbitizer_SOURCE_DIR}/src/common/*.c"
-        "${rabbitizer_SOURCE_DIR}/src/instructions/*.c"
-        "${rabbitizer_SOURCE_DIR}/src/instructions/*/*.c"
-    )
-
-    add_library(rabbitizer STATIC ${RABBITIZER_SOURCES})
-
-    target_include_directories(rabbitizer PUBLIC
-        "${rabbitizer_SOURCE_DIR}/include"
-        "${rabbitizer_SOURCE_DIR}/tables"
-        "${rabbitizer_SOURCE_DIR}/tables/tables"
-    )
-endif()
+# [gta-recomp] Nothing downloaded (DECISIONS.md 2026-11-27, PS2RECOMP_PATCHES.md): the recompiler's own code replaced
+# - ELFIO: include/ps2recomp/elf_file.h reads the ELF
+# - toml11: include/ps2recomp/toml_lite.h reads the config
+# - fmt: ps2recomp::format (include/ps2recomp/format.h) writes the same text
+# - libdwarf: retail ELFs carry no DWARF, and the parser no longer reads it
+# - rabbitizer: src/lib/r5900_disasm.cpp identifies and disassembles the instructions (its tables: r5900_tables.inc)
 
 file(GLOB_RECURSE PS2RECOMP_LIB_SOURCES CONFIGURE_DEPENDS
     src/lib/*.cpp
@@ -88,30 +25,14 @@ file(GLOB_RECURSE PS2RECOMP_HEADERS CONFIGURE_DEPENDS
 
 add_library(ps2_recomp_lib STATIC ${PS2RECOMP_LIB_SOURCES} ${PS2RECOMP_HEADERS})
 
-target_compile_definitions(ps2_recomp_lib
-PUBLIC
-    LIBDWARF_STATIC
-PRIVATE
-    LIBDWARF_STATIC
-)
-
 target_include_directories(ps2_recomp_lib
 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${elfio_SOURCE_DIR}
-    ${LIBDWARF_INCLUDE_DIR}
 
 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../ps2xRuntime/include
 )
 
-target_link_libraries(ps2_recomp_lib
-PUBLIC
-    fmt::fmt
-    toml11::toml11 
-    dwarf
-    rabbitizer
-)
 
 file(GLOB_RECURSE PS2RECOMP_EXE_SOURCES CONFIGURE_DEPENDS
     src/runner/*.cpp

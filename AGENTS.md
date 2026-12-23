@@ -46,6 +46,7 @@ choices).
 | `src/main.cpp` | Launcher: ISO, settings registration, runtime start |
 | `src/game/` | Game-specific code: overrides / hooks (`vcs_overrides.cpp`), native draw HLE (`vcs_hle_world.cpp`), display (`vcs_display.cpp`), the trainer (`vcs_trainer.cpp`), frame timing (`vcs_framerate.cpp`, per-frame mission meters `vcs_script_timing.cpp`, particles `vcs_particle_timing.cpp`, lightning / clouds / shake / other effects `vcs_effects_timing.cpp`), the player's controls (`vcs_input.cpp`; free aim `vcs_aim.cpp`; the pause menu's keys and mouse `vcs_frontend.cpp`), the game's music / effects levels as settings (`vcs_volume.cpp`), button prompts by device (`vcs_prompts.cpp`, its glyphs `vcs_glyph_art.cpp`), traffic / pedestrian density and draw distance (`vcs_world_detail.cpp`), the NPC drive-by's fire rate (`vcs_driveby.cpp`), mission scripts stuck above 30 fps (`vcs_script_fixes.cpp`) |
 | `src/render/`, `src/rhi/`, `src/platform/` | Presenter + shaders (HLSL; DXBC by fxc, SPIR-V by `tools/hlsl_spirv.py`, MSL by `tools/hlsl_msl.py`), the RHI (backends `d3d11/`, `vulkan/`, `metal/`, `null/`; only they see a graphics API), SDL3 platform layer |
+| `src/video/` | The movies' MPEG-2 decoder (`mpeg2.cpp`, ISO/IEC 13818-2; no FFmpeg since 2026-11-26) and YCbCr -> RGBA (`yuv.cpp`) |
 | `src/sound/` | Sony's libsd on the host (the native sound driver in `src/game/vcs_sound.cpp` drives the SPU2 through it) |
 | `src/settings/`, `src/ui/` | Settings registry + vcs.ini, the in-game settings menu (F2), the trainer menu (F5) |
 | `src/debug/` | Crash handler, watchdog, sampling profiler, self-test, memory watch, the F3 game-state panel (`game_info.cpp`, also `gamectl.py gameinfo`) |
@@ -63,7 +64,9 @@ python tools/build.py --iop-tests           # SPU2 unit tests (reverb, interpola
 python tools/build.py --quick               # no LTO (= --opt none): fast relinks; kept until --opt lto
 python tools/build.py --check-deps          # Linux: missing packages and the command that installs them; macOS: the
                                             # Command Line Tools (docs/MACOS.md)
-python3 tools/shader_tools.py               # macOS: glslang + SPIRV-Cross for the Metal shaders (the build runs it)
+python tools/shaders.py build|check         # the Vulkan / Metal shaders: compiled once (pinned glslang + SPIRV-Cross,
+                                            # tools/shader_tools.py) and committed in compiled/; after editing an .hlsl,
+                                            # build (build.py does it when it sees the change) and commit compiled/ too
 python tools/build.py --opt none|lto|pgo    # game optimisation, kept until changed (lto: the default; pgo: ThinLTO + profile, trains if needed)
 python tools/bench.py [OUT]                  # game-thread benchmark: fixed city spots + an AI drive (game / worker ms)
 python tools/cruise.py run [OUT] [ENV=VAL]   # stutter rig: the car along a fixed route at 144 km/h, every frame timed;
@@ -82,7 +85,10 @@ python3 tools/release.py --platform linux [--worktree --allow-new-glibc]   # the
                                              # Ubuntu 22.04 for glibc 2.35; a v* tag publishes zip + AppImage together)
 python3 tools/release.py --platform macos [--worktree]   # the macOS .dmg: the app next to an Applications link
                                              # (tools/dmg.py writes the Finder layout; `dmg.py show X.dmg` prints it)
-python tools/deps.py list|fetch|check        # the libraries CMake downloads; deps/ makes the build offline
+python tools/deps.py list|fetch|check        # the libraries CMake downloads (SDL3, Dear ImGui; Linux: the Vulkan
+                                             # headers, volk, VMA; macOS: sse2neon); deps/ makes the build offline
+python tools/recompile.py --compare DIR      # recompile and require generated/ee byte for byte DIR (a change to the
+                                             # recompiler that must not change its output; a copy of generated/ee first)
 python tools/backup.py create|list|restore   # memory card backups (VCS_DATA_DIR honoured: test on copies)
 python tools/setup_vs.py status|install [--dry-run]   # Visual Studio Build Tools (+ clang) from Microsoft, elevated
 python tools/hlsl_dxbc.py ... [--check-fxc FXC]       # HLSL -> DXBC through Windows' d3dcompiler_47.dll (no Windows SDK)
@@ -116,6 +122,9 @@ python tools/menu_check.py [OUT]                              # the pause menu: 
                                                               # map drag), the gamepad as before
 python tools/prompts_check.py [OUT]                           # button prompts: each glyph set in help text and the menu, the
                                                               # device switch, Original unchanged
+python tools/movie_check.py [OUT]                             # the intro movies: every picture shown, in time with the
+                                                              # sound, matching the pictures FFmpeg decoded (baseline)
+python tools/pss_survey.py [ISO]                              # the MPEG-2 features the movies use (analysis only)
 python tools/irxdis.py --decompile X.IRX OUT.c                # an IOP module as C (headless Ghidra; analysis only)
 python tools/eedecomp.py 0x2f7d58 [...] [--out FILE]          # game functions as C (the analysed EE project; analysis only)
 ```
