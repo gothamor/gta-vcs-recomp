@@ -322,132 +322,46 @@ namespace
             applyAspect();
     }
 
-    // Graphics > Resolution (docs/SETTINGS_MENU_WIDESCREEN.md): the size the picture is drawn at, as width << 16 | height;
-    // "1920x1080" in vcs.ini. 640x448, the PS2's own, is the renderer's exact 1x (in widescreen wider by the view).
-    constexpr int packResolution(int w, int h) { return w << 16 | h; }
-    constexpr int kOriginalResolution = packResolution(640, 448);
-
-    std::string printResolution(int v) { return std::to_string(v >> 16) + "x" + std::to_string(v & 0xFFFF); }
-
-    int parseResolution(const std::string &text)
+    // Internal resolution: what the setting can be, up to the monitor's resolution (the user's choice, DECISIONS.md
+    // 2026-12-26). A multiple fits when its lines are no more than the monitor shows of a picture of the aspect ratio in
+    // use; Match window, the monitor's own in full screen, is the most.
+    const std::vector<settings::Choice> kScales = {{"1x (original)", 1}, {"2x", 2}, {"3x", 3}, {"4x", 4},
+                                                   {"6x", 6},            {"8x", 8}, {"Match window", 0}};
+    bool scaleFits(int scale)
     {
         int w = 0, h = 0;
-        char rest = 0;
-        if (std::sscanf(text.c_str(), "%dx%d%c", &w, &h, &rest) != 2 || w < 320 || h < 224 || w > 8192 || h > 8192)
-            return -1;
-        return packResolution(w, h);
+        platform::monitorSize(w, h);
+        if (scale <= 1 || w <= 0 || h <= 0)
+            return true;
+        const int code = settings::value("display.aspect");
+        const float aspect = code != 0 ? aspectFor(code) : std::clamp(static_cast<float>(w) / h, kNarrowestAspect, kWidestAspect);
+        return 448 * scale <= std::min(static_cast<float>(h), w / aspect) + 0.5f;
     }
 
-    // macOS: half the monitor's width and height, marked as recommended in the list (the user's choice: a Mac's screen has
-    // more pixels than its GPU draws well; each of the picture's then covers 2x2 of them). None (0 x 0) elsewhere, or
-    // where half is under 720 lines (a 1080p monitor on a Mac).
-    platform::Resolution recommendedResolution()
+    std::vector<settings::Choice> scalesOffered()
     {
-#if defined(__APPLE__)
-        const platform::Resolution own = platform::displayResolution();
-        if (own.height / 2 >= 720)
-            return {own.width / 2, own.height / 2};
-#endif
-        return {};
-    }
-
-    // The sizes to choose from, smallest first: the PS2's, then the ones the monitor reports and the usual ones (some
-    // systems report only the monitor's own) of the monitor's shape (within 3%: 1366x768 is 16:9), none larger than the
-    // monitor, whose own is the last.
-    std::vector<platform::Resolution> resolutions()
-    {
-        static constexpr platform::Resolution kUsual[] = {
-            {1280, 720},  {1366, 768},  {1600, 900},  {1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}, {5120, 2880}, {7680, 4320}, // 16:9
-            {1280, 800},  {1440, 900},  {1680, 1050}, {1920, 1200}, {2560, 1600}, {2880, 1800}, {3840, 2400},                             // 16:10
-            {1720, 720},  {2560, 1080}, {3440, 1440}, {3840, 1600}, {5120, 2160},                                                         // 21:9
-            {2560, 720},  {3840, 1080}, {5120, 1440},                                                                                     // 32:9
-            {1080, 720},  {1440, 960},  {1920, 1280}, {2160, 1440}, {2256, 1504}, {3000, 2000},                                           // 3:2
-            {800, 600},   {1024, 768},  {1280, 960},  {1600, 1200}, {2048, 1536}, {1280, 1024}};                                          // 4:3, 5:4
-        const platform::Resolution own = platform::displayResolution();
-        std::vector<platform::Resolution> out = platform::displayModes();
-        out.insert(out.end(), std::begin(kUsual), std::end(kUsual));
-        out.push_back(own);
-        out.push_back(recommendedResolution());
-        std::erase_if(out, [&](const platform::Resolution &r) {
-            return r.width < 640 || r.height < 448 || (own.width > 0 && (r.width > own.width || r.height > own.height)) ||
-                   (own.width > 0 && std::fabs(static_cast<float>(r.width) * own.height / (static_cast<float>(r.height) * own.width) - 1.0f) >= 0.03f) ||
-                   parseResolution(printResolution(packResolution(r.width, r.height))) < 0;
-        });
-        out.push_back({640, 448});
-        auto value = [](const platform::Resolution &r) { return packResolution(r.width, r.height); }; // by width, then height
-        std::sort(out.begin(), out.end(), [&](const auto &a, const auto &b) { return value(a) < value(b); });
-        out.erase(std::unique(out.begin(), out.end(), [&](const auto &a, const auto &b) { return value(a) == value(b); }), out.end());
-        return out;
-    }
-
-    std::vector<settings::Choice> resolutionChoices()
-    {
-        const platform::Resolution own = platform::displayResolution();
-        const int monitor = packResolution(own.width, own.height), current = settings::value("display.resolution");
-        const platform::Resolution half = recommendedResolution();
-        const int recommended = packResolution(half.width, half.height);
         std::vector<settings::Choice> out;
-        for (const platform::Resolution &r : resolutions())
-        {
-            const int v = packResolution(r.width, r.height);
-            const char *note = v == kOriginalResolution ? " (original)" : v == monitor ? " (monitor)" : v == recommended ? " (recommended)" : "";
-            out.push_back({printResolution(v) + note, v});
-        }
-        // one chosen on another monitor, or typed into vcs.ini: listed too
-        if (std::none_of(out.begin(), out.end(), [&](const settings::Choice &c) { return c.value == current; }))
-            out.push_back({printResolution(current), current});
+        for (const settings::Choice &c : kScales)
+            if (scaleFits(c.value) || c.value == settings::value("display.scale")) // the one in use stays listed
+                out.push_back(c);
         return out;
-    }
-
-    // The listed resolution whose picture, at the aspect ratio in use, has the number of lines closest to
-    // `lines`: the monitor's own when that is as many as it has or more.
-    int resolutionForLines(int lines)
-    {
-        const float aspect = aspectFor(settings::value("display.aspect"));
-        int best = kOriginalResolution, bestOff = std::abs(448 - lines); // (the original has its 448 lines at any aspect)
-        for (const platform::Resolution &r : resolutions())
-        {
-            const int off = std::abs(static_cast<int>(std::lround(std::min<float>(r.height, r.width / aspect))) - lines);
-            if (off < bestOff)
-            {
-                best = packResolution(r.width, r.height);
-                bestOff = off;
-            }
-        }
-        return best;
     }
 
     // One-time changes to a vcs.ini from an older version of the game: settings.version in it says which were made. The
     // game writes the current number at its first start, so each runs once per player, and never for a new one.
-    //   1 (2026-12-26): Internal resolution, a multiple of 640x448 (display.scale, older: scale; 0 = the window's size),
-    //     became Resolution. The monitor's own is the ceiling: a larger multiple comes down to it, a smaller one becomes
-    //     the closest resolution (the user's choice); 1x was the default, as now.
-    // Called once the window exists (its monitor decides).
+    //   1 (2026-12-26): an Internal resolution above the monitor's comes down to it (Match window).
+    // Before applyAll (the renderer reads the scale when it starts), after restoreWindowPlacement (which monitor).
     void upgradeSettings()
     {
         constexpr int kVersion = 1;
-        if (std::atoi(settings::state("settings.version").c_str()) >= kVersion || settings::overridden("display.resolution") ||
-            platform::displayResolution().height <= 0)
+        int w = 0, h = 0;
+        platform::monitorSize(w, h);
+        if (std::atoi(settings::state("settings.version").c_str()) >= kVersion || settings::overridden("display.scale") || h <= 0)
             return;
-        std::string old = settings::state("display.scale");
-        if (old.empty())
-            old = settings::state("scale");
-        const int scale = old.empty() ? 1 : std::atoi(old.c_str());
-        if (settings::state("display.resolution").empty() && scale != 1 && scale >= 0 && scale <= 8)
+        if (const int scale = settings::value("display.scale"); !scaleFits(scale))
         {
-            int lines = 448 * scale;
-            if (scale == 0) // the window's size: the monitor's in full screen
-            {
-                int w = 0, h = 0;
-                platform::windowSize(w, h);
-                lines = platform::fullscreen() || h <= 0
-                            ? 8192
-                            : static_cast<int>(std::lround(std::min<float>(h, w / aspectFor(settings::value("display.aspect")))));
-            }
-            const int v = resolutionForLines(lines);
-            settings::set("display.resolution", v);
-            std::fprintf(stderr, "[settings] internal resolution %s is now resolution %s\n",
-                         scale == 0 ? "Match window" : (old + "x").c_str(), printResolution(v).c_str());
+            settings::set("display.scale", 0);
+            std::fprintf(stderr, "[settings] internal resolution %dx is more than the monitor's %dx%d: now Match window\n", scale, w, h);
         }
         settings::setState({{"settings.version", std::to_string(kVersion)}});
     }
@@ -467,11 +381,10 @@ namespace
 #else
     constexpr int kVsyncDefault = 0;
 #endif
-    // Balanced (until 2026-11-14 "Widescreen, light" at 1x; the user asked for the name and 2x: the monitor's
-    // resolution closest to twice the PS2's lines, set with it).
-    const Preset kBalanced[] = {{"display.aspect", 0}, {"display.hud", 2},  {"display.msaa", 1}, {"display.aniso", 4},
-                                {"display.timing", 1}, {"display.fps", 60}, {"display.vsync", kVsyncDefault}};
-    const char *const kPresetKeys[] = {"display.aspect", "display.hud", "display.cutscene_bars", "display.resolution", "display.msaa",
+    // Balanced (until 2026-11-14 "Widescreen, light" at 1x; the user asked for the name and 2x).
+    const Preset kBalanced[] = {{"display.aspect", 0}, {"display.hud", 2},    {"display.scale", 2},  {"display.msaa", 1},
+                                {"display.aniso", 4},  {"display.timing", 1}, {"display.fps", 60}, {"display.vsync", kVsyncDefault}};
+    const char *const kPresetKeys[] = {"display.aspect", "display.hud", "display.cutscene_bars", "display.scale", "display.msaa",
                                        "display.aniso",  "display.timing", "display.fps", "display.vsync"};
 
     template <size_t N> void applyPreset(const char *name, const Preset (&values)[N])
@@ -554,13 +467,14 @@ namespace
         s.section = "Presets";
         s.label = "Balanced";
         s.help = "Widescreen in the window's shape with the HUD at the screen edges, 60 fps with frame-rate independent "
-                 "timing, about twice the original resolution, no anti-aliasing, 4x texture filtering. Timing and "
-                 "filtering apply after a restart.";
+                 "timing, twice the original resolution, no anti-aliasing, 4x texture filtering. Resolution and timing "
+                 "apply after a restart.";
         s.type = Type::Action;
         s.button = "Apply";
         s.onChange = [](int) {
             applyPreset("Balanced", kBalanced);
-            settings::set("display.resolution", resolutionForLines(2 * 448));
+            if (!scaleFits(2)) // a monitor with fewer lines
+                settings::set("display.scale", 0);
         };
         settings::add(s);
 
@@ -625,30 +539,21 @@ namespace
         settings::add(s);
 
         s = {};
-        s.key = "display.resolution";
+        s.key = "display.scale";
+        s.alias = "scale";
         s.page = "Graphics";
         s.section = "Image quality";
-        s.label = "Resolution";
-        s.help = "The size the game is drawn at, up to your monitor's own (the sharpest). The picture is scaled to fill the "
-                 "screen or the window, so a lower one only looks softer and runs faster. 640x448 is the PS2's.";
+        s.label = "Internal resolution";
+        s.help = "Renders the game at a multiple of 640x448 (in widescreen as many times wider as the view: 1x at 16:9 "
+                 "is 853x448), as far as your monitor's resolution, or at the window's own resolution: the monitor's in full "
+                 "screen (sharpest; the effects keep the original's look). Costs GPU time.";
         s.type = Type::Choice;
-        s.choicesNow = resolutionChoices;
-        s.print = printResolution;
-        s.parse = parseResolution;
-        s.defaultValue = kOriginalResolution;
-        s.env = "VCS_RESOLUTION";
-        s.onChange = [](int v) {
-            const bool original = v == kOriginalResolution;
-            gsHwSetResolution(original ? 0u : static_cast<uint32_t>(v >> 16), original ? 0u : static_cast<uint32_t>(v & 0xFFFF));
-        };
-        // the renderer's own switch, for tests: a multiple of the PS2's (0: the window's size)
-        if (const char *e = std::getenv("PS2X_HW_SCALE"); e && *e)
-        {
-            const int n = std::clamp(std::atoi(e), 1, 8);
-            s.locked = [] { return true; };
-            s.lockedValue = packResolution(640 * n, 448 * n);
-            s.lockedNote = "Locked: the environment variable PS2X_HW_SCALE sets it for this run.";
-        }
+        s.choices = kScales;
+        s.choicesNow = scalesOffered;
+        s.defaultValue = 1;
+        s.apply = Apply::Restart;
+        s.env = "PS2X_HW_SCALE";
+        s.onChange = [](int v) { setEnv("PS2X_HW_SCALE", std::to_string(v)); }; // read when the renderer starts
         settings::add(s);
 
         auto applyVolume = [](int) {
@@ -1011,8 +916,9 @@ int main(int argc, char *argv[])
         // toolchain.test_window when VCS_TEST_VISIBLE=1)
         if (const char *keep = std::getenv("VCS_KEEP_SETTINGS"); ps2control::hiddenMode() || (keep && keep[0] == '1'))
             settings::keepFile();
-        settings::applyAll();
         restoreWindowPlacement();
+        upgradeSettings();
+        settings::applyAll();
         const fs::path isoPath = locateIso(argc, argv);
         if (isoPath.empty())
         {
@@ -1063,7 +969,7 @@ int main(int argc, char *argv[])
 
         PS2Runtime runtime;
         // the settings menu draws in the runtime's UI hook (registered before initialize(), which runs the init hook)
-        runtime.setDebugUiCallbacks([](PS2Runtime &, void *) { upgradeSettings(); },
+        runtime.setDebugUiCallbacks([](PS2Runtime &, void *) {},
                                     [](PS2Runtime &, void *) {
                                         altEnter();
                                         screenshotKey();
@@ -1112,11 +1018,11 @@ int main(int argc, char *argv[])
                 spec->onChange(0);
                 return reply("ok pressed");
             }
-            if (space != std::string::npos && !settings::set(key, settings::fromText(*spec, args.substr(space + 1))))
+            if (space != std::string::npos && !settings::set(key, std::atoi(args.c_str() + space + 1)))
                 return reply("error refused");
-            reply("ok " + settings::text(*spec, settings::value(key)));
+            reply("ok " + std::to_string(settings::value(key)));
         });
-        // choices <key> -> ok <label>|<label>...: what the menu's list of a Choice setting shows
+        // choices <key> -> ok <label>|<label>...: what the menu's list of a Choice setting offers
         ps2control::addCommand("choices", [](const std::string &args, ps2control::Reply reply) {
             for (const settings::Spec &s : settings::all())
                 if (s.key == args && s.type == settings::Type::Choice)

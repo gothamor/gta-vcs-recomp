@@ -1580,21 +1580,14 @@ work is in the history (commits 0a9746c, c08fe2f, 159097d, 03982e4, bc49481) - w
 the way (the world lists and how the walk draws them, the cell slots, the CPools' objects and dummies, the lighting
 block, CPointLights) in their game-internals.md changes - should it be wanted again.
 
-## 2026-12-26 - A list of resolutions instead of 1x-8x (the user's decision; details Claude's)
+## 2026-12-26 - Internal resolution stops at the monitor's (the user's decision; details Claude's)
 
-The user asked for the 1x / 2x / 3x options to go and for players to set the resolution as in any other game, up to
-their monitor's own. Graphics > Internal resolution became **Resolution** (`display.resolution`, WxH). Details:
-- The largest choice is the monitor's own. The menu so loses supersampling (6x / 8x, or 4x on a 1080p monitor); a larger
-  size typed into vcs.ini still works, and MSAA stays.
-- The default stays the PS2's 640x448 ("authentic by default"), now the first entry of the list.
-- It sets the size the picture is drawn at, not the monitor's mode (borderless full screen: 2026-10-27) nor the
-  window's size: the window keeps the place and size the player gave it, and the picture is scaled to it.
-- It applies live; the multiple needed a restart.
-- Only sizes of the monitor's own shape are listed, plus 640x448, on every system (the user's decision).
-- On macOS half the monitor's resolution is marked "(recommended)" (the user's request): Macs' screens have more pixels
-  than their GPUs draw well.
-- Players' old settings are converted with the monitor's resolution as the ceiling (the user's decision: many had chosen
-  far more than their screen shows, or their PC can draw): above it comes down to it, below it goes to the closest
-  resolution, never up to the monitor's. Once, for this update only: `settings.version` in vcs.ini records it.
-- Balanced ("2x") takes the monitor-shaped resolution closest to 896 lines: 1600x900, or 1440x900 at 16:10.
-- `PS2X_HW_SCALE` stays as the test tools' switch: the reference captures are 1x.
+Many players choose the highest setting, far more than their screen shows or their PC can draw. The menu now offers the
+multiples up to the monitor's resolution, and Match window.
+- Tried first, the same day: a list of real resolutions in place of the multiples (51a6ea6, 8f058df; on main, never in a
+  release). The user did not like it and asked for the multiples back, with the monitor's resolution as the most.
+- An old setting above the monitor's comes down to Match window, once, for this update only (the user's wish):
+  `settings.version` in vcs.ini records it. A setting that fits is not touched.
+- Match window rather than the largest multiple that fits: in full screen it is the monitor's resolution exactly, the
+  ceiling asked for.
+- Drawing above the monitor's resolution also smoothed edges (supersampling); MSAA is the option for that.
