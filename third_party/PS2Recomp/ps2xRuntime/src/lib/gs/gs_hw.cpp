@@ -692,6 +692,7 @@ namespace
         OptMap = 1u << 5,        // the reflection map filtered at its own size (mapFiltered)
         OptPicture = 1u << 6,    // the finished picture shown and kept for the motion blur as it is, not copied (sharePicture)
         OptUnread = 1u << 7,     // draws into a target that the frame drops before anything reads it left out (droppedUnread)
+        OptSelfRead = 1u << 8,   // a draw that reads its own target: two textures swapped, no copy (selfRead)
     };
     uint32_t hwOptimisations()
     {
@@ -1919,7 +1920,8 @@ namespace
                 t = m_dev.createTexture(d);
             if (!depth && opt(OptTargetClear)) // [gta-recomp] by its first pass (takeClear)
             {
-                endPass(); // as before: what used the texture last is done
+                if (m_passColor == t.get()) // a dropped target's, its pass still open
+                    endPass();
                 m_toClear.push_back(t.get());
             }
             else
@@ -3346,6 +3348,7 @@ namespace
 
             // texture: decoded VRAM, another render target, or this target itself (sampled from a copy)
             rhi::Texture *tex = nullptr;
+            rhi::Texture *ownTexture = nullptr; // [gta-recomp] selfRead
             Scale rtScale; // the render target read: its pixels per PS2 pixel
             const bool plainTexture = layer && layer->texture; // a native buffer, read like decoded VRAM
             if (s.tme && plainTexture)
@@ -3364,7 +3367,12 @@ namespace
                         {
                             tex = &readable(it->second); // multisampled: a resolved copy, not the bound target
                             if (s.rtFbp == s.fbp && it->second.samples <= 1u)
-                                tex = feedbackCopy(*tex);
+                            {
+                                if (ownColor && opt(OptSelfRead)) // [gta-recomp]
+                                    tex = ownTexture = selfRead(*ownColor), colorTarget = ownColor->color.get();
+                                else
+                                    tex = feedbackCopy(*tex);
+                            }
                         }
                     }
                 }
@@ -3375,7 +3383,6 @@ namespace
                 }
             }
 
-            bindPass(colorTarget, depthTarget, ownDepth);
             int x0 = 0, y0 = 0, x1 = 0, y1 = 0; // the scissor, target pixels
             {
                 // [gta-recomp] the scissor passes GS pixels scx0..scx1, sampled at their integer positions: moved by the
@@ -3398,12 +3405,6 @@ namespace
                 auto edgeX = [&](float e) { return sq == 1.0f ? e : pv + (e + o - pv) * sq - o; };
                 x0 = edge(edgeX(s.scx0 * scw - o), sx, ox, tw), x1 = std::max(x0, edge(edgeX((s.scx1 + 1.0f) * scw - o), sx, ox, tw));
                 y0 = edge(s.scy0 - o, sy, oy, th), y1 = std::max(y0, edge(s.scy1 + 1.0f - o, sy, oy, th));
-                m_dev.setScissor(x0, y0, x1 - x0, y1 - y0);
-                if (ownColor)
-                    ownColor->used(static_cast<uint32_t>(x1), static_cast<uint32_t>(y1)); // [gta-recomp] redrawnRows
-                if (ownDepth && depthOn) // [gta-recomp] clearsWhole
-                    ownDepth->usedW = std::max(ownDepth->usedW, static_cast<uint32_t>(x1)),
-                    ownDepth->usedH = std::max(ownDepth->usedH, static_cast<uint32_t>(y1));
             }
 
             DrawConstants c{};
@@ -3529,11 +3530,17 @@ namespace
                                   mapFiltered(s, c, b, mask, *tex, *colorTarget, targetScale, verts, first, count, static_cast<uint32_t>(x1),
                                               static_cast<uint32_t>(y1));
             if (filtered)
-            {
-                bindPass(colorTarget, depthTarget);
-                m_dev.setScissor(x0, y0, x1 - x0, y1 - y0);
                 c.atstArefAfailRt[3] = 0; // read as sampleRtFiltered's other pixels do: at the texel's number
-            }
+
+            bindPass(colorTarget, depthTarget, ownDepth);
+            if (ownTexture) // [gta-recomp] selfRead: the target's own picture first
+                quad(*ownTexture, {0.0f, 0.0f, 1.0f, 1.0f}, *colorTarget, 0, 0, colorTarget->desc().width, colorTarget->desc().height, false, false);
+            m_dev.setScissor(x0, y0, x1 - x0, y1 - y0);
+            if (ownColor)
+                ownColor->used(static_cast<uint32_t>(x1), static_cast<uint32_t>(y1)); // [gta-recomp] redrawnRows
+            if (ownDepth && depthOn) // [gta-recomp] clearsWhole
+                ownDepth->usedW = std::max(ownDepth->usedW, static_cast<uint32_t>(x1)),
+                ownDepth->usedH = std::max(ownDepth->usedH, static_cast<uint32_t>(y1));
 
             // pass 1: pixels passing the alpha test (or all of them)
             auto submit = [&](uint8_t writeMask, bool writeZ)
@@ -3571,6 +3578,19 @@ namespace
                 mapSpread(c, first, count);
         }
 
+        // [gta-recomp] OptSelfRead: a draw that samples its own target (VCS's once a frame, over the sky). Its texture becomes
+        // what the draw reads, and the frame goes on in another one that gets the same picture as its pass begins: the copy
+        // it replaces read and wrote the whole target once more, and the pass after it loaded that
+        rhi::Texture *selfRead(Rt &rt)
+        {
+            endPass();
+            TexturePtr next = makeTarget(rt.w, rt.h, false, rt.scale);
+            spareTarget(std::move(m_selfRead)); // the last one's
+            m_selfRead = std::move(rt.color);
+            rt.color = std::move(next);
+            return m_selfRead.get();
+        }
+
         // a draw that samples its own target reads a copy (D3D cannot sample a bound render target)
         rhi::Texture *feedbackCopy(rhi::Texture &target)
         {
@@ -3606,6 +3626,7 @@ namespace
         std::unordered_map<uint32_t, std::unique_ptr<rhi::Pipeline>> m_drawPipelines;
         std::unordered_map<uint32_t, Rt> m_rts;
         std::vector<TexturePtr> m_spareTargets; // [gta-recomp] spareTarget / takeSpare
+        TexturePtr m_selfRead;                  // [gta-recomp] selfRead
         struct Remainder
         {
             TexturePtr from;

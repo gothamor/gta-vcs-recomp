@@ -956,8 +956,8 @@ uncapped, MSAA off, bilinear, composed at 2560x1600, Apple M1 (`tools/gpu_bench.
 
 | internal | before: GPU ms / fps | now | |
 |---|---|---|---|
-| 3x (2304x1344) | 29.1 / 34 | 5.8 / 172 | 5.0 times |
-| 4x (3072x1792) | 53.2 / 19 | 9.5 / 106 | 5.6 times |
+| 3x (2304x1344) | 29.1 / 34 | 5.1 / 188 | 5.7 times |
+| 4x (3072x1792) | 53.2 / 19 | 8.8 / 113 | 6.0 times |
 
 Everything is in the shared renderer (`gs_hw.cpp`, `gs_draw.hlsl`), so D3D11 and Vulkan do the same work less; only the
 M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = the renderer as before.
@@ -983,6 +983,12 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
   a draw half a PS2 pixel off.
 - **Unread draws [128]**: at the end of a frame VCS draws its reflection map a second time, and then uploads something
   else into that memory: that copy and what the bloom and the trails left there are never read (`droppedUnread`).
+- **The self-copy [256]**: the draw that reads its own target (the sky, moved by about a pixel) read a copy of it. The
+  texture it had is what the draw reads now, and a second one gets the picture as the pass begins (`selfRead`).
+- The trails and the motion blur are one pass (making a target ended the open one), and the reflection map's filter runs
+  before its target's pass begins, not in the middle of it.
+- Looked at and left: the world's ~490 draws all blend, though most are opaque. Without blending an M1 could skip their
+  hidden pixels: at most 0.45 of 8.8 ms at 4x, with see-through surfaces drawn solid too.
 
 **The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
 with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, fog,
