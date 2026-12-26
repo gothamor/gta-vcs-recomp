@@ -406,6 +406,11 @@ dropped on uploads (lazy render-target patching).
       (preserve_none), smaller game-thread items, PGO retrained. PGO build, independent timing, unlimited (= 240):
       Fort Baxter 223 fps, city 201-240, AI drive 150, world tour (40 points) median 208 / slowest 120; 30-minute
       uncapped soak clean. Left: heavy views (~1,950 draws) at ~120 fps - game thread and render worker both ~6-8 ms.
+- [~] High internal resolutions ten times faster, with the same picture (the user's wish, 2026-12-26; PERFORMANCE.md 33 and
+      34 have the numbers and the reasons). On an M1: 3x 35.5 - 39 -> 222 - 285 fps (6.0 - 7.3 times), 4x 19.4 - 20.9 ->
+      138 - 179 fps (6.8 - 8.6 times), the game's own code 1.4 - 1.9 times as fast. Ten times isn't reached: up to 3x the
+      game thread is the limit, at 4x the effects' exact maths and the 17 passes they need. Left: Windows and Linux (not
+      built or run there yet), a new PGO profile, perhaps an option for nearly exact effects.
 - [ ] Frame-rate independence, phases 3-4. Done: falling / jumping explained (Euler integration error, <= 6%, not a
       bug - game-internals.md 4); real-time pacing checked (game clock = wall clock at caps 60 / 100 / refresh,
       presents at the cap). HUD / radar flashing at the original rate above 30 fps (2D pass on a 30 Hz frame counter). Left: the four

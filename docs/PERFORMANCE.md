@@ -951,13 +951,30 @@ Retina window. `tools/bench.py` from a new game (this Mac has no Fort Baxter car
 
 ### 33. High internal resolutions: the same picture for a fraction of the GPU time (2026-12-26)
 
-At 3x and 4x the GPU was the limit by far, and nearly all of it was spent per pixel. City spot -675,1425 at noon, 16:10,
-uncapped, MSAA off, bilinear, composed at 2560x1600, Apple M1 (`tools/gpu_bench.py`):
+At 3x and 4x the GPU was the limit by far, and nearly all of it was spent per pixel. Whole builds, this section and
+section 34 together (7d75995 against dbe033c, both ThinLTO, taking turns, two rounds), frames per second: 16:10, uncapped
+(`VCS_MIN_STEP=0.05`, so past the game's 240), MSAA off, bilinear, composed at 2560x1600, Apple M1. A service of macOS'
+own was busy meanwhile, so give or take 10%:
 
-| internal | before: GPU ms / fps | now | |
+| internal | city -675,1425 at noon | the same at 22:00 | beach 575,175 at noon |
 |---|---|---|---|
-| 3x (2304x1344) | 29.1 / 34 | - / 170-190 | 5.3 times: the game thread is the limit now (5 ms) |
-| 4x (3072x1792) | 53.2 / 19 | 6.4 / 156 | 8.3 times |
+| 1x (768x448) | 171 -> 242, 1.4 times | 187 -> 352, 1.9 times | 185 -> 391, 2.1 times |
+| 2x (1536x896) | 69 -> 232, 3.3 times | 70 -> 320, 4.6 times | 74 -> 399, 5.4 times |
+| 3x (2304x1344) | 35.5 -> 222, 6.3 times | 37.5 -> 227, 6.0 times | 39.0 -> 285, 7.3 times |
+| 4x (3072x1792) | 19.4 -> 144, 7.4 times | 20.2 -> 138, 6.8 times | 20.9 -> 179, 8.6 times |
+
+The GPU's milliseconds in the city at 4x (`tools/gpu_bench.py`): 53.2 before, 6.3 - 6.7 now.
+
+**Ten times, the user's goal, isn't reached with the same picture.** What stands in the way:
+
+- At 3x, mostly the processor. The city runs at 222 - 242 fps at 1x, 2x and 3x alike: the game thread is the limit there
+  (section 34), not the pixels. Ten times at 3x would be 355 - 390 fps, which the city and the night spot don't reach at
+  any resolution - and in play the game stops at 240.
+- At 4x, the exact picture. Ten times would be 4.8 - 5.2 ms a frame; the GPU needs 5.6 - 6.7. The game's effects each read
+  the finished picture of the one before them, at other pixels, so between them a tile-based GPU writes the whole picture
+  to memory and reads it back: 17 passes a frame. An experiment with the cheapest shaders that still show roughly the
+  picture (one filtered read a pixel, no exact rounding) needed 3.5 - 4.1 ms and ran at 196 / 235 / 273 fps in the city,
+  at night and on the beach, ten times or more (medians of three, not kept). How far its picture is off wasn't measured.
 
 (Where the game thread is the limit, an M1 lowers its GPU's clock and the main loop shows pictures twice: the GPU's
 milliseconds say nothing there. `PS2X_RHI_GPU_ORDER=1` lists a frame's passes in their order.)
@@ -1010,13 +1027,15 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
   depth buffer have a barrier between them (nothing ordered them). Metal: the main loop has no autorelease pool, so ~25
   objects a frame, render encoders among them, stayed until the game ended (`Pool`).
   Checked on the Mac: the same random calls through the old and the new Metal backend give the same pixels, and through the
-  old and the new D3D11 backend, over a context that only records, the same state at every draw. **The D3D11 and Vulkan
-  changes have been compiled but not run on Windows or Linux yet**, and their gain isn't measured.
+  old and the new D3D11 backend, over a context that only records, the same state at every draw. **Nothing of this has been
+  built or run on Windows or Linux yet**, and the gain there isn't measured. The Vulkan backend was checked against the real
+  Vulkan headers, the D3D11 one only against stand-ins written for that; and the 41 new shaders have not been through
+  Windows' own compiler (`tools/hlsl_dxbc.py`, part of a Windows build).
 
 **The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
 with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, fog,
-west, pause menu, driving by day and night, the loading screens between; 1x - 4x, Match window, 4:3, 16:9 and 16:10, MSAA
-2x and 4x).
+west, pause menu, driving by day and night, explosions, a cutscene, the loading screens between; 1x - 4x, Match window, 4:3,
+16:9 and 16:10, MSAA 2x and 4x; 19,888 pictures for the code as it is now).
 
 - MSAA shades pixels whose centre is outside the triangle, with colours and fog a little past the corners': `ps_fast` may
   not take them to be within 0..255 there.
@@ -1097,6 +1116,11 @@ leaving out saves of registers nobody reads (hooks do read their caller's).
 
 ## Next
 
+- **Windows and Linux** (sections 33 and 34): build there, `tools/render_check.py` for the picture, `tools/gpu_bench.py` and
+  `tools/bench.py` for the numbers. Until then the gains above are an M1's.
+- **PGO**: the profile is older than section 34's code. `tools/build.py --opt pgo --train` (~30 min), then measure.
+- **Effects that are nearly the same picture**, as an option: the experiment in section 33 reached ten times at 4x. The GPU's
+  bilinear filter alone gives 0.65 ms of 6.1 and changes 0.4% of the colour values, by up to 3 of 255 on screen.
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker
   and the RSL observer, the write-watch fold) and the render worker's first stage (6 ms: RSL replay copying recorded
   unpacks into VU memory - ~12% of its busy time while driving - and the native draws' setup). Step 5 of
@@ -1112,8 +1136,8 @@ leaving out saves of registers nobody reads (hooks do read their caller's).
   each call at the same symbol as zlib's loop, or the outer inflate's state differs per call); a texture burst's frame
   missing its 60 Hz slot (~33 ms) when the GS stage's decode (~3 ms for 140 textures) lands on an already full frame -
   the palette mapping could move to the helper threads with the creation, leaving only the texel fetch on the stage.
-- **GPU at high resolutions** (`PS2X_GPU_TIMING=1`, 3x 16:9 MSAA 4x: ~8 ms a frame on a GTX 1080 Ti, so a GTX 1060 is
-  near 16.7): the trails' blend back is two full-screen passes into the multisampled frame (1.2 ms), ~3 ms falls between
+- **GPU at high resolutions** (from before section 33, to be measured again: `PS2X_GPU_TIMING=1`, 3x 16:9 MSAA 4x: ~8 ms a
+  frame on a GTX 1080 Ti, so a GTX 1060 is near 16.7): the trails' blend back is two full-screen passes into the multisampled frame (1.2 ms), ~3 ms falls between
   the markers (resolves of the frame for the effects that read it, copies). Changes there change pixels: a scenes
   compare at 3x with MSAA for each.
 - The script VM's dispatch (`FUN_002560D8`, 1.7%): natively it would be a guest tail call into the handler, but the

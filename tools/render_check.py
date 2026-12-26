@@ -58,7 +58,22 @@ def leave_pause(g):
     time.sleep(1.5)
 
 
-# name: (go there, leave again)
+def blasts(g):
+    """The next of the game's explosions (ADD_EXPLOSION: grenade, molotov, rocket, car ...), up the street, in front of the camera"""
+    S = rig.Scm
+    _, (x, y, z), _ = g.player()
+    kind = g.blasts = getattr(g, "blasts", -1) + 1
+    dx, dy = ((0.0, 9.0), (-4.0, 14.0), (4.0, 14.0), (0.0, 22.0))[kind % 4]
+    g.scm(S.op(0x013C, S.f(x + dx), S.f(y + dy), S.f(z), S.i(kind % 8)))
+
+
+def cutscene(g):
+    """Mission 50's opening: actors up close, the bars. The last scene of a run: the mission stays on"""
+    g.mission(50)
+    time.sleep(6.0)
+
+
+# name: (go there, leave again, and what to do every half second of the comparison)
 SCENES = {
     "city": (spot(-675.0, 1425.0, 90.0, 12), None),
     "night": (spot(-675.0, 1425.0, 90.0, 22), None),
@@ -69,6 +84,8 @@ SCENES = {
     "pause": (pause_map, leave_pause),
     "drive": (drive(12), None),
     "drive_night": (drive(23, 2), None),
+    "explosions": (spot(-675.0, 1425.0, 0.0, 20), None, blasts),
+    "cutscene": (cutscene, None),
 }
 
 
@@ -157,13 +174,18 @@ def run(out, name, scenes, scales, every, seconds, tolerance, port, extra, targe
         g.invincible()
         g.prime()
         for scene in scenes:
-            go, leave = SCENES[scene]
+            go, leave = SCENES[scene][:2]
+            during = SCENES[scene][2] if len(SCENES[scene]) > 2 else None
             go(g)
             for scale in scales:
                 g.cmd("setting display.scale %d" % scale)
                 time.sleep(1.0)
                 offset = os.path.getsize(g.log_path)
-                time.sleep(seconds)
+                end = time.time() + seconds
+                while during and time.time() < end:
+                    during(g)
+                    time.sleep(0.5)
+                time.sleep(max(0.0, end - time.time()))
                 with open(g.log_path, encoding="utf-8", errors="replace") as f:
                     f.seek(offset)
                     ok = report(scene, "%dx" % scale, pictures(f.read()), tolerance, again) and ok
