@@ -40,7 +40,8 @@ gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6NoZ gs_draw_ps6_noz.h DUAL_SOURCE=0 SAMPLE
 gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6DualNoZ gs_draw_ps6_dual_noz.h DUAL_SOURCE=1 SAMPLE_MODE=6 SHADER_DEPTH=0
 # ps_fast, the pixel shader most draws take (gs_draw.hlsl FAST, docs/PERFORMANCE.md 33): scene draws per texture read,
 # blend output and alpha test; full-screen effects (SCREEN) per texture read and blend output - 6 / 7, the 1:1 reads of a
-# render target, also for any scale
+# render target, also for any scale; 5, a native effect's buffer or a small texture, also PLAIN: wrapped by the sampler,
+# never brightened
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1PS gs_fast_scene1_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=0 ALPHA_TEST=0
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1TestPS gs_fast_scene1_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=0 ALPHA_TEST=1
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1DualPS gs_fast_scene1_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=1 ALPHA_TEST=0
@@ -68,7 +69,9 @@ gs_draw.hlsl ps_fast ps_5_0 kGsFastSolid5DualTestPS gs_fast_solid5_dual_test_ps.
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen3PS gs_fast_screen3_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=3 DUAL_SOURCE=0
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen3DualPS gs_fast_screen3_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=3 DUAL_SOURCE=1
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5PS gs_fast_screen5_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5PlainPS gs_fast_screen5_plain_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=0 PLAIN=1
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5DualPS gs_fast_screen5_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5DualPlainPS gs_fast_screen5_dual_plain_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=1 PLAIN=1
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6PS gs_fast_screen6_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=0 ANY_SCALE=0
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6AnyPS gs_fast_screen6_any_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=0 ANY_SCALE=1
 gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6DualPS gs_fast_screen6_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=1 ANY_SCALE=0

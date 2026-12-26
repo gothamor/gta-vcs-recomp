@@ -20,7 +20,8 @@
 // effects (coordinates in texels: FST, no fog, no alpha test, one colour on every vertex). TEXTURE_ALPHA: 0 for draws that
 // don't use the texture's alpha (TCC 0, or the same as without it: 128 everywhere). BLENDED: 0 for draws written as they
 // are. SAMPLE_MODE 7: 6 without filtering. ANY_SCALE: 1:1 reads (6, 7) at every scale, 0 at those whose pixel centres
-// never fall on a PS2 pixel's edge (gs_hw.cpp plainEdges)
+// never fall on a PS2 pixel's edge (gs_hw.cpp plainEdges). PLAIN: 1 for the SCREEN draws of SAMPLE_MODE 5 whose
+// coordinates the sampler can wrap by itself (gs_hw.cpp noRepeat) and whose colour makes the texture no brighter: all of VCS's
 #ifndef FAST
 #define FAST 0
 #endif
@@ -38,6 +39,9 @@
 #endif
 #ifndef ANY_SCALE
 #define ANY_SCALE 0
+#endif
+#ifndef PLAIN
+#define PLAIN 0
 #endif
 // SAMPLE_MODE 8, ps_coordinate (COORDINATE 0 U, 1 V) and ps_spread: the reflection map's filtered copy (fastFiltered)
 #ifndef COORDINATE
@@ -599,7 +603,11 @@ float4 fastTexture(VSOut i)
     return fastBilinear((fastWrap(n) + fastRead.xy) * fastRead.zw, (fastWrap(n + 1.0) + fastRead.xy) * fastRead.zw, p - n);
 #else // 5: the gather point is the corner the four texels share, half a texel from where another four would be taken
     const float2 p = uv - 0.5, n = floor(p), f = p - n;
+#if PLAIN
+    const float2 at = (n + 1.0) * fastRead.zw;
+#else
     const float2 at = (n - fastSize.xy * floor((n + 0.5) * fastSize.zw) + 1.0) * fastRead.zw;
+#endif
     const float4 gr = tex.GatherRed(hwSampler, at) * 255.0, gg = tex.GatherGreen(hwSampler, at) * 255.0;
     const float4 gb = tex.GatherBlue(hwSampler, at) * 255.0;
 #if TEXTURE_ALPHA
@@ -692,7 +700,11 @@ PSOut ps_fast(VSOut i)
 #if SCREEN
     // the vertices' one colour is in the factors (gs_hw.cpp fastScreen): fastColour what the texture is multiplied by, and
     // the alpha to write; fastBlend.x what the blend multiplies the colour by, .y its C
+#if PLAIN
+    const float3 c = floor(fastTexture(i).rgb * fastColour.rgb) * fastBlend.x; // factors up to 1: no more than 255
+#else
     const float3 c = min(floor(fastTexture(i).rgb * fastColour.rgb), 255.0) * fastBlend.x;
+#endif
     o.color = float4(over255(c.rgbr).rgb, fastColour.w);
 #if DUAL_SOURCE
     o.blend = fastBlend.yyyy;

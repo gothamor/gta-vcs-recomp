@@ -73,7 +73,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/gs_fast_screen3_ps.h"
 #include "dxbc/gs_fast_screen3_dual_ps.h"
 #include "dxbc/gs_fast_screen5_ps.h"
+#include "dxbc/gs_fast_screen5_plain_ps.h"
 #include "dxbc/gs_fast_screen5_dual_ps.h"
+#include "dxbc/gs_fast_screen5_dual_plain_ps.h"
 #include "dxbc/gs_fast_screen6_ps.h"
 #include "dxbc/gs_fast_screen6_any_ps.h"
 #include "dxbc/gs_fast_screen6_dual_ps.h"
@@ -153,7 +155,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/gs_fast_screen3_ps.h"
 #include "spirv/gs_fast_screen3_dual_ps.h"
 #include "spirv/gs_fast_screen5_ps.h"
+#include "spirv/gs_fast_screen5_plain_ps.h"
 #include "spirv/gs_fast_screen5_dual_ps.h"
+#include "spirv/gs_fast_screen5_dual_plain_ps.h"
 #include "spirv/gs_fast_screen6_ps.h"
 #include "spirv/gs_fast_screen6_any_ps.h"
 #include "spirv/gs_fast_screen6_dual_ps.h"
@@ -233,7 +237,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/gs_fast_screen3_ps.h"
 #include "msl/gs_fast_screen3_dual_ps.h"
 #include "msl/gs_fast_screen5_ps.h"
+#include "msl/gs_fast_screen5_plain_ps.h"
 #include "msl/gs_fast_screen5_dual_ps.h"
+#include "msl/gs_fast_screen5_dual_plain_ps.h"
 #include "msl/gs_fast_screen6_ps.h"
 #include "msl/gs_fast_screen6_any_ps.h"
 #include "msl/gs_fast_screen6_dual_ps.h"
@@ -270,8 +276,8 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
             {{VCS_CODE(kGsFastScreen3PS, S), {}}, \
              {VCS_CODE(kGsFastScreen3DualPS, S), {}}}, \
             {}, \
-            {{VCS_CODE(kGsFastScreen5PS, S), {}}, \
-             {VCS_CODE(kGsFastScreen5DualPS, S), {}}}, \
+            {{VCS_CODE(kGsFastScreen5PS, S), VCS_CODE(kGsFastScreen5PlainPS, S)}, \
+             {VCS_CODE(kGsFastScreen5DualPS, S), VCS_CODE(kGsFastScreen5DualPlainPS, S)}}, \
             {{VCS_CODE(kGsFastScreen6PS, S), VCS_CODE(kGsFastScreen6AnyPS, S)}, \
              {VCS_CODE(kGsFastScreen6DualPS, S), VCS_CODE(kGsFastScreen6DualAnyPS, S)}}, \
             {{VCS_CODE(kGsFastScreen7PS, S), VCS_CODE(kGsFastScreen7AnyPS, S)}, \

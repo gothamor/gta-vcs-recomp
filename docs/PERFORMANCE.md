@@ -999,6 +999,8 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
 - **Invisible layers [512]**: the trails' tint is black for part of the day, and the frame's alpha is filled before the
   effects: whole screens that change no colour, with an alpha the next effect writes over before anything reads it
   (`invisible`). Full-screen effects have one colour on all their vertices: it is in the factors, not worked out per pixel.
+- **The trails' and the bloom's full screens [16]** don't wrap coordinates the sampler can wrap by itself (`noRepeat`,
+  `gs_fast_screen5_plain_ps`): 0.1 - 0.2 ms at 4x.
 
 - **The backends** (`src/rhi`): every draw set all of its state again, mostly to what it was. D3D11 (`Bound`) and Metal
   (`Encoded`) leave out what is bound already: under half of the D3D calls in a random-call test, 0.69 -> 0.24 ms of the
@@ -1022,11 +1024,21 @@ west, pause menu, driving by day and night, the loading screens between; 1x - 4x
   differently with MSAA or anisotropic filtering: with those `ps_fast` keeps the alpha test on Metal, as `ps_main` has it
   (with anisotropic filtering it would gain 0.3 ms at 4x and change ~190 pixels a picture), and with anisotropic filtering
   the test's second pass too (0.1 ms, ~40 pixels).
-- With **anisotropic filtering** the M1 differs from itself with the old renderer too: drawn twice from the same input, a
-  few to ~40 of 3.5 million pixels a picture (once 285), at the edges of triangles, single ones by up to 103 of 255. There
-  is no "same picture" to compare with, so `--again` draws three and counts how often each is the odd one out, and by how
-  much: the new one like the old ones in the city, the west, at the beach and driving at night, 2 pixels a picture more in
-  the rain, ~30 driving by day, by no more than theirs. No other filter setting does this.
+- With **anisotropic filtering** the M1 differs from itself with the old renderer too, at the edges of triangles, single
+  pixels by up to 119 of 255. There is no "same picture" to compare with, so `--again` draws three and counts how often each
+  is the odd one out. Over 1,538 pictures of seven scenes at 3x: the new one for 25 of a picture's 2.9 million pixels, the
+  old one for 15 and, drawn again, 19. No other filter setting does this.
+
+Measured and left out:
+
+- The picture changes: the GPU's own bilinear filter for the trails and the bloom (0.65 of 6.1 ms at 4x; 0.4% of the colour
+  values come out differently, by up to 3 of 255 on screen); multiplying by 1/255 without the correction, or fused
+  multiply-adds (a few values off); the reflection map's filter as two passes, one per axis (its sums round differently).
+- Nothing is gained: half floats and packed texel reads (slower); filtering only the part of the reflection map that is used
+  (the cars touch 255 of its 256 blocks); merging the trails' three warped copies (each has its own triangles).
+- 400 lines for nothing a measurement could tell from noise: leaving out what only a later frame could read (VCS draws its
+  clouds into the reflection map once more after dropping it), clearing a reused target only where its last use drew, not
+  writing depth nobody reads again out of a tile-based GPU's memory. 15 passes a frame instead of 17.
 
 ### 34. The game thread: the same functions written as faster C++ (2026-12-26)
 

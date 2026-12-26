@@ -2304,7 +2304,7 @@ namespace
             bool on = false;
             bool nothing = false; // no pixel passes the alpha test: nothing to draw
             bool screen = false;  // SCREEN: a full-screen effect's draw
-            bool flag = false;    // ALPHA_TEST; SCREEN: ANY_SCALE
+            bool flag = false;    // ALPHA_TEST; SCREEN: ANY_SCALE; SCREEN 5: PLAIN
             bool solid = false;   // TEXTURE_ALPHA 0 (GsShaders::fastSolidPS)
             uint8_t sample = 0;   // SAMPLE_MODE
         };
@@ -2422,6 +2422,17 @@ namespace
             set4(c.fastColour, all + static_cast<float>(v.r) * k, all + static_cast<float>(v.g) * k, all + static_cast<float>(v.b) * k,
                  static_cast<float>(v.a) / 255.0f);
             set4(c.fastBlend, premul, std::min(cf, 1.0f), 0.0f, 0.0f);
+        }
+
+        // PLAIN: along one axis no pixel's four texels start before the texture's first or further than the one after its
+        // last, so the coordinate needn't be wrapped: the sampler clamps or repeats what is beyond, as the draw does (VCS's
+        // strips end half a texel past the last: 512.5 of 512)
+        static bool noRepeat(int wrap, int size, const HwVertex *v, uint32_t count, float HwVertex::*coordinate)
+        {
+            for (uint32_t i = 0; wrap == 0 && i < count; ++i)
+                if (!(v[i].*coordinate >= 0.5f && v[i].*coordinate <= static_cast<float>(size) + 1.5f))
+                    return false;
+            return wrap <= 1;
         }
 
         // the second colour output for the blend factor C
@@ -2559,7 +2570,11 @@ namespace
                 f.flag = f.flag && !screen;
                 f.solid = !screen && !tcc && !b.premul && (b.enable ? dualSource(b) : !f.flag);
                 if (screen)
+                {
                     fastScreen(c, verts[0]);
+                    f.flag = noRepeat(wu, tw, verts, count, &HwVertex::s) && noRepeat(wv, th, verts, count, &HwVertex::t) &&
+                             c.fastColour[0] <= 1.0f && c.fastColour[1] <= 1.0f && c.fastColour[2] <= 1.0f;
+                }
                 return f;
             }
             const float sx = c.targetRtFix[2], sy = c.rtOrigin[3], ox = c.rtOrigin[0], oy = c.rtOrigin[1];

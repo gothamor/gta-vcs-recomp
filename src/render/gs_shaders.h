@@ -25,7 +25,8 @@ namespace render
         rhi::ShaderCode uiPS;
         // drawPS without the depth output (SHADER_DEPTH=0): the rasterised depth, early depth rejection on
         rhi::ShaderCode drawPSNoDepth[kSampleModes][2];
-        // ps_fast [SCREEN][SAMPLE_MODE][dual][ALPHA_TEST; SCREEN 1: ANY_SCALE]; empty where there is none (drawPSNoDepth)
+        // ps_fast [SCREEN][SAMPLE_MODE][dual][ALPHA_TEST; SCREEN 1: ANY_SCALE, SAMPLE_MODE 5: PLAIN]; empty where there is
+        // none (drawPSNoDepth)
         rhi::ShaderCode fastPS[2][8][2][2];
         // ps_fast SAMPLE_MODE 5 without the texture's alpha: not blended; dual; dual with the alpha test
         rhi::ShaderCode fastSolidPS[3];
