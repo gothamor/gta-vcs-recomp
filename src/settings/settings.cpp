@@ -32,6 +32,8 @@ namespace settings
             case Type::Toggle: return v == 0 || v == 1;
             case Type::Integer: return v >= s.min && v <= s.max;
             case Type::Choice:
+                if (s.parse)
+                    return v >= 0 && s.parse(s.print(v)) == v;
                 return std::any_of(s.choices.begin(), s.choices.end(), [&](const Choice &c) { return c.value == v; });
             case Type::Key: return (v > 0 || (v == 0 && s.optional)) && v < 512;
             case Type::Action: return v == 0;
@@ -74,7 +76,7 @@ namespace settings
                     continue; // the environment's value is for this run only
                 if (auto it = g_values.find(key); it != g_values.end() && g_index.count(key))
                 {
-                    line = key + "=" + std::to_string(it->second);
+                    line = key + "=" + text(g_specs[g_index[key]], it->second);
                     written[key] = true;
                 }
                 else if (auto st = g_state.find(key); st != g_state.end())
@@ -87,7 +89,7 @@ namespace settings
             {
                 const int v = g_values[s.key];
                 if (!written[s.key] && !g_overridden.count(s.key) && v != s.defaultValue)
-                    lines.push_back(s.key + "=" + std::to_string(v));
+                    lines.push_back(s.key + "=" + text(s, v));
             }
             for (const auto &[key, text] : g_state)
                 if (!written[key])
@@ -107,6 +109,9 @@ namespace settings
                 std::fprintf(stderr, "[settings] could not write %s\n", g_ini.string().c_str());
         }
     }
+
+    std::string text(const Spec &s, int v) { return s.print ? s.print(v) : std::to_string(v); }
+    int fromText(const Spec &s, const std::string &t) { return s.parse ? s.parse(t) : std::atoi(t.c_str()); }
 
     void add(Spec spec)
     {
@@ -181,7 +186,7 @@ namespace settings
             }
         }
         auto take = [](const Spec &s, const std::string &text, const char *from) {
-            const int v = std::atoi(text.c_str());
+            const int v = fromText(s, text);
             if (!valid(s, v))
             {
                 std::fprintf(stderr, "[settings] %s: ignoring %s=%s\n", from, s.key.c_str(), text.c_str());

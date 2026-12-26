@@ -462,21 +462,31 @@ static bool UploadGpuFrame(present::Picture &owned, present::Picture &shown, PS2
             // [gta-recomp] the size the picture is shown at: the window's letterboxed area (the native HUD layer)
             int windowW = 0, windowH = 0;
             platform::windowSize(windowW, windowH);
-            // the window's letterboxed area at an aspect, inside the game's frame as the presenter places it
+            // the letterboxed area of the window (or of the resolution) at an aspect, inside the game's frame as the presenter places it
             // ([gta-recomp] present::fitRect: a 4:3 menu sits in the frame, not over the window)
-            auto letterbox = [&](float aspect, uint32_t &outW, uint32_t &outH) {
+            auto letterbox = [](float aspect, int areaW, int areaH, uint32_t &outW, uint32_t &outH) {
                 outW = outH = 0;
-                if (windowW <= 0 || windowH <= 0 || aspect <= 0.0f)
+                if (areaW <= 0 || areaH <= 0 || aspect <= 0.0f)
                     return;
                 float x0 = 0.0f, y0 = 0.0f, w = 0.0f, h = 0.0f;
-                present::fitRect(aspect, present::displayAspect(true), static_cast<float>(windowW), static_cast<float>(windowH), x0, y0, w, h);
+                present::fitRect(aspect, present::displayAspect(true), static_cast<float>(areaW), static_cast<float>(areaH), x0, y0, w, h);
                 outW = static_cast<uint32_t>(std::lround(w));
                 outH = static_cast<uint32_t>(std::lround(h));
             };
             uint32_t outW = 0, outH = 0, frameW = 0, frameH = 0;
-            letterbox(present::displayAspect(hw->presenter().showing3d()), outW, outH);
-            // the native frame keeps the 3D frames' size when a menu shows at 4:3 (no resizing back and forth)
-            letterbox(present::displayAspect(true), frameW, frameH);
+            letterbox(present::displayAspect(hw->presenter().showing3d()), windowW, windowH, outW, outH);
+            // the frame: in the player's resolution (gsHwSetResolution), else in the window. It keeps the 3D frames' size
+            // when a menu shows at 4:3 (no resizing back and forth)
+            uint32_t resolutionW = 0, resolutionH = 0;
+            const bool chosen = gsHwResolution(resolutionW, resolutionH);
+            letterbox(present::displayAspect(true), chosen ? static_cast<int>(resolutionW) : windowW,
+                      chosen ? static_cast<int>(resolutionH) : windowH, frameW, frameH);
+            if (static uint64_t logged = 0; chosen && logged != (static_cast<uint64_t>(frameW) << 32 | frameH))
+            {
+                logged = static_cast<uint64_t>(frameW) << 32 | frameH;
+                std::fprintf(stderr, "[gs-hw] resolution %ux%u: the picture is drawn at %ux%u, shown in a %dx%d window\n",
+                             resolutionW, resolutionH, frameW, frameH, windowW, windowH);
+            }
             gsHwSetOutputSize(outW, outH);
             gsHwSetFrameSize(frameW, frameH);
         }

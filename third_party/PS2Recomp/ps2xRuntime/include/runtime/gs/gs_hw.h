@@ -5,7 +5,8 @@
 // (cached) and hands each frame's command list over at VBlank. The main thread executes the lists on the
 // window's RHI device (render targets, depth, blending, alpha test, fog) and shows the display circuit.
 //
-// PS2X_GS=hw selects it. PS2X_HW_SCALE=<1..8> renders at that multiple of the PS2 resolution.
+// PS2X_GS=hw selects it. gsHwSetResolution: the size the picture is drawn at. PS2X_HW_SCALE=<1..8> (testing) renders at
+// that multiple of the PS2 resolution instead.
 #pragma once
 
 #include <string>
@@ -121,8 +122,13 @@ int64_t gsHwShownInputNs();
 // [gta-recomp] How long a frame takes from its input snapshot to ready for the window (game, render worker, GS stage):
 // the 95th percentile of recent frames, 0 before any (the frame lead, docs/PERFORMANCE.md 19). Any thread.
 int64_t gsHwFrameBuildNs();
-// [gta-recomp] Native frame (GSHwOptions::nativeFrame): the size the picture's own targets are drawn at - the window's
-// letterboxed area for 3D frames' aspect. 0 = the integer scale. Any thread.
+// [gta-recomp] The player's resolution (Graphics > Resolution): the 3D frames' picture is the largest of the display's
+// aspect that fits in width x height, whatever the window's size; 0 x 0 = the PS2's (the 1x integer scale). It changes
+// live. gsHwResolution: false (nothing set) for the PS2's, and while PS2X_HW_SCALE decides the size. Any thread.
+void gsHwSetResolution(uint32_t width, uint32_t height);
+bool gsHwResolution(uint32_t &width, uint32_t &height);
+// [gta-recomp] The size the picture's own targets are drawn at with a resolution set or the native frame
+// (GSHwOptions::nativeFrame): the resolution's / the window's letterboxed area for 3D frames' aspect. Any thread.
 void gsHwSetFrameSize(uint32_t width, uint32_t height);
 // [gta-recomp] The size the picture is shown at (the window's letterboxed area); 0 = the render targets' size.
 void gsHwSetOutputSize(uint32_t width, uint32_t height);

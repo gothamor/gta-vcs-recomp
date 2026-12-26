@@ -255,12 +255,15 @@ namespace ui
             }
             case settings::Type::Choice:
             {
-                auto current = std::find_if(s.choices.begin(), s.choices.end(), [&](const settings::Choice &c) { return c.value == v; });
-                const bool listOpen = ImGui::BeginCombo("##v", current != s.choices.end() ? current->label.c_str() : "?");
+                const std::vector<settings::Choice> made = s.choicesNow ? s.choicesNow() : std::vector<settings::Choice>();
+                const std::vector<settings::Choice> &choices = s.choicesNow ? made : s.choices;
+                auto current = std::find_if(choices.begin(), choices.end(), [&](const settings::Choice &c) { return c.value == v; });
+                const std::string shown = current != choices.end() ? current->label : s.print ? s.print(v) : "?";
+                const bool listOpen = ImGui::BeginCombo("##v", shown.c_str());
                 noteItem();
                 if (listOpen)
                 {
-                    for (const settings::Choice &c : s.choices)
+                    for (const settings::Choice &c : choices)
                     {
                         if (ImGui::Selectable(c.label.c_str(), c.value == v))
                             settings::set(s.key, c.value);

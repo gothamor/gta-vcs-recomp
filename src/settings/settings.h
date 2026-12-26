@@ -39,7 +39,7 @@ namespace settings
     struct Spec
     {
         std::string key;     // vcs.ini key, e.g. "display.aspect"
-        std::string alias;   // an older vcs.ini key, read when `key` is absent (e.g. "scale")
+        std::string alias;   // an older vcs.ini key, read when `key` is absent
         std::string page;    // menu page (a tab), e.g. "Display"; independent of `key`, so settings can move pages
         std::string section; // heading inside the page, e.g. "Screen" (rows of one section are registered together)
         std::string label;   // "Aspect ratio"
@@ -49,6 +49,12 @@ namespace settings
         int min = 0, max = 1;          // Integer
         std::string format = "%d";     // Integer, as shown
         std::vector<Choice> choices;   // Choice
+        // Choice, optional: a list made when it is shown instead (the monitor's resolutions), and the value's text in
+        // vcs.ini and the environment ("1920x1080"). The three go together: any value `parse` reads is valid, on the
+        // list or not (another monitor, typed by hand); parse returns -1 for anything else.
+        std::function<std::vector<Choice>()> choicesNow;
+        std::function<std::string(int)> print;
+        std::function<int(const std::string &)> parse;
         Apply apply = Apply::Live;
         std::string env;               // an environment variable that overrides it (testing), shown as such
         std::function<void(int)> onChange; // the new value; also called once by applyAll()
@@ -81,6 +87,9 @@ namespace settings
     bool set(const std::string &key, int v);   // validates, saves vcs.ini, calls onChange (Live); false if refused
     bool overridden(const std::string &key);   // set by its environment variable at load (the menu shows it read-only)
     bool changedSinceStart(const std::string &key); // Restart settings: "applies after restart"
+
+    std::string text(const Spec &s, int v);            // a value as vcs.ini has it
+    int fromText(const Spec &s, const std::string &t); // and back (set() / load() refuse an invalid one)
 
     void load(const std::filesystem::path &ini);
     void keepFile(); // after load: changes last for this run only, vcs.ini is never rewritten (hidden test runs)

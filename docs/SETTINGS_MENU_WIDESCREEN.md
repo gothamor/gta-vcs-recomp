@@ -82,8 +82,8 @@ pause map) are shown at 4:3, pillarboxed.
   and after it closes until every key / button is released (so the B or Escape that closed it
   never reaches the game).
 - Settings (main.cpp `registerSettings`): Display > Aspect ratio (`display.aspect` = 43 / 1610 /
-  169, env `VCS_ASPECT`), HUD (`display.hud`, env `VCS_HUD`: 0 keep 4:3 / 2 screen edges / 1 stretch), Internal resolution
-  (`display.scale`: 1-8 or 0 = Match window, the native frame; restart, env `PS2X_HW_SCALE`); Graphics > Performance overlay; Controls >
+  169, env `VCS_ASPECT`), HUD (`display.hud`, env `VCS_HUD`: 0 keep 4:3 / 2 screen edges / 1 stretch), Resolution
+  (`display.resolution`, see "Resolution" below; until 2026-12-26 Internal resolution, `display.scale`); Graphics > Performance overlay; Controls >
   Settings menu key.
 - Widescreen: the Hor+ route from the spike - `vcs_display.cpp` wraps `FUN_001ab9e0`, the presenter
   shows 3D frames at the display aspect (2D-only frames - loading screens, the pause menu - at
@@ -226,7 +226,7 @@ registration order; the vcs.ini keys did not change):
 |---|---|---|
 | Display | Screen | Aspect ratio, HUD (Cutscene black bars since 2026-11-06) |
 | Display | Frame rate | Game timing, Frame rate cap |
-| Graphics | Image quality | Internal resolution, Anti-aliasing (MSAA), Texture filtering |
+| Graphics | Image quality | Resolution, Anti-aliasing (MSAA), Texture filtering |
 | Game | Start-up | Skip intro movies (`display.skip_intro`) |
 | Controls | Menu | Settings menu key |
 | Advanced | Diagnostics | Performance overlay (`graphics.perf_overlay`) |
@@ -237,6 +237,32 @@ boundary gives the same layout frame after frame; clicking a toggle's label flip
 the selection and the help follows; Enter opens a list, Escape closes the list, a second Escape the menu; Q / E
 switch pages.
 
+## Resolution (2026-12-26)
+
+Graphics > Image quality > **Resolution** (`display.resolution=1920x1080`, `VCS_RESOLUTION=1920x1080` for one run) is a
+list like other games': 640x448 (the original, the default) up to the monitor's own, marked "(monitor)". It replaced
+Internal resolution (1x-8x, Match window) at the user's request (DECISIONS.md). It applies at once.
+- **The list** (`resolutions()` in main.cpp) is made when the menu shows it, for the monitor the window is on: the modes
+  it reports plus the usual sizes (some systems report only their own), none larger than the monitor. On a Mac the
+  monitor's own is the panel's, not the desktop's: 1440x900 at Retina 2x is a 2880x1800 desktop on a 2560x1600 screen.
+- **The size drawn**: the largest picture of the game's aspect ratio that fits in the resolution (`gsHwSetResolution`,
+  the native frame's per-target scales), so nothing is stretched: 1920x1080 with 4:3 is 1440x1080, and with Match
+  window on a 16:10 monitor 1728x1080. It is then scaled to the window or the full screen; the HUD layer is drawn at
+  the window's own size either way. The monitor's mode and the window's size never change.
+- **640x448** is the renderer's exact 1x as before, in widescreen as many times wider as the view.
+- Any WxH from 320x224 to 8192x8192 in vcs.ini is accepted, also above the monitor's; the menu then lists it too.
+- An old `display.scale` (or `scale`) is converted once, by the first start of the version that brought this
+  (`upgradeSettings`): the monitor's own resolution is the ceiling, so a larger multiple comes down to it; a smaller one
+  becomes the resolution of the monitor's shape with the closest number of lines; Match window the monitor's own in full
+  screen, else the closest to the window's; 1x stays the original.
+- `settings.version` in vcs.ini says which one-time changes were made (1: this one). It is written at the first start,
+  for new players too, so nothing is converted again whatever the file holds later. The next such change: raise
+  `kVersion` and do its step for files with a lower number.
+- `PS2X_HW_SCALE` still forces a multiple (0: the window's size) for tests and wins over the setting; its row is locked.
+- `tools/resolution_check.py` checks the conversion, vcs.ini's text and the sizes drawn, in copies of the game.
+- Checked on the Mac (M1, 2560x1600 panel, 2026-12-26): resolution_check, controls_check 80 / 80, full screen at
+  1440x900 / 1920x1200 / 2560x1600, the choice kept over restarts. Not checked: Windows, Linux, two monitors.
+
 ## Full screen (2026-10-27)
 
 Display > Screen > **Window mode**: Windowed / Full screen (`display.window=0|1`, `VCS_FULLSCREEN=0|1` for one run),
@@ -246,8 +272,8 @@ and **Alt+Enter** switches at any time, also with a menu open; the choice is sav
   `toolchain.test_window`, so they stay a window; hidden runs never go full screen anyway.
 - Full screen is borderless at the desktop's resolution on the monitor the window is on (SDL3's fullscreen with no
   display mode, `platform::setFullscreen`). No mode change: switching and Alt+Tab are instant, other monitors stay as
-  they are, and the D3D11 flip-model swapchain just resizes. The Internal resolution / Match window aspect follow the
-  new size like any resize. Exclusive full screen with a chosen display mode is not offered (DECISIONS.md).
+  they are, and the D3D11 flip-model swapchain just resizes. The Match window aspect follows the
+  new size like any resize; the Resolution setting stays what it is. Exclusive full screen with a chosen display mode is not offered (DECISIONS.md).
 - The window's place (vcs.ini `window.*`) stays the windowed one: moves and resizes while in full screen are not
   recorded, so leaving full screen, or starting windowed next time, goes back to where the window was. A start in full
   screen places the window first, so it covers the monitor it was last on.
@@ -396,7 +422,7 @@ sync, the menu driven by a real mouse.
 |---|---|---|---|
 | Display | Aspect ratio | 4:3 (original), 16:9, 16:10, 21:9, Match window | live |
 | Display | HUD | Game layout / Keep 4:3 in the middle (for non-16:9 ratios) | live |
-| Display | Internal resolution | 1x (original), 2x-8x, Match window (the native frame) | restart |
+| Display | Internal resolution (Resolution since 2026-12-26) | 1x (original), 2x-8x, Match window (the native frame) | restart |
 | Display | Frame rate | 30 (original), 60 (needs a fast CPU) | live |
 | Display | Anti-aliasing (MSAA) | Off (original), 2x, 4x, 8x | restart |
 | Display | Texture filtering | Bilinear (original), Anisotropic 2x-16x | restart |

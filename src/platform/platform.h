@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace platform
 {
@@ -191,6 +192,14 @@ namespace platform
     void delayPrecise(uint64_t ns); // sleep with sub-millisecond precision (any thread)
 
     void windowSize(int &width, int &height); // drawable pixels
+    // The monitor the window is on (the primary one without a window), in pixels: its own resolution, and the ones it
+    // reports it can show (unsorted, may repeat or exceed its own). Main thread, after init; 0 x 0 / empty when unknown.
+    struct Resolution
+    {
+        int width = 0, height = 0;
+    };
+    Resolution displayResolution();
+    std::vector<Resolution> displayModes();
     bool windowFocused(); // the window has the keyboard focus (main thread; false for a hidden window)
 
     // Input (any thread; snapshot from the last pumpEvents).

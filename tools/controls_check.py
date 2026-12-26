@@ -1122,13 +1122,19 @@ class Check:
             # settings: presets and reset
             self.setting("presets.balanced")
             # (not display.fps: test runs pin VCS_FPS=30, and the environment wins)
-            got = {k: self.setting(k) for k in ("display.aspect", "display.hud", "display.timing", "display.aniso", "display.scale")}
+            got = {k: self.setting(k) for k in ("display.aspect", "display.hud", "display.timing", "display.aniso")}
             self.ok("Balanced preset", got == {"display.aspect": "0", "display.hud": "2", "display.timing": "1",
-                                               "display.aniso": "4", "display.scale": "2"}, str(got))
+                                               "display.aniso": "4"}, str(got))
+            # the resolution: a real one of the monitor's (twice the PS2's 448 lines or more, unless the monitor has fewer)
+            res = self.setting("display.resolution")
+            self.ok("Balanced preset's resolution", res != "640x448" and int(res.split("x")[1]) >= 720, res)
+            got = [self.setting("display.resolution", v) for v in ("1280x720", "640x448")]
+            self.ok("resolution set", got == ["1280x720", "640x448"], str(got))
+            self.setting("display.resolution", "1280x720")
             self.setting("presets.authentic")
-            got = {k: self.setting(k) for k in ("display.aspect", "display.hud", "display.msaa", "display.timing", "display.fps")}
+            got = {k: self.setting(k) for k in ("display.aspect", "display.hud", "display.msaa", "display.timing", "display.fps", "display.resolution")}
             self.ok("Authentic preset", got == {"display.aspect": "43", "display.hud": "0", "display.msaa": "1", "display.timing": "0",
-                                                "display.fps": "30"}, str(got))
+                                                "display.fps": "30", "display.resolution": "640x448"}, str(got))
             self.setting("keys.cross", KEY_G)
             self.setting("audio.volume", 40)
             self.setting("pad.vibration", 0)

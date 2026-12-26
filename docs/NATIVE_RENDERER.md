@@ -457,7 +457,8 @@ then makes it hold at higher resolutions:
 
 ### Native frame (milestone 3 step 4, started 2026-10-23)
 
-"Internal resolution: Match window" (`display.scale` 0, `PS2X_HW_SCALE=0`): the picture's own targets - the
+The Resolution setting (`gsHwSetResolution`, since 2026-12-26; every size but 640x448) and `PS2X_HW_SCALE=0` (the
+window's size; the menu's "Match window" before): the picture's own targets - the
 640-wide ones: the drawn frame FBP 140, the shown copy FBP 0, the Z buffer FBP 280 - are drawn at the window's size
 (the letterboxed area at the 3D frames' aspect, `gsHwSetFrameSize`; it stays when a menu shows at 4:3), every other
 target (effect buffers) at 1x - except the reflection map, which the game names a window-scaled target
@@ -659,7 +660,7 @@ on HUD vertex positions had been taken into the HUD layer and squeezed (found at
 ### Stage 8 - Enhancements (M each, optional order) - internal resolution done
 
 - Internal resolution: native draws render into the same scaled render targets as the GS path, so
-  `PS2X_HW_SCALE` (or `scale=<1..8>` in vcs.ini next to vcs.exe) raises the whole picture's
+  `PS2X_HW_SCALE` (players: the Resolution setting) raises the whole picture's
   resolution; checked at 3x (gameplay still at the 30 fps cap). Native draws keep the PS2's
   1/16-pixel vertex snapping (~0.2 px at 3x).
 - Widescreen is not done yet; planned in docs/SETTINGS_MENU_WIDESCREEN.md. The game has its own

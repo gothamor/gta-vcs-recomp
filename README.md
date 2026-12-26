@@ -154,7 +154,7 @@ where your disc is.
 
 The defaults are the PS2 game as it was, except the frame rate: 60 fps with frame-rate independent timing. Every
 other improvement below is an option in the settings menu (F2), and *Authentic (PS2)* goes back to the PS2's 30 fps.
-*Display > Presets* has **Balanced** (widescreen, 60 fps, twice the original resolution) and **Authentic (PS2)** to
+*Display > Presets* has **Balanced** (widescreen, 60 fps, about twice the original resolution) and **Authentic (PS2)** to
 go back.
 
 **Runs natively, on Windows and Linux.** The game's own code, recompiled to C++ and running on the PC, not in an
@@ -180,8 +180,8 @@ Vulkan on Linux -, sound and streaming run on the PC, and the movies are decoded
 - The HUD kept at 4:3 in the middle, moved to the screen edges (keeping its shape), or stretched.
 
 **Image quality**
-- Internal resolution from 1x (640x448) up to 8x, or the window's own resolution, with the effects keeping their
-  original look.
+- Resolution from the PS2's 640x448 up to your monitor's own, picked from a list and applied at once, with the effects
+  keeping their original look.
 - Anti-aliasing (MSAA 2x / 4x / 8x) and anisotropic texture filtering (up to 16x).
 - Windowed or borderless full screen (Alt+Enter).
 

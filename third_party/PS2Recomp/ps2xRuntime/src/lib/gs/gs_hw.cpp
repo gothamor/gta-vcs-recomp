@@ -53,6 +53,7 @@ namespace
     std::atomic<float> g_aspectWidening{1.0f};          // [gta-recomp] gsHwSetAspectWidening
     std::atomic<bool> g_reducedPostFx{false};           // [gta-recomp] gsHwSetReducedPostFx
     std::atomic<uint32_t> g_frameW{0}, g_frameH{0};     // [gta-recomp] gsHwSetFrameSize
+    std::atomic<uint64_t> g_resolution{0};              // [gta-recomp] gsHwSetResolution: width << 32 | height
     struct TargetRole                                   // [gta-recomp] gsHwSetTargetRole
     {
         uint32_t fbp = 0, fbw = 0;
@@ -239,6 +240,21 @@ void gsHwSetGlyphAtlas(uint32_t width, uint32_t height, std::shared_ptr<const st
     ++g_glyphAtlas.generation;
 }
 uint64_t gsHwGlyphDraws() { return g_glyphDraws.load(std::memory_order_relaxed); }
+void gsHwSetResolution(uint32_t width, uint32_t height)
+{
+    g_resolution.store(static_cast<uint64_t>(width) << 32 | height, std::memory_order_relaxed);
+}
+bool gsHwResolution(uint32_t &width, uint32_t &height)
+{
+    static const bool scaleForced = [] {
+        const char *e = std::getenv("PS2X_HW_SCALE");
+        return e && *e;
+    }();
+    const uint64_t r = g_resolution.load(std::memory_order_relaxed);
+    width = static_cast<uint32_t>(r >> 32);
+    height = static_cast<uint32_t>(r);
+    return !scaleForced && width && height;
+}
 void gsHwSetOutputSize(uint32_t width, uint32_t height)
 {
     g_outputW.store(width, std::memory_order_relaxed);
@@ -4531,7 +4547,9 @@ namespace
                                                               device.backend() == rhi::Backend::Metal));
             if (earlyOn && !m_earlyDevice.load(std::memory_order_relaxed) && device.freeThreadedCreation())
                 m_earlyDevice.store(&device, std::memory_order_release);
-            if (m_nativeFrame) // [gta-recomp] the picture's targets follow the window (gsHwSetFrameSize)
+            // [gta-recomp] the picture's targets at the player's resolution, or following the window (gsHwSetFrameSize)
+            uint32_t resolutionW = 0, resolutionH = 0;
+            if (gsHwResolution(resolutionW, resolutionH) || m_nativeFrame)
             {
                 // PS2X_HW_FRAME=WxH (testing): a full-screen window's frame size whatever the window
                 static const std::pair<uint32_t, uint32_t> forced = [] {

@@ -1579,3 +1579,19 @@ world feed, the object feed) was reverted at the user's request; the tree is as 
 work is in the history (commits 0a9746c, c08fe2f, 159097d, 03982e4, bc49481) - with what was found about the game on
 the way (the world lists and how the walk draws them, the cell slots, the CPools' objects and dummies, the lighting
 block, CPointLights) in their game-internals.md changes - should it be wanted again.
+
+## 2026-12-26 - A list of resolutions instead of 1x-8x (the user's decision; details Claude's)
+
+The user asked for the 1x / 2x / 3x options to go and for players to set the resolution as in any other game, up to
+their monitor's own. Graphics > Internal resolution became **Resolution** (`display.resolution`, WxH). Details:
+- The largest choice is the monitor's own. The menu so loses supersampling (6x / 8x, or 4x on a 1080p monitor); a larger
+  size typed into vcs.ini still works, and MSAA stays.
+- The default stays the PS2's 640x448 ("authentic by default"), now the first entry of the list.
+- It sets the size the picture is drawn at, not the monitor's mode (borderless full screen: 2026-10-27) nor the
+  window's size: the window keeps the place and size the player gave it, and the picture is scaled to it.
+- It applies live; the multiple needed a restart.
+- Players' old settings are converted with the monitor's resolution as the ceiling (the user's decision: many had chosen
+  far more than their screen shows, or their PC can draw): above it comes down to it, below it goes to the closest
+  resolution, never up to the monitor's. Once, for this update only: `settings.version` in vcs.ini records it.
+- Balanced ("2x") takes the monitor-shaped resolution closest to 896 lines: 1600x900, or 1440x900 at 16:10.
+- `PS2X_HW_SCALE` stays as the test tools' switch: the reference captures are 1x.

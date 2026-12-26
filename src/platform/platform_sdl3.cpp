@@ -774,6 +774,51 @@ namespace platform
             SDL_GetWindowSizeInPixels(g_window, &width, &height);
     }
 
+    namespace
+    {
+        SDL_DisplayID currentDisplay()
+        {
+            const SDL_DisplayID id = g_window ? SDL_GetDisplayForWindow(g_window) : 0;
+            return id ? id : SDL_GetPrimaryDisplay();
+        }
+        Resolution modePixels(const SDL_DisplayMode &m)
+        {
+            const float density = m.pixel_density > 0.0f ? m.pixel_density : 1.0f;
+            return {static_cast<int>(std::lround(m.w * density)), static_cast<int>(std::lround(m.h * density))};
+        }
+    }
+
+    Resolution displayResolution()
+    {
+        const SDL_DisplayID id = currentDisplay();
+        Resolution own{};
+#if defined(__APPLE__)
+        // a scaled Retina desktop is larger than the panel (1440x900 at 2x is 2880x1800 on a 2560x1600 screen, which
+        // macOS then shrinks): the panel is the largest mode without scaling
+        int count = 0;
+        SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(id, &count);
+        for (int i = 0; modes && i < count; ++i)
+            if (modes[i]->pixel_density == 1.0f && modes[i]->w * modes[i]->h > own.width * own.height)
+                own = {modes[i]->w, modes[i]->h};
+        SDL_free(modes);
+#endif
+        if (own.width == 0)
+            if (const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(id))
+                own = modePixels(*desktop);
+        return own;
+    }
+
+    std::vector<Resolution> displayModes()
+    {
+        std::vector<Resolution> out;
+        int count = 0;
+        SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(currentDisplay(), &count);
+        for (int i = 0; modes && i < count; ++i)
+            out.push_back(modePixels(*modes[i]));
+        SDL_free(modes);
+        return out;
+    }
+
     bool windowFocused()
     {
         return g_window && !g_hiddenWindow && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
