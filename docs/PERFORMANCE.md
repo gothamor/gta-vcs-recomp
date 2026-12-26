@@ -949,6 +949,42 @@ Retina window. `tools/bench.py` from a new game (this Mac has no Fort Baxter car
   the frame.
 - Not measured yet: `cruise.py` (needs a card), uncapped frame rates, a quick (no LTO) build.
 
+### 33. High internal resolutions: the same picture for a fraction of the GPU time (2026-12-26)
+
+At 3x and 4x the GPU was the limit by far, and nearly all of it was spent per pixel. City spot -675,1425 at noon, 16:10,
+uncapped, MSAA off, bilinear, composed at 2560x1600, Apple M1 (`tools/gpu_bench.py`):
+
+| internal | before: GPU ms / fps | now | |
+|---|---|---|---|
+| 3x (2304x1344) | 29.1 / 34 | 6.4 / 156 | 4.5 times |
+| 4x (3072x1792) | 53.2 / 19 | 10.4 / 96 | 5.1 times |
+
+Everything is in the shared renderer (`gs_hw.cpp`, `gs_draw.hlsl`), so D3D11 and Vulkan do the same work less; only the
+M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = the renderer as before.
+
+- **Depth clears [1]**: VCS clears Z with 20 column sprites, recorded as 40 half-screen quads whose shader wrote the depth:
+  20 screens a frame. They wait on the depth buffer now, become one rectangle, and the next pass clears it as it begins.
+  The game's second Z clear (before the HUD, unread with the HUD in its own layer) waits the same way.
+- **Passes [2, 4, 8]**: a draw without a depth test stays in the open pass; a pass that begins with such draws takes the
+  depth buffer of the ones after them; a new target's clear is its first pass's; the picture on screen and the HUD's layer
+  are one pass. Every split cost a tile-based GPU a store and a load of the whole frame.
+- **The pixel shader [16]**: `ps_main` asks its constants what to do at every pixel (~20 branches and selects, the wrap per
+  tap). `fastDraw` turns the state into factors once per draw, and `ps_fast` is one run of multiply-adds: a full screen of
+  2304x1536 costs 0.2 - 0.47 ms instead of 0.75 - 2.9. The same numbers bit for bit, not nearly the same
+  (`tools/shader_exact.py` tries every claim). States without factors keep `ps_main`.
+- **The reflection map [32]**: the filtered copy (section 6g of game-internals.md) needs its up to 256 reads at one pixel
+  per map texel, but an M1 shades 32 pixels together, and all of them waited for it: 4.0 ms a frame at 3x, 10.6 at 4x.
+  The filter is a pass of its own at the map's size, with the coordinates the copy's own geometry gives, and its pixels
+  are then put where they are read.
+
+**The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
+with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, west,
+pause menu, driving; 1x - 4x).
+
+With **anisotropic filtering** on an M1 the old renderer already differs from itself: drawn twice from the same input, a
+few to ~130 of 3.5 million pixels, at the edges of triangles, by at most 25 of 255. There is no "same picture" to compare
+with, so `--again` draws three and counts how often each is the odd one out. No other filter setting does this.
+
 ## Next
 
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker

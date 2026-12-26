@@ -243,6 +243,7 @@ namespace rhi
                 m_frameSemaphore = dispatch_semaphore_create(kFrames);
                 m_debug = desc.debug;
                 m_stats = std::getenv("PS2X_RHI_STATS") != nullptr;
+                timerInit();
                 m_width = std::max(1u, desc.width);
                 m_height = std::max(1u, desc.height);
                 logGpus(all, device);
@@ -470,6 +471,7 @@ namespace rhi
                 }
                 ensureCommandBuffer();
                 endEncoders();
+                timePass(rp, "resolve");
                 [[m_cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
                 ++m_suspendsThisFrame;
             }
@@ -859,8 +861,16 @@ namespace rhi
                 ++m_drawsThisFrame;
             }
 
-            void pushMarker(const char *) override {}
-            void popMarker() override {}
+            void pushMarker(const char *name) override
+            {
+                if (m_timer.on)
+                    m_timer.markers.push_back(name ? name : "");
+            }
+            void popMarker() override
+            {
+                if (m_timer.on && !m_timer.markers.empty())
+                    m_timer.markers.pop_back();
+            }
 
             // ---- swapchain ----------------------------------------------------------------------------------------
             void backbufferSize(uint32_t &width, uint32_t &height) const override
@@ -900,6 +910,7 @@ namespace rhi
                         [m_cmd presentDrawable:m_drawable];
                 }
                 dispatch_semaphore_t sem = m_frameSemaphore;
+                noteGpuTime(true);
                 [m_cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
                   dispatch_semaphore_signal(sem);
                 }];
@@ -966,6 +977,7 @@ namespace rhi
                     m_frameIndex = (m_frameIndex + 1u) % kFrames;
                     ++m_frameSerial;
                     m_rings[m_frameIndex].reset();
+                    collectTimes(m_frameIndex);
                     m_vertexDirty = true;
                     m_constantsDirty = (1u << kUniformSlots) - 1u;
                 }
@@ -996,7 +1008,7 @@ namespace rhi
                     ++m_suspendsThisFrame;
                 }
                 if (!m_blit)
-                    m_blit = [m_cmd blitCommandEncoder];
+                    m_blit = timedBlitEncoder();
                 return m_blit;
             }
 
@@ -1006,6 +1018,7 @@ namespace rhi
                 if (!m_cmd)
                     return;
                 endEncoders();
+                noteGpuTime(false);
                 [m_cmd commit];
                 [m_cmd waitUntilCompleted];
                 m_cmd = nil;
@@ -1033,6 +1046,7 @@ namespace rhi
                     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
                     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                 }
+                timePass(rp, "clear new");
                 [[m_cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
             }
 
@@ -1065,6 +1079,7 @@ namespace rhi
                     rp.depthAttachment.clearDepth = m_pass.clearDepthValue;
                     rp.depthAttachment.storeAction = MTLStoreActionStore;
                 }
+                timePass(rp, m_pass.name);
                 m_enc = [m_cmd renderCommandEncoderWithDescriptor:rp];
                 if (m_pass.name)
                     m_enc.label = nsString(m_pass.name);
@@ -1205,6 +1220,253 @@ namespace rhi
                 for (uint32_t i = 0; i < kUniformSlots; ++i)
                     if (m_constants[i] == b)
                         m_constantsDirty |= 1u << i;
+            }
+
+            // ---- PS2X_RHI_GPU_TIME=1 (or PS2X_GPU_TIMING=1): GPU time per encoder, summed by name, every 5 s as ms per frame,
+            // as rhi_vulkan.cpp does - the vertex (tiling) and the fragment stage apart, as this GPU runs them: one pass's
+            // vertices are tiled while an earlier one's pixels are shaded, so only the fragment times add up to the GPU's
+            // time. With it what each pass moves between the tiles and memory (loads and stores of its attachments): on
+            // a tile-based GPU that is the cost of a pass before anything is drawn. "(frame)" is the GPU's busy time.
+            struct GpuTimer
+            {
+                struct Span
+                {
+                    std::string name;
+                    uint32_t first = 0;
+                    bool blit = false;
+                    double loadMb = 0.0, storeMb = 0.0;
+                };
+                struct Slot
+                {
+                    id<MTLCounterSampleBuffer> samples = nil;
+                    uint32_t used = 0;
+                    std::vector<Span> spans;
+                };
+                struct Total
+                {
+                    double vertexMs = 0.0, fragmentMs = 0.0, loadMb = 0.0, storeMb = 0.0;
+                    uint64_t spans = 0;
+                };
+                bool on = false;
+                std::array<Slot, kFrames> slots;
+                std::vector<std::string> markers;
+                std::unordered_map<std::string, Total> totals;
+                uint64_t frames = 0;
+                int every = 5; // seconds between the reports
+                uint64_t gpuRef = 0; // GPU ticks at `ref`, for the length of a tick
+                std::chrono::steady_clock::time_point ref{}, lastReport = std::chrono::steady_clock::now();
+            } m_timer;
+            static constexpr uint32_t kTimerSamples = 4096; // 32 KB, the most a sample buffer may hold
+
+            // The GPU's busy time (gpuFrameMs): command buffers finish in order, so the part of each after the last one's end
+            struct GpuBusy
+            {
+                std::mutex mutex;
+                double lastEnd = 0.0, frame = 0.0, reported = 0.0;
+                uint64_t frames = 0;
+                double last = 0.0; // ms, the last finished frame
+            };
+            std::shared_ptr<GpuBusy> m_busy = std::make_shared<GpuBusy>(); // a completion handler may outlive the device
+
+            void noteGpuTime(bool frameEnd)
+            {
+                std::shared_ptr<GpuBusy> busy = m_busy;
+                [m_cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                  const double start = done.GPUStartTime, end = done.GPUEndTime;
+                  std::lock_guard<std::mutex> lock(busy->mutex);
+                  if (end > start && start > 0.0)
+                  {
+                      busy->frame += std::max(0.0, end - std::max(start, busy->lastEnd));
+                      busy->lastEnd = std::max(busy->lastEnd, end);
+                  }
+                  if (frameEnd)
+                  {
+                      busy->last = busy->frame * 1000.0;
+                      busy->reported += busy->last;
+                      ++busy->frames;
+                      busy->frame = 0.0;
+                  }
+                }];
+            }
+
+            void timerInit()
+            {
+                const char *asked = std::getenv("PS2X_RHI_GPU_TIME");
+                if (!std::getenv("PS2X_GPU_TIMING") && !asked)
+                    return;
+                if (asked && std::atoi(asked) > 1) // seconds between the reports (1, on: 5 s)
+                    m_timer.every = std::atoi(asked);
+                id<MTLCounterSet> set = nil;
+                for (id<MTLCounterSet> s in [m_device counterSets])
+                    if ([s.name isEqualToString:MTLCommonCounterSetTimestamp])
+                        set = s;
+                if (!set || ![m_device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
+                {
+                    std::fprintf(stderr, "[gpu-timing] this GPU has no timestamps at stage boundaries\n");
+                    return;
+                }
+                for (auto &slot : m_timer.slots)
+                {
+                    MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
+                    d.counterSet = set;
+                    d.storageMode = MTLStorageModeShared;
+                    d.sampleCount = kTimerSamples;
+                    NSError *error = nil;
+                    slot.samples = [m_device newCounterSampleBufferWithDescriptor:d error:&error];
+                    if (!slot.samples)
+                    {
+                        std::fprintf(stderr, "[gpu-timing] no sample buffer: %s\n", error ? [[error localizedDescription] UTF8String] : "?");
+                        return;
+                    }
+                }
+                MTLTimestamp cpu = 0, gpu = 0;
+                [m_device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+                m_timer.gpuRef = gpu;
+                m_timer.ref = std::chrono::steady_clock::now();
+                m_timer.on = true;
+            }
+
+            std::string timerName(const char *what) const
+            {
+                std::string name;
+                for (const std::string &m : m_timer.markers)
+                    if (m != "gs frame")
+                        name += m + ": ";
+                return name + (what ? what : "");
+            }
+
+            static double attachmentMb(id<MTLTexture> t)
+            {
+                return t ? static_cast<double>([t width]) * [t height] * 4.0 * std::max<NSUInteger>([t sampleCount], 1u) / 1e6 : 0.0;
+            }
+
+            void timePass(MTLRenderPassDescriptor *rp, const char *what)
+            {
+                if (!m_timer.on)
+                    return;
+                auto &slot = m_timer.slots[m_frameIndex];
+                if (slot.used + 4u > kTimerSamples)
+                    return;
+                GpuTimer::Span span;
+                span.first = slot.used;
+                span.name = timerName(what);
+                auto describe = [&](MTLRenderPassAttachmentDescriptor *a, const char *kind) {
+                    if (!a.texture)
+                        return;
+                    char text[128];
+                    std::snprintf(text, sizeof(text), " %s%s %lux%lu%s%s", kind, a.texture.label ? [a.texture.label UTF8String] : "window",
+                                  static_cast<unsigned long>(a.texture.width), static_cast<unsigned long>(a.texture.height),
+                                  a.texture.sampleCount > 1 ? (" x" + std::to_string(a.texture.sampleCount)).c_str() : "",
+                                  a.loadAction == MTLLoadActionLoad ? " load" : a.loadAction == MTLLoadActionClear ? " clear" : "");
+                    span.name += text;
+                    if (a.loadAction == MTLLoadActionLoad)
+                        span.loadMb += attachmentMb(a.texture);
+                    if (a.storeAction == MTLStoreActionStore || a.storeAction == MTLStoreActionStoreAndMultisampleResolve)
+                        span.storeMb += attachmentMb(a.texture);
+                    if (a.resolveTexture)
+                        span.storeMb += attachmentMb(a.resolveTexture);
+                };
+                describe(rp.colorAttachments[0], "");
+                describe(rp.depthAttachment, "+ ");
+                MTLRenderPassSampleBufferAttachmentDescriptor *sa = rp.sampleBufferAttachments[0];
+                sa.sampleBuffer = slot.samples;
+                sa.startOfVertexSampleIndex = slot.used;
+                sa.endOfVertexSampleIndex = slot.used + 1u;
+                sa.startOfFragmentSampleIndex = slot.used + 2u;
+                sa.endOfFragmentSampleIndex = slot.used + 3u;
+                slot.used += 4u;
+                slot.spans.push_back(std::move(span));
+            }
+
+            id<MTLBlitCommandEncoder> timedBlitEncoder()
+            {
+                auto &slot = m_timer.slots[m_frameIndex];
+                if (!m_timer.on || slot.used + 2u > kTimerSamples)
+                    return [m_cmd blitCommandEncoder];
+                MTLBlitPassDescriptor *bp = [MTLBlitPassDescriptor blitPassDescriptor];
+                MTLBlitPassSampleBufferAttachmentDescriptor *sa = bp.sampleBufferAttachments[0];
+                sa.sampleBuffer = slot.samples;
+                sa.startOfEncoderSampleIndex = slot.used;
+                sa.endOfEncoderSampleIndex = slot.used + 1u;
+                GpuTimer::Span span;
+                span.first = slot.used;
+                span.blit = true;
+                span.name = timerName("copies / uploads");
+                slot.used += 2u;
+                slot.spans.push_back(std::move(span));
+                return [m_cmd blitCommandEncoderWithDescriptor:bp];
+            }
+
+            // a frame slot's results: its command buffers have finished (the frame semaphore)
+            void collectTimes(uint32_t index)
+            {
+                if (!m_timer.on)
+                    return;
+                auto &slot = m_timer.slots[index];
+                if (slot.used)
+                {
+                    NSData *data = [slot.samples resolveCounterRange:NSMakeRange(0, slot.used)];
+                    MTLTimestamp cpu = 0, gpu = 0;
+                    [m_device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+                    const double tickMs = gpu > m_timer.gpuRef ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m_timer.ref).count() /
+                                                                     static_cast<double>(gpu - m_timer.gpuRef)
+                                                               : 0.0;
+                    if (data && [data length] >= slot.used * sizeof(MTLCounterResultTimestamp) && tickMs > 0.0)
+                    {
+                        const auto *t = static_cast<const MTLCounterResultTimestamp *>([data bytes]);
+                        auto span = [&](uint32_t a, uint32_t b) {
+                            const uint64_t from = t[a].timestamp, to = t[b].timestamp;
+                            return from != MTLCounterErrorValue && to != MTLCounterErrorValue && from && to > from ? static_cast<double>(to - from) * tickMs : 0.0;
+                        };
+                        ++m_timer.frames;
+                        for (const auto &sp : slot.spans)
+                        {
+                            auto &total = m_timer.totals[sp.name];
+                            if (sp.blit)
+                                total.fragmentMs += span(sp.first, sp.first + 1u);
+                            else
+                            {
+                                total.vertexMs += span(sp.first, sp.first + 1u);
+                                total.fragmentMs += span(sp.first + 2u, sp.first + 3u);
+                            }
+                            total.loadMb += sp.loadMb;
+                            total.storeMb += sp.storeMb;
+                            ++total.spans;
+                        }
+                    }
+                }
+                slot.used = 0;
+                slot.spans.clear();
+                const auto now = std::chrono::steady_clock::now();
+                if (!m_timer.frames || now - m_timer.lastReport < std::chrono::seconds(m_timer.every))
+                    return;
+                const double f = static_cast<double>(m_timer.frames);
+                double busyMs = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(m_busy->mutex);
+                    busyMs = m_busy->frames ? m_busy->reported / static_cast<double>(m_busy->frames) : 0.0;
+                    m_busy->reported = 0.0;
+                    m_busy->frames = 0;
+                }
+                std::vector<std::pair<std::string, GpuTimer::Total>> rows(m_timer.totals.begin(), m_timer.totals.end());
+                std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.fragmentMs > b.second.fragmentMs; });
+                GpuTimer::Total all;
+                for (const auto &[name, r] : rows)
+                {
+                    all.vertexMs += r.vertexMs, all.fragmentMs += r.fragmentMs, all.loadMb += r.loadMb, all.storeMb += r.storeMb;
+                    all.spans += r.spans;
+                }
+                std::fprintf(stderr, "[gpu-timing] %llu frames, %.1f shown a second; GPU ms per frame by pass (fragment, vertex), MB loaded / stored:\n",
+                             static_cast<unsigned long long>(m_timer.frames),
+                             f / std::chrono::duration<double>(now - m_timer.lastReport).count());
+                std::fprintf(stderr, "[gpu-timing] %8.3f ms busy  (frame): %.3f fragment, %.3f vertex, %.1f passes, %.1f / %.1f MB\n", busyMs,
+                             all.fragmentMs / f, all.vertexMs / f, static_cast<double>(all.spans) / f, all.loadMb / f, all.storeMb / f);
+                for (const auto &[name, r] : rows)
+                    std::fprintf(stderr, "[gpu-timing] %8.3f %7.3f ms %6.1f spans %7.1f / %6.1f MB  %s\n", r.fragmentMs / f, r.vertexMs / f,
+                                 static_cast<double>(r.spans) / f, r.loadMb / f, r.storeMb / f, name.c_str());
+                m_timer.totals.clear();
+                m_timer.frames = 0;
+                m_timer.lastReport = now;
             }
 
             void reportStats()

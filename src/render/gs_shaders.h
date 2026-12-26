@@ -25,6 +25,12 @@ namespace render
         rhi::ShaderCode uiPS;
         // drawPS without the depth output (SHADER_DEPTH=0): the rasterised depth, early depth rejection on
         rhi::ShaderCode drawPSNoDepth[kSampleModes][2];
+        // ps_fast [SCREEN][SAMPLE_MODE][dual][ALPHA_TEST; SCREEN 1: ANY_SCALE]; empty where there is none (drawPSNoDepth)
+        rhi::ShaderCode fastPS[2][8][2][2];
+        // the reflection map's filtered copy at the map's own size (gs_draw.hlsl fastFiltered)
+        rhi::ShaderCode mapCoordinatePS[2]; // U, V
+        rhi::ShaderCode mapFilterPS;
+        rhi::ShaderCode mapSpreadPS;
     };
 
     // The backend's shaders (empty for the null backend, which never runs them).

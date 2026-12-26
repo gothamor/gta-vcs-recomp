@@ -15,6 +15,30 @@
 #ifndef SHADER_DEPTH
 #define SHADER_DEPTH 1
 #endif
+// FAST: ps_fast, the pixel shader most draws take (docs/PERFORMANCE.md 33): the same pixels as ps_main for a fraction of
+// the work. ALPHA_TEST: 1 with the alpha test (discard), 0 for draws whose test always passes. SCREEN: 1 for the full-screen
+// effects (coordinates in texels: FST, no fog, no alpha test). TEXTURE_ALPHA: 0 for draws that don't use the texture's
+// alpha (TCC 0). SAMPLE_MODE 7: 6 without filtering. ANY_SCALE: 1:1 reads (6, 7) at every scale, 0 at those whose pixel
+// centres never fall on a PS2 pixel's edge (gs_hw.cpp plainEdges)
+#ifndef FAST
+#define FAST 0
+#endif
+#ifndef ALPHA_TEST
+#define ALPHA_TEST 1
+#endif
+#ifndef SCREEN
+#define SCREEN 0
+#endif
+#ifndef TEXTURE_ALPHA
+#define TEXTURE_ALPHA 1
+#endif
+#ifndef ANY_SCALE
+#define ANY_SCALE 0
+#endif
+// SAMPLE_MODE 8, ps_coordinate (COORDINATE 0 U, 1 V) and ps_spread: the reflection map's filtered copy (fastFiltered)
+#ifndef COORDINATE
+#define COORDINATE 0
+#endif
 
 cbuffer Draw : register(b0)
 {
@@ -32,6 +56,22 @@ cbuffer Draw : register(b0)
     float4 filterSize;     // a filtered read (atstArefAfailRt.w == 3, sampleRtFiltered): xy the footprint of one target
                            // PS2 pixel in source texels (the tent's half-width), zw the source's size in texels (clamp)
     float4 filterDest;     // a filtered read: xy the target's own scale (target pixels per PS2 pixel)
+#if FAST
+    // ps_fast's: the state above worked out once per draw (gs_hw.cpp fastDraw). SAMPLE_MODE 6 (a render target read
+    // 1:1) has its own meaning for the first four
+    float4 fastUv;         // xy: texture coordinate -> texels after the division by Q (SAMPLE_MODE 4: -> 0..1); z: 1 no
+                           //     division (FST); mode 6: xy the origin, zw target pixels per texel
+    float4 fastSize;       // xy: texture size, zw: 1 / size where it repeats, 0 where it doesn't; mode 6 without
+                           //     ANY_SCALE: xy the first, zw the last target pixel read as it is
+    float4 fastRange;      // xy: first, zw: last texel; mode 6 without ANY_SCALE: xy / zw the pixel read before the first
+                           //     / after the last
+    float4 fastRead;       // texel -> texture pixel: (texel + xy) * zw (render targets read per PS2 texel); mode 5: zw
+                           //     1 / size; mode 6: xy 1 / target pixels per texel
+    float4 fastColour;     // texture * (x + vertex * y) for the colour, (z + vertex * w) for the alpha
+    float4 fastFog;        // rgb: fog colour * 255 + 0.5; w: the least fog value (255: no fog)
+    float4 fastTest;       // x..y: the alphas that pass, z: 1 they fail instead; w: vertex alpha added (TCC 0)
+    float4 fastBlend;      // C = alpha * x + y; the colour * (z + C * w)
+#endif
 };
 
 struct VSIn
@@ -359,6 +399,218 @@ float4 sampleTex(float2 uv)
 #endif
 }
 
+#if FAST
+// ---- ps_fast ----------------------------------------------------------------------------------------------------------
+// ps_main asks its constants what to do for every pixel: ~20 branches and selects, and the wrap worked out per tap - 2.3 ms
+// per screen of 2304x1536 on an Apple M1. Here the CPU has turned the same state into factors, so a pixel is one run of
+// multiply-adds without a branch: 0.3 - 0.45 ms. Every step gives the same number as ps_main's, not nearly the same
+// (tools/shader_exact.py tries them):
+//   - x / 128 is x * 2^-7, and texture * (vertex / 128) rounds once, where (texture * vertex) / 128 does
+//   - floor(n / 255) is floor((n + 0.5) * (1 / 255)) for the whole numbers up to 255 * 255
+//   - c mod size is c - size * floor((c + 0.5) * (1 / size)) for whole c
+//   - the four texels and the order of the lerps between them are the same
+// States without factors (TFX HIGHLIGHT, REGION_REPEAT, a filtered copy, ...) take ps_main: gs_hw.cpp fastDraw.
+// PS2X_HW_COMPARE compares the two pixel by pixel.
+
+// Metal divides exactly as asked (its fast math is off), a dozen instructions a time. The same quotients, correctly
+// rounded, from a reciprocal and one correction step
+#if VCS_MSL
+float4 over255(float4 v)
+{
+    const float4 q = v * (1.0 / 255.0);
+    return mad(mad(-q, 255.0, v), 1.0 / 255.0, q);
+}
+float2 over(float2 a, float b)
+{
+    const float r = 1.0 / b;
+    const float2 q = a * r;
+    return mad(mad(-q, b, a), r, q);
+}
+float2 overScale(float2 a) // a / fastUv.zw
+{
+    const float2 q = a * fastRead.xy;
+    return mad(mad(-q, fastUv.zw, a), fastRead.xy, q);
+}
+#else
+float4 over255(float4 v)
+{
+    return v / 255.0;
+}
+float2 over(float2 a, float b)
+{
+    return a / b;
+}
+float2 overScale(float2 a)
+{
+    return a / fastUv.zw;
+}
+#endif
+
+float2 fastWrap(float2 c)
+{
+    return clamp(c - fastSize.xy * floor((c + 0.5) * fastSize.zw), fastRange.xy, fastRange.zw);
+}
+
+float4 fastLoad(float2 t)
+{
+    return tex.Load(int3(int2(t), 0)) * 255.0;
+}
+
+float4 fastBilinear(float2 a, float2 b, float2 f)
+{
+    const float4 c00 = fastLoad(a), c10 = fastLoad(float2(b.x, a.y));
+    const float4 c01 = fastLoad(float2(a.x, b.y)), c11 = fastLoad(b);
+    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+
+// the pixel a 1:1 read takes for target pixel c (fetchRtFull): itself, but for the ones beyond the texture's edge
+float2 fastEdge(float2 c)
+{
+#if ANY_SCALE
+    const float2 w = fastWrap(floor(overScale(c + 0.5) - fastUv.xy)) + fastUv.xy;
+    const float2 lo = ceil(w * fastUv.zw - 0.5);
+    return clamp(c, lo, max(lo, ceil((w + 1.0) * fastUv.zw - 0.5) - 1.0));
+#else
+    return c < fastSize.xy ? fastRange.xy : (c > fastSize.zw ? fastRange.zw : c);
+#endif
+}
+
+#if SAMPLE_MODE == 8
+// The reflection map's filtered copy, sampleRtFiltered for the one target pixel per map texel that is ever read. Drawn
+// with the map's other pixels, that filter - up to 256 reads - held up every pixel shaded in a group with one of them: an
+// M1 shades 32 at a time, so all of them waited, 4.0 ms a frame at 3x and 10.6 at 4x. Now a pass of its own at one pixel
+// per texel, the same sums:
+//   ps_coordinate   the copy's texture coordinate at each target pixel, as the hardware interpolates it, into two float
+//                   textures: only when the copy's geometry changes (a new resolution)
+//   ps_fast here    pixel t of a target of the map's own size: the filter for the target pixel texel t is read at
+//   ps_spread       those into the map, over the GS's four taps all its pixels get first (as before)
+Texture2D<float> coordinateU : register(t1);
+Texture2D<float> coordinateV : register(t2);
+
+float4 fastWeights(int4 x, int last, float wy, float u, float scale, float halfSize)
+{
+    const float4 w = wy * max(0.0, 1.0 - abs((float4(x) + 0.5) / scale - rtOrigin.x - u) / halfSize);
+    return x <= last ? w : 0.0;
+}
+
+float4x4 fastFour(int4 x, int y)
+{
+    return float4x4(tex.Load(int3(x.x, y, 0)), tex.Load(int3(x.y, y, 0)), tex.Load(int3(x.z, y, 0)), tex.Load(int3(x.w, y, 0)));
+}
+
+float4 fastFiltered(float2 texel)
+{
+    const int3 P = int3(int2(floor((floor(texel) + 0.5) * max(filterDest.xy, 1.0))), 0);
+    const float2 uv = float2(coordinateU.Load(P), coordinateV.Load(P));
+    const float2 s = rtScale2();
+    const float2 halfSize = max(filterSize.xy, 0.5);
+    uint tw, th;
+    tex.GetDimensions(tw, th);
+    const int2 maxPx = min(int2(tw, th), int2(ceil(filterSize.zw * s))) - 1;
+    const int2 p0 = clamp(int2(ceil((uv - halfSize + rtOrigin.xy) * s - 0.5)), int2(0, 0), maxPx);
+    const int2 p1 = clamp(int2(floor((uv + halfSize + rtOrigin.xy) * s - 0.5)), p0, maxPx);
+    const int2 step = max(int2(1, 1), (p1 - p0 + 16) / 16);
+    float4 sum = 0.0;
+    float weights = 0.0;
+    // a row at a time: its reads at once (at most 16, by the step; those past its end weigh nothing) instead of each after
+    // the one before it, then added in sampleRtFiltered's order - the sum rounds as it does there. M1: 0.75 -> 0.49 ms a
+    // copy at 3x, 1.55 -> 0.61 at 4x
+    const int4 xa = p0.x + step.x * int4(0, 1, 2, 3), xb = xa + step.x * 4, xc = xb + step.x * 4, xd = xc + step.x * 4;
+    [loop] for (int y = p0.y; y <= p1.y; y += step.y)
+    {
+        const float wy = max(0.0, 1.0 - abs((float(y) + 0.5) / s.y - rtOrigin.y - uv.y) / halfSize.y);
+        const float4 wa = fastWeights(xa, p1.x, wy, uv.x, s.x, halfSize.x), wb = fastWeights(xb, p1.x, wy, uv.x, s.x, halfSize.x);
+        const float4 wc = fastWeights(xc, p1.x, wy, uv.x, s.x, halfSize.x), wd = fastWeights(xd, p1.x, wy, uv.x, s.x, halfSize.x);
+        const float4x4 ta = fastFour(min(xa, p1.x), y), tb = fastFour(min(xb, p1.x), y);
+        const float4x4 tc = fastFour(min(xc, p1.x), y), td = fastFour(min(xd, p1.x), y);
+        sum += ta[0] * wa.x; weights += wa.x;
+        sum += ta[1] * wa.y; weights += wa.y;
+        sum += ta[2] * wa.z; weights += wa.z;
+        sum += ta[3] * wa.w; weights += wa.w;
+        sum += tb[0] * wb.x; weights += wb.x;
+        sum += tb[1] * wb.y; weights += wb.y;
+        sum += tb[2] * wb.z; weights += wb.z;
+        sum += tb[3] * wb.w; weights += wb.w;
+        sum += tc[0] * wc.x; weights += wc.x;
+        sum += tc[1] * wc.y; weights += wc.y;
+        sum += tc[2] * wc.z; weights += wc.z;
+        sum += tc[3] * wc.w; weights += wc.w;
+        sum += td[0] * wd.x; weights += wd.x;
+        sum += td[1] * wd.y; weights += wd.y;
+        sum += td[2] * wd.z; weights += wd.z;
+        sum += td[3] * wd.w; weights += wd.w;
+    }
+    return weights > 0.0 ? sum * (255.0 / weights) : fetchTexel(int2(floor(uv)));
+}
+#endif
+
+float ps_coordinate(VSOut i) : SV_Target0
+{
+#if COORDINATE == 1
+    return i.stq.y;
+#else
+    return i.stq.x;
+#endif
+}
+
+float4 ps_spread(VSOut i) : SV_Target0
+{
+    const float2 ds = max(filterDest.xy, 1.0);
+    const float2 P = floor(i.pos.xy);
+    const float2 t = floor((P + 0.5) / ds);
+    if (any(floor((t + 0.5) * ds) != P))
+        discard; // no texel is read at this pixel
+    return tex.Load(int3(int2(t), 0));
+}
+
+float4 fastTexture(VSOut i)
+{
+#if SAMPLE_MODE == 8
+    return fastFiltered(i.pos.xy);
+#elif SAMPLE_MODE >= 6
+    const float2 h = (i.stq.xy + fastUv.xy) * fastUv.zw; // FST only
+#if SAMPLE_MODE == 7
+    return fastLoad(fastEdge(floor(h)));
+#else
+    const float2 p = h - 0.5, n = floor(p);
+    return fastBilinear(fastEdge(n), fastEdge(n + 1.0), p - n);
+#endif
+#else
+#if SCREEN
+    const float2 uv = i.stq.xy * fastUv.xy;
+#else
+#if SAMPLE_MODE == 4
+    // the plain division: the mip level comes from the pixels around too, and one outside the triangle can have any Q
+    const float2 uv = (i.stq.xy / (fastUv.z != 0.0 ? 1.0 : i.stq.z)) * fastUv.xy;
+#else
+    const float2 uv = over(i.stq.xy, fastUv.z != 0.0 ? 1.0 : i.stq.z) * fastUv.xy;
+#endif
+#endif
+#if SAMPLE_MODE == 4
+    return tex.Sample(hwSampler, uv) * 255.0;
+#elif SAMPLE_MODE == 2
+    return fastLoad((fastWrap(floor(uv)) + fastRead.xy) * fastRead.zw);
+#elif SAMPLE_MODE == 3
+    const float2 p = uv - 0.5, n = floor(p);
+    return fastBilinear((fastWrap(n) + fastRead.xy) * fastRead.zw, (fastWrap(n + 1.0) + fastRead.xy) * fastRead.zw, p - n);
+#else // 5: the gather point is the corner the four texels share, half a texel from where another four would be taken
+    const float2 p = uv - 0.5, n = floor(p), f = p - n;
+    const float2 at = (n - fastSize.xy * floor((n + 0.5) * fastSize.zw) + 1.0) * fastRead.zw;
+    const float4 gr = tex.GatherRed(hwSampler, at) * 255.0, gg = tex.GatherGreen(hwSampler, at) * 255.0;
+    const float4 gb = tex.GatherBlue(hwSampler, at) * 255.0;
+#if TEXTURE_ALPHA
+    const float4 ga = tex.GatherAlpha(hwSampler, at) * 255.0;
+#else
+    const float4 ga = 0.0;
+#endif
+    // x (u0, v1), y (u1, v1), z (u1, v0), w (u0, v0)
+    return lerp(lerp(float4(gr.w, gg.w, gb.w, ga.w), float4(gr.z, gg.z, gb.z, ga.z), f.x),
+                lerp(float4(gr.x, gg.x, gb.x, ga.x), float4(gr.y, gg.y, gb.y, ga.y), f.x), f.y);
+#endif
+#endif
+}
+#endif
+
 struct PSOut
 {
     float4 color : SV_Target0;
@@ -428,3 +680,44 @@ PSOut ps_main(VSOut i)
 #endif
     return o;
 }
+
+#if FAST
+PSOut ps_fast(VSOut i)
+{
+    PSOut o;
+    // flat primitives have one colour on every vertex (native ones with IIP 0 take ps_main)
+    const float4 vc = floor(i.col * 255.0 + 0.5);
+#if SAMPLE_MODE != 1
+    const float4 t = fastTexture(i);
+    float4 c;
+    c.rgb = t.rgb * (fastColour.x + vc.rgb * fastColour.y);
+#if TEXTURE_ALPHA
+    c.a = t.a * (fastColour.z + vc.a * fastColour.w) + vc.a * fastTest.w;
+#else
+    c.a = vc.a;
+#endif
+    c = floor(c);
+#else
+    float4 c = vc;
+#endif
+#if SCREEN
+    c = min(c, 255.0);
+#else
+    c = clamp(c, 0.0, 255.0); // a native draw's vertex colour comes from its shader
+#endif
+#if !SCREEN
+    const float f = max(floor(i.fog * 255.0 + 0.5), fastFog.w); // 255, no fog: the colour as it is
+    c.rgb = floor(((c.rgb - fogColor.rgb) * f + fastFog.rgb) * (1.0 / 255.0));
+#endif
+#if ALPHA_TEST
+    if ((c.a < fastTest.x || c.a > fastTest.y) != (fastTest.z != 0.0))
+        discard;
+#endif
+    const float cf = c.a * fastBlend.x + fastBlend.y;
+    o.color = over255(float4(c.rgb * (fastBlend.z + cf * fastBlend.w), c.a));
+#if DUAL_SOURCE
+    o.blend = min(cf, 1.0).xxxx;
+#endif
+    return o;
+}
+#endif

@@ -21,6 +21,10 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/gs_draw_ps5_dual.h"
 #include "dxbc/gs_draw_ps6.h"
 #include "dxbc/gs_draw_ps6_dual.h"
+#include "dxbc/gs_map_u_ps.h"
+#include "dxbc/gs_map_v_ps.h"
+#include "dxbc/gs_map_filter_ps.h"
+#include "dxbc/gs_map_spread_ps.h"
 #include "dxbc/gs_quad_vs.h"
 #include "dxbc/gs_blit_ps.h"
 #include "dxbc/gs_fill_color_ps.h"
@@ -43,6 +47,38 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/gs_draw_ps5_dual_noz.h"
 #include "dxbc/gs_draw_ps6_noz.h"
 #include "dxbc/gs_draw_ps6_dual_noz.h"
+#include "dxbc/gs_fast_scene1_ps.h"
+#include "dxbc/gs_fast_scene1_test_ps.h"
+#include "dxbc/gs_fast_scene1_dual_ps.h"
+#include "dxbc/gs_fast_scene1_dual_test_ps.h"
+#include "dxbc/gs_fast_scene2_ps.h"
+#include "dxbc/gs_fast_scene2_test_ps.h"
+#include "dxbc/gs_fast_scene2_dual_ps.h"
+#include "dxbc/gs_fast_scene2_dual_test_ps.h"
+#include "dxbc/gs_fast_scene3_ps.h"
+#include "dxbc/gs_fast_scene3_test_ps.h"
+#include "dxbc/gs_fast_scene3_dual_ps.h"
+#include "dxbc/gs_fast_scene3_dual_test_ps.h"
+#include "dxbc/gs_fast_scene4_ps.h"
+#include "dxbc/gs_fast_scene4_test_ps.h"
+#include "dxbc/gs_fast_scene4_dual_ps.h"
+#include "dxbc/gs_fast_scene4_dual_test_ps.h"
+#include "dxbc/gs_fast_scene5_ps.h"
+#include "dxbc/gs_fast_scene5_test_ps.h"
+#include "dxbc/gs_fast_scene5_dual_ps.h"
+#include "dxbc/gs_fast_scene5_dual_test_ps.h"
+#include "dxbc/gs_fast_screen3_ps.h"
+#include "dxbc/gs_fast_screen3_dual_ps.h"
+#include "dxbc/gs_fast_screen5_ps.h"
+#include "dxbc/gs_fast_screen5_dual_ps.h"
+#include "dxbc/gs_fast_screen6_ps.h"
+#include "dxbc/gs_fast_screen6_any_ps.h"
+#include "dxbc/gs_fast_screen6_dual_ps.h"
+#include "dxbc/gs_fast_screen6_dual_any_ps.h"
+#include "dxbc/gs_fast_screen7_ps.h"
+#include "dxbc/gs_fast_screen7_any_ps.h"
+#include "dxbc/gs_fast_screen7_dual_ps.h"
+#include "dxbc/gs_fast_screen7_dual_any_ps.h"
 #endif
 #if defined(VCS_HAVE_VULKAN)
 #include "spirv/gs_draw_vs.h"
@@ -62,6 +98,10 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/gs_draw_ps5_dual.h"
 #include "spirv/gs_draw_ps6.h"
 #include "spirv/gs_draw_ps6_dual.h"
+#include "spirv/gs_map_u_ps.h"
+#include "spirv/gs_map_v_ps.h"
+#include "spirv/gs_map_filter_ps.h"
+#include "spirv/gs_map_spread_ps.h"
 #include "spirv/gs_quad_vs.h"
 #include "spirv/gs_blit_ps.h"
 #include "spirv/gs_fill_color_ps.h"
@@ -84,6 +124,38 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/gs_draw_ps5_dual_noz.h"
 #include "spirv/gs_draw_ps6_noz.h"
 #include "spirv/gs_draw_ps6_dual_noz.h"
+#include "spirv/gs_fast_scene1_ps.h"
+#include "spirv/gs_fast_scene1_test_ps.h"
+#include "spirv/gs_fast_scene1_dual_ps.h"
+#include "spirv/gs_fast_scene1_dual_test_ps.h"
+#include "spirv/gs_fast_scene2_ps.h"
+#include "spirv/gs_fast_scene2_test_ps.h"
+#include "spirv/gs_fast_scene2_dual_ps.h"
+#include "spirv/gs_fast_scene2_dual_test_ps.h"
+#include "spirv/gs_fast_scene3_ps.h"
+#include "spirv/gs_fast_scene3_test_ps.h"
+#include "spirv/gs_fast_scene3_dual_ps.h"
+#include "spirv/gs_fast_scene3_dual_test_ps.h"
+#include "spirv/gs_fast_scene4_ps.h"
+#include "spirv/gs_fast_scene4_test_ps.h"
+#include "spirv/gs_fast_scene4_dual_ps.h"
+#include "spirv/gs_fast_scene4_dual_test_ps.h"
+#include "spirv/gs_fast_scene5_ps.h"
+#include "spirv/gs_fast_scene5_test_ps.h"
+#include "spirv/gs_fast_scene5_dual_ps.h"
+#include "spirv/gs_fast_scene5_dual_test_ps.h"
+#include "spirv/gs_fast_screen3_ps.h"
+#include "spirv/gs_fast_screen3_dual_ps.h"
+#include "spirv/gs_fast_screen5_ps.h"
+#include "spirv/gs_fast_screen5_dual_ps.h"
+#include "spirv/gs_fast_screen6_ps.h"
+#include "spirv/gs_fast_screen6_any_ps.h"
+#include "spirv/gs_fast_screen6_dual_ps.h"
+#include "spirv/gs_fast_screen6_dual_any_ps.h"
+#include "spirv/gs_fast_screen7_ps.h"
+#include "spirv/gs_fast_screen7_any_ps.h"
+#include "spirv/gs_fast_screen7_dual_ps.h"
+#include "spirv/gs_fast_screen7_dual_any_ps.h"
 #endif
 #if defined(VCS_HAVE_METAL)
 #include "msl/gs_draw_vs.h"
@@ -103,6 +175,10 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/gs_draw_ps5_dual.h"
 #include "msl/gs_draw_ps6.h"
 #include "msl/gs_draw_ps6_dual.h"
+#include "msl/gs_map_u_ps.h"
+#include "msl/gs_map_v_ps.h"
+#include "msl/gs_map_filter_ps.h"
+#include "msl/gs_map_spread_ps.h"
 #include "msl/gs_quad_vs.h"
 #include "msl/gs_blit_ps.h"
 #include "msl/gs_fill_color_ps.h"
@@ -125,7 +201,74 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/gs_draw_ps5_dual_noz.h"
 #include "msl/gs_draw_ps6_noz.h"
 #include "msl/gs_draw_ps6_dual_noz.h"
+#include "msl/gs_fast_scene1_ps.h"
+#include "msl/gs_fast_scene1_test_ps.h"
+#include "msl/gs_fast_scene1_dual_ps.h"
+#include "msl/gs_fast_scene1_dual_test_ps.h"
+#include "msl/gs_fast_scene2_ps.h"
+#include "msl/gs_fast_scene2_test_ps.h"
+#include "msl/gs_fast_scene2_dual_ps.h"
+#include "msl/gs_fast_scene2_dual_test_ps.h"
+#include "msl/gs_fast_scene3_ps.h"
+#include "msl/gs_fast_scene3_test_ps.h"
+#include "msl/gs_fast_scene3_dual_ps.h"
+#include "msl/gs_fast_scene3_dual_test_ps.h"
+#include "msl/gs_fast_scene4_ps.h"
+#include "msl/gs_fast_scene4_test_ps.h"
+#include "msl/gs_fast_scene4_dual_ps.h"
+#include "msl/gs_fast_scene4_dual_test_ps.h"
+#include "msl/gs_fast_scene5_ps.h"
+#include "msl/gs_fast_scene5_test_ps.h"
+#include "msl/gs_fast_scene5_dual_ps.h"
+#include "msl/gs_fast_scene5_dual_test_ps.h"
+#include "msl/gs_fast_screen3_ps.h"
+#include "msl/gs_fast_screen3_dual_ps.h"
+#include "msl/gs_fast_screen5_ps.h"
+#include "msl/gs_fast_screen5_dual_ps.h"
+#include "msl/gs_fast_screen6_ps.h"
+#include "msl/gs_fast_screen6_any_ps.h"
+#include "msl/gs_fast_screen6_dual_ps.h"
+#include "msl/gs_fast_screen6_dual_any_ps.h"
+#include "msl/gs_fast_screen7_ps.h"
+#include "msl/gs_fast_screen7_any_ps.h"
+#include "msl/gs_fast_screen7_dual_ps.h"
+#include "msl/gs_fast_screen7_dual_any_ps.h"
 #endif
+
+// GsShaders::fastPS; S: the backend's suffix of the array names
+#define VCS_CODE(NAME, S) {NAME##S, sizeof(NAME##S)}
+#define VCS_FAST_PS(S) \
+    { \
+        { \
+            {}, \
+            {{VCS_CODE(kGsFastScene1PS, S), VCS_CODE(kGsFastScene1TestPS, S)}, \
+             {VCS_CODE(kGsFastScene1DualPS, S), VCS_CODE(kGsFastScene1DualTestPS, S)}}, \
+            {{VCS_CODE(kGsFastScene2PS, S), VCS_CODE(kGsFastScene2TestPS, S)}, \
+             {VCS_CODE(kGsFastScene2DualPS, S), VCS_CODE(kGsFastScene2DualTestPS, S)}}, \
+            {{VCS_CODE(kGsFastScene3PS, S), VCS_CODE(kGsFastScene3TestPS, S)}, \
+             {VCS_CODE(kGsFastScene3DualPS, S), VCS_CODE(kGsFastScene3DualTestPS, S)}}, \
+            {{VCS_CODE(kGsFastScene4PS, S), VCS_CODE(kGsFastScene4TestPS, S)}, \
+             {VCS_CODE(kGsFastScene4DualPS, S), VCS_CODE(kGsFastScene4DualTestPS, S)}}, \
+            {{VCS_CODE(kGsFastScene5PS, S), VCS_CODE(kGsFastScene5TestPS, S)}, \
+             {VCS_CODE(kGsFastScene5DualPS, S), VCS_CODE(kGsFastScene5DualTestPS, S)}}, \
+            {}, \
+            {}, \
+        }, \
+        { \
+            {}, \
+            {}, \
+            {}, \
+            {{VCS_CODE(kGsFastScreen3PS, S), {}}, \
+             {VCS_CODE(kGsFastScreen3DualPS, S), {}}}, \
+            {}, \
+            {{VCS_CODE(kGsFastScreen5PS, S), {}}, \
+             {VCS_CODE(kGsFastScreen5DualPS, S), {}}}, \
+            {{VCS_CODE(kGsFastScreen6PS, S), VCS_CODE(kGsFastScreen6AnyPS, S)}, \
+             {VCS_CODE(kGsFastScreen6DualPS, S), VCS_CODE(kGsFastScreen6DualAnyPS, S)}}, \
+            {{VCS_CODE(kGsFastScreen7PS, S), VCS_CODE(kGsFastScreen7AnyPS, S)}, \
+             {VCS_CODE(kGsFastScreen7DualPS, S), VCS_CODE(kGsFastScreen7DualAnyPS, S)}}, \
+        }, \
+    }
 
 namespace render
 {
@@ -162,6 +305,10 @@ namespace render
                 {{kGsDrawPS5NoZ, sizeof(kGsDrawPS5NoZ)}, {kGsDrawPS5DualNoZ, sizeof(kGsDrawPS5DualNoZ)}},
                 {{kGsDrawPS6NoZ, sizeof(kGsDrawPS6NoZ)}, {kGsDrawPS6DualNoZ, sizeof(kGsDrawPS6DualNoZ)}},
             },
+            VCS_FAST_PS(),
+            {VCS_CODE(kGsMapUPS, ), VCS_CODE(kGsMapVPS, )},
+            VCS_CODE(kGsMapFilterPS, ),
+            VCS_CODE(kGsMapSpreadPS, ),
         };
         if (backend == rhi::Backend::D3D11)
             return dxbc;
@@ -197,6 +344,10 @@ namespace render
                 {{kGsDrawPS5NoZ_spv, sizeof(kGsDrawPS5NoZ_spv)}, {kGsDrawPS5DualNoZ_spv, sizeof(kGsDrawPS5DualNoZ_spv)}},
                 {{kGsDrawPS6NoZ_spv, sizeof(kGsDrawPS6NoZ_spv)}, {kGsDrawPS6DualNoZ_spv, sizeof(kGsDrawPS6DualNoZ_spv)}},
             },
+            VCS_FAST_PS(_spv),
+            {VCS_CODE(kGsMapUPS, _spv), VCS_CODE(kGsMapVPS, _spv)},
+            VCS_CODE(kGsMapFilterPS, _spv),
+            VCS_CODE(kGsMapSpreadPS, _spv),
         };
         if (backend == rhi::Backend::Vulkan)
             return spirv;
@@ -232,6 +383,10 @@ namespace render
                 {{kGsDrawPS5NoZ_msl, sizeof(kGsDrawPS5NoZ_msl)}, {kGsDrawPS5DualNoZ_msl, sizeof(kGsDrawPS5DualNoZ_msl)}},
                 {{kGsDrawPS6NoZ_msl, sizeof(kGsDrawPS6NoZ_msl)}, {kGsDrawPS6DualNoZ_msl, sizeof(kGsDrawPS6DualNoZ_msl)}},
             },
+            VCS_FAST_PS(_msl),
+            {VCS_CODE(kGsMapUPS, _msl), VCS_CODE(kGsMapVPS, _msl)},
+            VCS_CODE(kGsMapFilterPS, _msl),
+            VCS_CODE(kGsMapSpreadPS, _msl),
         };
         if (backend == rhi::Backend::Metal)
             return msl;

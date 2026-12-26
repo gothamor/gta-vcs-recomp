@@ -1,0 +1,174 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct VSOut
+{
+    float4 pos;
+    float3 stq;
+    float4 col;
+    float4 colFlat;
+    float fog;
+    float depth;
+    float2 clip;
+};
+
+struct PSOut
+{
+    float4 color;
+};
+
+struct Draw
+{
+    float4 targetRtFix;
+    int4 tmeTfxTccFst;
+    int4 linearIipFgeAte;
+    int4 atstArefAfailRt;
+    int4 texSizeWrap;
+    int4 region;
+    float4 rtOrigin;
+    int4 blendCPremul;
+    float4 fogColor;
+    float4 filterSize;
+    float4 filterDest;
+    float4 fastUv;
+    float4 fastSize;
+    float4 fastRange;
+    float4 fastRead;
+    float4 fastColour;
+    float4 fastFog;
+    float4 fastTest;
+    float4 fastBlend;
+};
+
+struct Native
+{
+    float4 nat[32];
+};
+
+struct vcs_main_out
+{
+    float4 _entryPointOutput_color [[color(0)]];
+};
+
+struct vcs_main_in
+{
+    float3 i_stq [[user(locn0), center_no_perspective]];
+    float4 i_col [[user(locn1), center_no_perspective]];
+    float4 i_colFlat [[user(locn2), flat]];
+    float i_fog [[user(locn3), center_no_perspective]];
+    float i_depth [[user(locn4), center_no_perspective]];
+    float gl_ClipDistance_0 [[user(clip0)]];
+    float gl_ClipDistance_1 [[user(clip1)]];
+};
+
+static inline __attribute__((always_inline))
+float4 fastTexture(thread const VSOut& i, constant Draw& _56, texture2d<float> tex, sampler hwSampler)
+{
+    float2 uv = (i.stq.xy / float2((_56.fastUv.z != 0.0) ? 1.0 : i.stq.z)) * _56.fastUv.xy;
+    return tex.sample(hwSampler, uv) * 255.0;
+}
+
+static inline __attribute__((always_inline))
+float4 over255(thread const float4& v)
+{
+    float4 q = v * 0.0039215688593685626983642578125;
+    return fma(fma(-q, float4(255.0), v), float4(0.0039215688593685626983642578125), q);
+}
+
+static inline __attribute__((always_inline))
+PSOut _main(thread const VSOut& i, constant Draw& _56, texture2d<float> tex, sampler hwSampler)
+{
+    float4 vc = floor((i.col * 255.0) + float4(0.5));
+    VSOut param = i;
+    float4 t = fastTexture(param, _56, tex, hwSampler);
+    float3 _120 = t.xyz * (float3(_56.fastColour.x) + (vc.xyz * _56.fastColour.y));
+    float4 c;
+    c.x = _120.x;
+    c.y = _120.y;
+    c.z = _120.z;
+    c.w = (t.w * (_56.fastColour.z + (vc.w * _56.fastColour.w))) + (vc.w * _56.fastTest.w);
+    c = floor(c);
+    c = fast::clamp(c, float4(0.0), float4(255.0));
+    float f = fast::max(floor((i.fog * 255.0) + 0.5), _56.fastFog.w);
+    float4 _163 = c;
+    float3 _177 = floor((((_163.xyz - _56.fogColor.xyz) * f) + _56.fastFog.xyz) * 0.0039215688593685626983642578125);
+    c.x = _177.x;
+    c.y = _177.y;
+    c.z = _177.z;
+    if (((c.w < _56.fastTest.x) || (c.w > _56.fastTest.y)) != (_56.fastTest.z != 0.0))
+    {
+        discard_fragment();
+    }
+    float cf = (c.w * _56.fastBlend.x) + _56.fastBlend.y;
+    float4 param_1 = float4(c.xyz * (_56.fastBlend.z + (cf * _56.fastBlend.w)), c.w);
+    PSOut o;
+    o.color = over255(param_1);
+    return o;
+}
+
+fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _56 [[buffer(0)]], texture2d<float> tex [[texture(0)]], sampler hwSampler [[sampler(0)]], float4 gl_FragCoord [[position]])
+{
+    vcs_main_out out = {};
+    spvUnsafeArray<float, 2> gl_ClipDistance = {};
+    gl_ClipDistance[0] = in.gl_ClipDistance_0;
+    gl_ClipDistance[1] = in.gl_ClipDistance_1;
+    bool g_gatherMismatch = false;
+    VSOut i;
+    i.pos = gl_FragCoord;
+    i.stq = in.i_stq;
+    i.col = in.i_col;
+    i.colFlat = in.i_colFlat;
+    i.fog = in.i_fog;
+    i.depth = in.i_depth;
+    i.clip.x = gl_ClipDistance[0];
+    i.clip.y = gl_ClipDistance[1];
+    VSOut param = i;
+    PSOut _274 = _main(param, _56, tex, hwSampler);
+    out._entryPointOutput_color = _274.color;
+    float2 g_pixel;
+    return out;
+}
+

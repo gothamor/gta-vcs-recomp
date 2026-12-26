@@ -38,6 +38,46 @@ gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6 gs_draw_ps6.h DUAL_SOURCE=0 SAMPLE_MODE=6
 gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6Dual gs_draw_ps6_dual.h DUAL_SOURCE=1 SAMPLE_MODE=6
 gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6NoZ gs_draw_ps6_noz.h DUAL_SOURCE=0 SAMPLE_MODE=6 SHADER_DEPTH=0
 gs_draw.hlsl ps_main ps_5_0 kGsDrawPS6DualNoZ gs_draw_ps6_dual_noz.h DUAL_SOURCE=1 SAMPLE_MODE=6 SHADER_DEPTH=0
+# ps_fast, the pixel shader most draws take (gs_draw.hlsl FAST, docs/PERFORMANCE.md 33): scene draws per texture read,
+# blend output and alpha test; full-screen effects (SCREEN) per texture read and blend output - 6 / 7, the 1:1 reads of a
+# render target, also for any scale
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1PS gs_fast_scene1_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=0 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1TestPS gs_fast_scene1_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=0 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1DualPS gs_fast_scene1_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=1 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene1DualTestPS gs_fast_scene1_dual_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 DUAL_SOURCE=1 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene2PS gs_fast_scene2_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=2 DUAL_SOURCE=0 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene2TestPS gs_fast_scene2_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=2 DUAL_SOURCE=0 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene2DualPS gs_fast_scene2_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=2 DUAL_SOURCE=1 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene2DualTestPS gs_fast_scene2_dual_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=2 DUAL_SOURCE=1 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene3PS gs_fast_scene3_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=3 DUAL_SOURCE=0 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene3TestPS gs_fast_scene3_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=3 DUAL_SOURCE=0 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene3DualPS gs_fast_scene3_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=3 DUAL_SOURCE=1 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene3DualTestPS gs_fast_scene3_dual_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=3 DUAL_SOURCE=1 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene4PS gs_fast_scene4_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=4 DUAL_SOURCE=0 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene4TestPS gs_fast_scene4_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=4 DUAL_SOURCE=0 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene4DualPS gs_fast_scene4_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=4 DUAL_SOURCE=1 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene4DualTestPS gs_fast_scene4_dual_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=4 DUAL_SOURCE=1 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene5PS gs_fast_scene5_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=5 DUAL_SOURCE=0 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene5TestPS gs_fast_scene5_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=5 DUAL_SOURCE=0 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene5DualPS gs_fast_scene5_dual_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=5 DUAL_SOURCE=1 ALPHA_TEST=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScene5DualTestPS gs_fast_scene5_dual_test_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=5 DUAL_SOURCE=1 ALPHA_TEST=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen3PS gs_fast_screen3_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=3 DUAL_SOURCE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen3DualPS gs_fast_screen3_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=3 DUAL_SOURCE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5PS gs_fast_screen5_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen5DualPS gs_fast_screen5_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=5 DUAL_SOURCE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6PS gs_fast_screen6_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=0 ANY_SCALE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6AnyPS gs_fast_screen6_any_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=0 ANY_SCALE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6DualPS gs_fast_screen6_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=1 ANY_SCALE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen6DualAnyPS gs_fast_screen6_dual_any_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=6 DUAL_SOURCE=1 ANY_SCALE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen7PS gs_fast_screen7_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=7 DUAL_SOURCE=0 ANY_SCALE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen7AnyPS gs_fast_screen7_any_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=7 DUAL_SOURCE=0 ANY_SCALE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen7DualPS gs_fast_screen7_dual_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=7 DUAL_SOURCE=1 ANY_SCALE=0
+gs_draw.hlsl ps_fast ps_5_0 kGsFastScreen7DualAnyPS gs_fast_screen7_dual_any_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=7 DUAL_SOURCE=1 ANY_SCALE=1
+# the reflection map's filtered copy at the map's own size (gs_draw.hlsl fastFiltered)
+gs_draw.hlsl ps_coordinate ps_5_0 kGsMapUPS gs_map_u_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 COORDINATE=0
+gs_draw.hlsl ps_coordinate ps_5_0 kGsMapVPS gs_map_v_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1 COORDINATE=1
+gs_draw.hlsl ps_fast ps_5_0 kGsMapFilterPS gs_map_filter_ps.h FAST=1 SHADER_DEPTH=0 SCREEN=1 TEXTURE_ALPHA=0 ALPHA_TEST=0 SAMPLE_MODE=8 DUAL_SOURCE=0
+gs_draw.hlsl ps_spread ps_5_0 kGsMapSpreadPS gs_map_spread_ps.h FAST=1 SHADER_DEPTH=0 SAMPLE_MODE=1
 gs_util.hlsl vs_main vs_5_0 kGsQuadVS gs_quad_vs.h
 gs_util.hlsl ps_blit ps_5_0 kGsBlitPS gs_blit_ps.h
 gs_util.hlsl ps_fill_color ps_5_0 kGsFillColorPS gs_fill_color_ps.h

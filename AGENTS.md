@@ -69,6 +69,10 @@ python tools/shaders.py build|check         # the Vulkan / Metal shaders: compil
                                             # build (build.py does it when it sees the change) and commit compiled/ too
 python tools/build.py --opt none|lto|pgo    # game optimisation, kept until changed (lto: the default; pgo: ThinLTO + profile, trains if needed)
 python tools/bench.py [OUT]                  # game-thread benchmark: fixed city spots + an AI drive (game / worker ms)
+python tools/gpu_bench.py [OUT] [--scales 1,2,3,4] [--passes]   # GPU ms and uncapped fps per internal resolution
+python tools/render_check.py [OUT] [--scenes city,drive] [--scales 1,3] [--targets]   # after a renderer change: every frame
+                                             # drawn by the old renderer too, compared pixel by pixel (PERFORMANCE.md 33)
+python tools/shader_exact.py                 # the arithmetic ps_fast rests on, against the divisions it replaces (2 s)
 python tools/cruise.py run [OUT] [ENV=VAL]   # stutter rig: the car along a fixed route at 144 km/h, every frame timed;
                                              # hitches with their texture / main-thread / game-thread cause (PERFORMANCE.md 21)
 python tools/clean.py [--apply] [--keep-days 7]   # delete test output in build/ (lists first; builds, saves, baselines kept)
