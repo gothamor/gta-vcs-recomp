@@ -83,7 +83,7 @@ pause map) are shown at 4:3, pillarboxed.
   never reaches the game).
 - Settings (main.cpp `registerSettings`): Display > Aspect ratio (`display.aspect` = 43 / 1610 /
   169, env `VCS_ASPECT`), HUD (`display.hud`, env `VCS_HUD`: 0 keep 4:3 / 2 screen edges / 1 stretch), Internal resolution
-  (`display.scale`: 1-8 or 0 = Match window, the native frame; restart, env `PS2X_HW_SCALE`); Graphics > Performance overlay; Controls >
+  (`display.scale`: 1-8 or 0 = Match window, the native frame; live since 2026-12-26, env `PS2X_HW_SCALE`); Graphics > Performance overlay; Controls >
   Settings menu key.
 - Widescreen: the Hor+ route from the spike - `vcs_display.cpp` wraps `FUN_001ab9e0`, the presenter
   shows 3D frames at the display aspect (2D-only frames - loading screens, the pause menu - at
@@ -248,6 +248,10 @@ against the lines of a picture of the aspect ratio in use on the whole monitor -
 - A setting above the monitor's comes down to Match window once, at the first start of this version (`upgradeSettings`):
   `settings.version=1` in vcs.ini, written at the first start for new players too, records it. The next one-time change:
   raise `kVersion` and do its step for files with a lower number.
+- It applies live (`gsHwSetInternalScale`): the renderer takes the new scale at the next host frame, each target is
+  rescaled when it is next used, the depth buffers and spare textures of the old size are let go.
+- The Graphics page shows "Render resolution: 1707x896" under its settings (`ui::setSettingsPageNote`): the size the
+  picture is really drawn at, the widening and the monitor's limit included (`gsHwRenderSize`; `gamectl.py rendersize`).
 - Balanced sets 2x, or Match window on a monitor with fewer than 896 lines. `PS2X_HW_SCALE` is not limited.
 - `tools/resolution_check.py` checks all of it on pretended monitors.
 

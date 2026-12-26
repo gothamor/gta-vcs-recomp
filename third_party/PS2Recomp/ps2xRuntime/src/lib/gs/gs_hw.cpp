@@ -53,6 +53,8 @@ namespace
     std::atomic<float> g_aspectWidening{1.0f};          // [gta-recomp] gsHwSetAspectWidening
     std::atomic<bool> g_reducedPostFx{false};           // [gta-recomp] gsHwSetReducedPostFx
     std::atomic<uint32_t> g_frameW{0}, g_frameH{0};     // [gta-recomp] gsHwSetFrameSize
+    std::atomic<int> g_internalScale{-1};               // [gta-recomp] gsHwSetInternalScale (-1: GSHwOptions decides)
+    std::atomic<uint64_t> g_renderSize{0};              // [gta-recomp] gsHwRenderSize: width << 32 | height
     struct TargetRole                                   // [gta-recomp] gsHwSetTargetRole
     {
         uint32_t fbp = 0, fbw = 0;
@@ -153,6 +155,18 @@ void gsHwSetFrameSize(uint32_t width, uint32_t height)
 {
     g_frameW.store(width, std::memory_order_relaxed);
     g_frameH.store(height, std::memory_order_relaxed);
+}
+
+void gsHwSetInternalScale(uint32_t scale)
+{
+    g_internalScale.store(static_cast<int>(std::min(scale, 8u)), std::memory_order_relaxed);
+}
+
+void gsHwRenderSize(uint32_t &width, uint32_t &height)
+{
+    const uint64_t size = g_renderSize.load(std::memory_order_relaxed);
+    width = static_cast<uint32_t>(size >> 32);
+    height = static_cast<uint32_t>(size);
 }
 
 void gsHwSetAspectWidening(float widening) { g_aspectWidening.store(widening, std::memory_order_relaxed); }
@@ -901,6 +915,21 @@ namespace
         void setFrameSize(uint32_t w, uint32_t h)
         {
             m_frameScale = (w >= 64u && h >= 64u && w <= 8192u && h <= 8192u) ? Scale{w / 640.0f, h / 448.0f} : Scale{0.0f, 0.0f};
+        }
+        // [gta-recomp] another integer scale while running (between frames). The colour targets are rescaled as they are
+        // used (growRt); the depth buffers, cleared by every frame, and the spare textures of the old size are let go
+        void setScale(uint32_t scale)
+        {
+            m_scale = scale;
+            m_depth.clear();
+            m_spareTargets.clear();
+            m_droppedSize.clear();
+        }
+        // the picture's 640x448 PS2 pixels in target pixels
+        std::pair<uint32_t, uint32_t> renderSize() const
+        {
+            const Scale s = m_frameScale.x > 0.0f ? m_frameScale : Scale{static_cast<float>(m_scale), static_cast<float>(m_scale)};
+            return {px(640.0f, s.x), px(448.0f, s.y)};
         }
         rhi::Device &device() { return m_dev; }
         rhi::Texture *display() const { return m_display.get(); }
@@ -4511,6 +4540,15 @@ namespace
         // ---- GSHwPresenter (main thread) ---------------------------------------------------------------------
         bool executeAndGetDisplay(rhi::Device &device, rhi::Texture *&texture, uint32_t &width, uint32_t &height) override
         {
+            // [gta-recomp] the player changed the internal resolution (gsHwSetInternalScale)
+            if (const int wanted = g_internalScale.load(std::memory_order_relaxed);
+                wanted >= 0 && (m_nativeFrame != (wanted == 0) || m_scale != static_cast<uint32_t>(std::max(wanted, 1))))
+            {
+                m_nativeFrame = wanted == 0;
+                m_scale = static_cast<uint32_t>(std::max(wanted, 1));
+                if (m_rhi)
+                    m_rhi->setScale(m_scale);
+            }
             if (!m_rhi)
             {
                 m_rhi = std::make_unique<RhiExecutor>(device, m_scale, m_msaa, m_anisotropy);
@@ -4562,6 +4600,8 @@ namespace
                 else
                     m_rhi->setFrameSize(0u, 0u);
             }
+            const auto [renderW, renderH] = m_rhi->renderSize();
+            g_renderSize.store(static_cast<uint64_t>(renderW) << 32 | renderH, std::memory_order_relaxed);
             std::deque<std::unique_ptr<Frame>> frames;
             {
                 // [gta-recomp] frames per host frame (gsHwSetShowEveryFrame): all queued ones (the last shown), or one

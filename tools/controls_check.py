@@ -1108,10 +1108,14 @@ class Check:
             self.ok("walk unbound", walk == "0", walk)
 
             self.mouse_and_driving()
+            # no police: the shots of the free aim check gave Vic a wanted level, and an arrest in the standing car (now
+            # and then: camera mode 32) failed every aiming check after it
+            g.cmd("trainer toggle wanted 1")
             self.free_aim()
             self.car_free_aim()
             self.forced_free_aim()
             self.mounted_gun()
+            g.cmd("trainer toggle wanted 0")
 
             # a wheel notch as L1 (second slot); the menu key keeps F2 (the menu refuses keys a control has)
             self.setting("keys.l12", KEY_WHEEL_UP)

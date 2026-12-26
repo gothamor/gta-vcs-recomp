@@ -347,10 +347,18 @@ namespace
         return out;
     }
 
+    // The size the picture is really drawn at, "1707x896"; empty before the first frame.
+    std::string renderSizeText()
+    {
+        uint32_t w = 0, h = 0;
+        gsHwRenderSize(w, h);
+        return w && h ? std::to_string(w) + "x" + std::to_string(h) : std::string();
+    }
+
     // One-time changes to a vcs.ini from an older version of the game: settings.version in it says which were made. The
     // game writes the current number at its first start, so each runs once per player, and never for a new one.
     //   1 (2026-12-26): an Internal resolution above the monitor's comes down to it (Match window).
-    // Before applyAll (the renderer reads the scale when it starts), after restoreWindowPlacement (which monitor).
+    // Before applyAll (the renderer starts at the new one), after restoreWindowPlacement (which monitor).
     void upgradeSettings()
     {
         constexpr int kVersion = 1;
@@ -467,7 +475,7 @@ namespace
         s.section = "Presets";
         s.label = "Balanced";
         s.help = "Widescreen in the window's shape with the HUD at the screen edges, 60 fps with frame-rate independent "
-                 "timing, twice the original resolution, no anti-aliasing, 4x texture filtering. Resolution and timing "
+                 "timing, twice the original resolution, no anti-aliasing, 4x texture filtering. Timing and filtering "
                  "apply after a restart.";
         s.type = Type::Action;
         s.button = "Apply";
@@ -551,10 +559,13 @@ namespace
         s.choices = kScales;
         s.choicesNow = scalesOffered;
         s.defaultValue = 1;
-        s.apply = Apply::Restart;
         s.env = "PS2X_HW_SCALE";
-        s.onChange = [](int v) { setEnv("PS2X_HW_SCALE", std::to_string(v)); }; // read when the renderer starts
+        s.onChange = [](int v) { gsHwSetInternalScale(static_cast<uint32_t>(v)); };
         settings::add(s);
+        ui::setSettingsPageNote("Graphics", [] {
+            const std::string size = renderSizeText();
+            return size.empty() ? size : "Render resolution: " + size;
+        });
 
         auto applyVolume = [](int) {
             auto gain = [](int percent) { return (percent / 100.0f) * (percent / 100.0f); }; // even steps to the ear
@@ -1022,6 +1033,8 @@ int main(int argc, char *argv[])
                 return reply("error refused");
             reply("ok " + std::to_string(settings::value(key)));
         });
+        // rendersize -> ok 1707x896: the size the picture is drawn at (the Graphics page shows it)
+        ps2control::addCommand("rendersize", [](const std::string &, ps2control::Reply reply) { reply("ok " + renderSizeText()); });
         // choices <key> -> ok <label>|<label>...: what the menu's list of a Choice setting offers
         ps2control::addCommand("choices", [](const std::string &args, ps2control::Reply reply) {
             for (const settings::Spec &s : settings::all())

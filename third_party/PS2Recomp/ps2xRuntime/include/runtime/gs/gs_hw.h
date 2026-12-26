@@ -124,6 +124,12 @@ int64_t gsHwFrameBuildNs();
 // [gta-recomp] Native frame (GSHwOptions::nativeFrame): the size the picture's own targets are drawn at - the window's
 // letterboxed area for 3D frames' aspect. 0 = the integer scale. Any thread.
 void gsHwSetFrameSize(uint32_t width, uint32_t height);
+// [gta-recomp] The internal resolution while running: a multiple of the PS2's (1..8), or 0 = the native frame. Overrides
+// GSHwOptions::scale / nativeFrame from the next host frame; the targets are rescaled as they are used. Any thread.
+void gsHwSetInternalScale(uint32_t scale);
+// [gta-recomp] The size the picture is really drawn at (640x448 PS2 pixels in target pixels); 0 x 0 before the first
+// host frame. Any thread.
+void gsHwRenderSize(uint32_t &width, uint32_t &height);
 // [gta-recomp] The size the picture is shown at (the window's letterboxed area); 0 = the render targets' size.
 void gsHwSetOutputSize(uint32_t width, uint32_t height);
 // [gta-recomp] Render targets named by what they are (docs/FULLY_NATIVE.md step 3d): the game says which buffer (FBP,

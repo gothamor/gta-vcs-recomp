@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,7 @@ namespace ui
         bool g_mouseHold = false;    // a binding was just made: the menu ignores the mouse until everything is let go
         std::string g_confirming;    // the Action setting waiting for its second click
         double g_confirmUntil = 0.0;
+        std::map<std::string, std::function<std::string()>> g_pageNotes; // setSettingsPageNote
         float g_scrollTo = -1.0f;    // scrollSettingsMenu, at the next frame
         std::string g_helpKey;    // the row whose help shows: the last one hovered or navigated to (kept in between)
         std::string g_navFocused; // the row whose control had keyboard / gamepad focus last frame
@@ -354,6 +357,8 @@ namespace ui
             open();
     }
 
+    void setSettingsPageNote(const std::string &page, std::function<std::string()> note) { g_pageNotes[page] = std::move(note); }
+
     void scrollSettingsMenu(float fraction) { g_scrollTo = std::clamp(fraction, 0.0f, 1.0f); }
 
     void closeSettingsMenu()
@@ -444,9 +449,8 @@ namespace ui
             for (const settings::Spec &s : settings::all())
                 helpHeight = std::max(helpHeight, ImGui::CalcTextSize(helpText(s).c_str(), nullptr, false, wrap).y);
             helpHeight = std::min(helpHeight, line * 4.0f);
-            const float footer = (1.0f + style.ItemSpacing.y) + (helpHeight + style.ItemSpacing.y) +
-                                 (ImGui::GetTextLineHeight() + style.ItemSpacing.y) + ImGui::GetFrameHeight() + style.ItemSpacing.y +
-                                 2.0f;
+            float footer = (1.0f + style.ItemSpacing.y) + (helpHeight + style.ItemSpacing.y) +
+                           (ImGui::GetTextLineHeight() + style.ItemSpacing.y) + ImGui::GetFrameHeight() + style.ItemSpacing.y + 2.0f;
 
             const int shownPage = g_page;
             if (ImGui::BeginTabBar("pages"))
@@ -466,6 +470,9 @@ namespace ui
             if (g_page != shownPage)
                 g_helpKey.clear();
             const std::string &page = pages[g_page];
+            const auto note = g_pageNotes.find(page);
+            if (note != g_pageNotes.end())
+                footer += ImGui::GetTextLineHeight() + style.ItemSpacing.y;
 
             std::string focusedNow;
             ImGui::PushID(page.c_str());
@@ -512,6 +519,8 @@ namespace ui
                 g_helpKey = focusedNow;
             g_navFocused = focusedNow;
 
+            if (note != g_pageNotes.end())
+                ImGui::TextUnformatted(note->second().c_str());
             ImGui::Separator();
             const settings::Spec *helpSpec = nullptr;
             bool anyRestart = false;

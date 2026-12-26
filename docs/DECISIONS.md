@@ -1591,3 +1591,4 @@ multiples up to the monitor's resolution, and Match window.
 - Match window rather than the largest multiple that fits: in full screen it is the monitor's resolution exactly, the
   ceiling asked for.
 - Drawing above the monitor's resolution also smoothed edges (supersampling); MSAA is the option for that.
+- It applies live, and the Graphics page shows the size really drawn at (both the user's requests).

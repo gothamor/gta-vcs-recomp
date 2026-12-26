@@ -6,7 +6,7 @@
 Each start uses a copy of the game in OUT with a vcs.ini of its own, so the player's settings are neither read nor
 written, and a pretended monitor (VCS_MONITOR). Checked: the multiples the menu offers on several monitors, an old
 setting above the monitor's coming down to Match window once (settings.version) and one below it staying, the Balanced
-preset, and that 2x and Match window are drawn at the size they should be. Two games run at a time.
+preset, and the size really drawn at, changed while the game runs. Two games run at a time.
 """
 import concurrent.futures
 import os
@@ -77,19 +77,34 @@ class Check:
             self.ok("  Balanced there", balanced == ("2" if int(monitor.split("x")[1]) >= 896 else MATCH), balanced)
 
     def drawn(self, port):
-        """The drawn frame's size (FBP 140), from the renderer's list of targets."""
-        cases = [("2x is drawn at 2x", "display.scale=2\n", "2560x1600", (1280, 896))]
-        if os.environ.get("VCS_TEST_VISIBLE") == "1":  # a hidden window is not held to the monitor
-            cases.append(("Match window stops at the monitor's", "display.scale=0\n", "800x600", (800, 600)))
-        for name, ini, monitor, want in cases:
+        """Changed while the game runs: the size the menu reports, and the drawn frame's (FBP 140) in the renderer's list
+        of targets, which it logs every 5 s."""
+        visible = os.environ.get("VCS_TEST_VISIBLE") == "1"  # a hidden window is not held to the monitor
+        games = [("2560x1600", "display.aspect=169\ndisplay.scale=2\n", [(None, (1707, 896)), (3, (2560, 1344)), (1, (853, 448)), (0, None)])]
+        if visible:
+            games.append(("800x600", "display.aspect=43\ndisplay.scale=1\n", [(None, (640, 448)), (0, (800, 600))]))
+        for monitor, ini, steps in games:
             g = self.start("drawn", ini, port, monitor, save=rig.default_save())
             try:
                 g.wait_ingame()
-                time.sleep(5.5)
-                with open(g.log_path, encoding="utf-8", errors="replace") as f:
-                    got = re.findall(r"target fbp 140: \d+x\d+ PS2 pixels, \d+x\d+ texels \(scale ([\d.]+) x ([\d.]+)", f.read())
-                size = (round(float(got[-1][0]) * 640), round(float(got[-1][1]) * 448)) if got else None
-                self.ok(name, size is not None and all(abs(a - b) <= 4 for a, b in zip(size, want)), str(size))
+                for scale, want in steps:
+                    if scale is not None:
+                        g.cmd("setting display.scale %d" % scale)
+                    time.sleep(0.5)
+                    told = tuple(int(n) for n in g.cmd("rendersize").split("x"))
+                    seen = os.path.getsize(g.log_path)
+                    end, got = time.time() + 12, []
+                    while not got and time.time() < end:
+                        time.sleep(0.3)
+                        with open(g.log_path, encoding="utf-8", errors="replace") as f:
+                            f.seek(seen)
+                            got = re.findall(r"target fbp 140: \d+x\d+ PS2 pixels, \d+x\d+ texels \(scale ([\d.]+) x ([\d.]+)", f.read())
+                    size = (round(float(got[-1][0]) * 640), round(float(got[-1][1]) * 448)) if got else None
+                    name = "%s on %s" % ("at the start" if scale is None else "%dx, live" % scale if scale else "Match window, live", monitor)
+                    self.ok("%s: drawn at the size told" % name, size is not None and all(abs(a - b) <= 4 for a, b in zip(size, told)),
+                            "%s, told %s" % (size, told))
+                    if want:
+                        self.ok("  which is %dx%d" % want, all(abs(a - b) <= 1 for a, b in zip(told, want)), str(told))
             finally:
                 g.quit()
 

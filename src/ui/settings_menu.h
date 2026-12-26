@@ -3,6 +3,7 @@
 // closes it; Escape / B closes it. While it is open the game gets no keyboard, mouse or gamepad input.
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace ui
@@ -12,6 +13,10 @@ namespace ui
     void openSettingsMenu(const std::string &page);
     void closeSettingsMenu();
     void scrollSettingsMenu(float fraction); // the page's rows scrolled to 0 (top) .. 1 (bottom)
+
+    // A line of information under a page's settings, always visible there (e.g. the size really drawn at); asked for every
+    // frame the page shows.
+    void setSettingsPageNote(const std::string &page, std::function<std::string()> note);
 
     // Main thread, once per host frame inside the Dear ImGui frame (the runtime's debug-UI draw callback).
     void drawSettingsMenu();
