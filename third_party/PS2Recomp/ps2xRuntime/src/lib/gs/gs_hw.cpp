@@ -356,10 +356,27 @@ namespace
         std::atomic<bool> done{false};
     };
 
+    // [gta-recomp] OptAlpha: the lowest and the highest alpha something has (0 to 255: not known)
+    struct AlphaRange
+    {
+        int lo = 0, hi = 255;
+        bool only(int a) const { return lo == a && hi == a; }
+    };
+
+    // ... of RGBA8 texels
+    AlphaRange alphaOf(const std::vector<uint32_t> &pixels)
+    {
+        uint32_t lo = 0xFFFFFFFFu, hi = 0u;
+        for (const uint32_t p : pixels)
+            lo = std::min(lo, p | 0x00FFFFFFu), hi = std::max(hi, p);
+        return pixels.empty() ? AlphaRange{} : AlphaRange{static_cast<int>(lo >> 24), static_cast<int>(hi >> 24)};
+    }
+
     struct TexCreate
     {
         uint64_t key;
         uint32_t w, h;
+        AlphaRange alpha; // [gta-recomp] alphaOf
         std::vector<uint32_t> pixels;
         std::vector<uint32_t> mips; // [gta-recomp] anisotropic filtering: levels 1.. after each other (buildMipChain)
         std::shared_ptr<EarlyTexture> early; // [gta-recomp] being made on a helper thread (pixels moved there)
@@ -693,6 +710,8 @@ namespace
         OptPicture = 1u << 6,    // the finished picture shown and kept for the motion blur as it is, not copied (sharePicture)
         OptUnread = 1u << 7,     // draws into a target that the frame drops before anything reads it left out (droppedUnread)
         OptSelfRead = 1u << 8,   // a draw that reads its own target: two textures swapped, no copy (selfRead)
+        OptAlpha = 1u << 9,      // the alphas a draw can have known (AlphaRange): no pass for pixels that fail a test none
+                                 // fails, no test, no blending of a picture with itself
     };
     uint32_t hwOptimisations()
     {
@@ -1044,18 +1063,20 @@ namespace
                     d.name = "gs texture";
                     d.mipLevels = m_anisotropy ? 0u : 1u; // [gta-recomp] anisotropic filtering samples a mip chain
                     const auto createStart = ps2x::hostNow(); // [gta-recomp] tex_create_us / tex_kb
+                    GameTexture &made = m_textures[t.key];
+                    made.alpha = t.alpha;
                     if (t.early) // [gta-recomp] made on a helper thread (makeTextureEarly): usually done long before
                     {
                         t.early->done.wait(false);
-                        m_textures[t.key] = std::move(t.early->made);
+                        made.texture = std::move(t.early->made);
                     }
                     else if (!t.mips.empty()) // [gta-recomp] the chain built on the GS stage: one plain creation (buildMipChain)
                     {
                         const void *levels[16];
-                        m_textures[t.key] = m_dev.createTextureLevels(d, levels, mipLevels(t.pixels, t.mips, t.w, t.h, levels));
+                        made.texture = m_dev.createTextureLevels(d, levels, mipLevels(t.pixels, t.mips, t.w, t.h, levels));
                     }
                     else
-                        m_textures[t.key] = m_dev.createTexture(d, t.pixels.data(), t.w * 4u);
+                        made.texture = m_dev.createTexture(d, t.pixels.data(), t.w * 4u);
                     ps2perf::add(ps2perf::Counter::TexCreateUs, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                                     ps2x::hostNow() - createStart).count()));
                     ps2perf::add(ps2perf::Counter::TexKBytes,
@@ -1149,6 +1170,8 @@ namespace
                         rtFor(ds.fbp, ds.fbw, ds.scy1 + 1u); // the size it would have when it is made again (dropRt)
                         break;
                     }
+                    if (invisible(f, ci)) // [gta-recomp]
+                        break;
                     const bool timed = gpuTimingMarkers();
                     if (timed)
                     {
@@ -1190,7 +1213,8 @@ namespace
                 case CmdType::MeshCreate:
                 {
                     const MeshCreate &m = f.meshes[c.index];
-                    m_meshes[m.key] = m_dev.createBuffer({m.bytes.size(), rhi::BufferUsage::Vertex, false, "gs native mesh"}, m.bytes.data());
+                    m_meshes[m.key] = {m_dev.createBuffer({m.bytes.size(), rhi::BufferUsage::Vertex, false, "gs native mesh"}, m.bytes.data()),
+                                       worldAlpha(m.bytes.data(), m.stride, m.count)};
                     break;
                 }
                 case CmdType::MeshDelete:
@@ -1659,6 +1683,25 @@ namespace
             return missing == 9u || missing == 6u;
         }
 
+        // [gta-recomp] a row of rectangles side by side, two triangles each (VCS's full-screen draws: 20 strips): what they cover
+        static bool strips(const HwVertex *v, uint32_t count, float &x0, float &y0, float &x1, float &y1)
+        {
+            if (count < 6u || count % 6u)
+                return false;
+            for (uint32_t i = 0; i < count; i += 6u)
+            {
+                float ax, ay, bx, by;
+                if (!rectangle(v + i, ax, ay, bx, by))
+                    return false;
+                if (i == 0u)
+                    x0 = ax, y0 = ay, y1 = by;
+                else if (ax != x1 || ay != y0 || by != y1)
+                    return false;
+                x1 = bx;
+            }
+            return true;
+        }
+
         // [gta-recomp] VCS clears Z once more between the scene and its HUD: 20 column strips that write no colour, Z 0, no
         // test. With the HUD in its own layer (its own depth buffer) nothing reads that Z before the next frame clears it
         // again: it waits like a fill, and the next frame's takes its place. True: `d` was one, nothing left to draw.
@@ -1666,25 +1709,15 @@ namespace
         {
             const HwState &s = d.s;
             if (!opt(OptDepthClear) || !g_hudLayer.load(std::memory_order_relaxed) || s.fbmsk != 0xFFFFFFFFu || !s.zte || s.ztst != 1u ||
-                s.zmsk || s.mode != 0u || (s.ate && s.atst != 1u) || d.count < 6u || d.count % 6u)
+                s.zmsk || s.mode != 0u || (s.ate && s.atst != 1u))
                 return false;
-            // a row of rectangles side by side, two triangles each
             const HwVertex *v = f.vertices.data() + d.first;
             float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
-            for (uint32_t i = 0; i < d.count; i += 6u)
-            {
-                float ax, ay, bx, by;
-                if (!rectangle(v + i, ax, ay, bx, by))
+            if (!strips(v, d.count, x0, y0, x1, y1))
+                return false;
+            for (uint32_t k = 1; k < d.count; ++k)
+                if (v[k].z != v[0].z)
                     return false;
-                for (uint32_t k = i; k < i + 6u; ++k)
-                    if (v[k].z != v[0].z)
-                        return false;
-                if (i == 0u)
-                    x0 = ax, y0 = ay, y1 = by;
-                else if (ax != x1 || ay != y0 || by != y1)
-                    return false;
-                x1 = bx;
-            }
             Rt &rt = rtFor(s.fbp, s.fbw, s.scy1 + 1u);
             Depth &depth = depthFor(s.zbp, rt.w, rt.h, rt.scale, rt.samples);
             growRt(rt, depth.w, depth.h, rt.scale, rt.samples);
@@ -1731,6 +1764,69 @@ namespace
                     return false;
             }
             return false;
+        }
+
+        // OptAlpha: the alphas in `area` of target fbp are written over by a draw from command `at` on, before anything reads them
+        bool alphaUnread(const Frame &f, size_t at, uint32_t fbp, const Rt &rt, const uint32_t (&area)[4]) const
+        {
+            for (size_t i = at; i < f.cmds.size(); ++i)
+            {
+                const Cmd &c = f.cmds[i];
+                if (c.type == CmdType::RtDrop && f.rtDrops[c.index] == fbp)
+                    return true;
+                const HwState *s = c.type == CmdType::HudDraw ? nullptr : drawState(f, c); // the HUD's go over the picture on screen
+                if (!s)
+                    continue;
+                if (s->tme && s->texIsRt && s->rtFbp == fbp && s->tcc)
+                    return false;
+                if (s->fbp != fbp)
+                    continue;
+                if (s->abe && s->bc == 1u)
+                    return false; // blends by the target's alpha
+                if (c.type != CmdType::Draw || s->mode != 0u || (s->fbmsk >> 24) || (s->ate && s->atst != 1u) || (s->zte && s->ztst != 1u))
+                    continue;
+                const DrawCmd &d = f.draws[c.index];
+                float x0, y0, x1, y1;
+                uint32_t over[4];
+                if (!strips(f.vertices.data() + d.first, d.count, x0, y0, x1, y1))
+                    continue;
+                covered(*s, rt.scale, x0, y0, x1, y1, over);
+                if (over[0] <= area[0] && over[1] <= area[1] && over[2] >= area[2] && over[3] >= area[3])
+                    return true;
+            }
+            return false;
+        }
+
+        // OptAlpha: command `at`, a draw that leaves every colour as it is - it writes none, or adds black (the hour's tint of
+        // VCS's trails is that by day) -, no Z, and an alpha that nothing reads (before its effects VCS fills the frame's alpha,
+        // which they write over)
+        bool invisible(const Frame &f, size_t at)
+        {
+            const Cmd &c = f.cmds[at];
+            if (!opt(OptAlpha) || c.type != CmdType::Draw)
+                return false;
+            const DrawCmd &d = f.draws[c.index];
+            const HwState &s = d.s;
+            if (s.mode != 0u || d.count < 3u || (s.zte && !s.zmsk))
+                return false;
+            const HwVertex *v = f.vertices.data() + d.first;
+            if ((s.fbmsk & 0xFFFFFFu) != 0xFFFFFFu)
+            {
+                if (!s.abe || s.ba != 0u || s.bb != 2u || s.bd != 1u || s.fge || (s.tme && s.tfx != 0u)) // Cs * C + Cd
+                    return false;
+                for (uint32_t i = 0; i < d.count; ++i)
+                    if (v[i].r | v[i].g | v[i].b)
+                        return false;
+            }
+            auto it = m_rts.find(s.fbp);
+            if (it == m_rts.end() || !it->second.color || it->second.samples > 1u || it->second.scale != scaleFor(s.fbp, s.fbw))
+                return false;
+            float x0 = v[0].x, y0 = v[0].y, x1 = x0, y1 = y0;
+            for (uint32_t i = 1; i < d.count; ++i)
+                x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x), y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
+            uint32_t area[4];
+            covered(s, it->second.scale, x0, y0, x1, y1, area);
+            return alphaUnread(f, at + 1u, s.fbp, it->second, area);
         }
 
         // OptPicture: how many of target fbp's pixel rows, from the top, the next thing to touch it from command `at` on
@@ -2131,7 +2227,7 @@ namespace
                          Scale scale, const HwVertex *verts, uint32_t first, uint32_t count, uint32_t right, uint32_t bottom)
         {
             const uint32_t w = s.scx1 + 1u, h = s.scy1 + 1u;
-            if (!opt(OptMap) || shaderDepth() || !verts || s.mode != 0u || !s.fst || !s.linear || s.tfx > 1u || s.tcc || s.fge ||
+            if (!opt(OptMap) || shaderDepth() || !oneColour(verts, count) || s.mode != 0u || !s.fst || !s.linear || s.tfx > 1u || s.tcc || s.fge ||
                 (s.ate && s.atst != 1u) || b.enable || b.premul || mask != 15u || scale.x < 1.0f || scale.y < 1.0f || w > 1024u || h > 1024u ||
                 !right || !bottom || !m_mapFilterPipeline || !m_mapSpreadPipeline || !m_mapCoordinatePipeline[0] || !m_mapCoordinatePipeline[1])
                 return false;
@@ -2185,6 +2281,7 @@ namespace
             c.targetRtFix[1] = static_cast<float>(h);
             c.linearIipFgeAte[3] = 0;
             fastFactors(c, b, nullptr);
+            fastScreen(c, verts[0]);
             run(*m_mapFilterPipeline);
             endPass();
             return true;
@@ -2208,6 +2305,7 @@ namespace
             bool nothing = false; // no pixel passes the alpha test: nothing to draw
             bool screen = false;  // SCREEN: a full-screen effect's draw
             bool flag = false;    // ALPHA_TEST; SCREEN: ANY_SCALE
+            bool solid = false;   // TEXTURE_ALPHA 0 (GsShaders::fastSolidPS)
             uint8_t sample = 0;   // SAMPLE_MODE
         };
 
@@ -2264,7 +2362,8 @@ namespace
         static void set4(float (&d)[4], float x, float y, float z, float w) { d[0] = x, d[1] = y, d[2] = z, d[3] = w; }
 
         // The factors ps_fast colours, fogs, tests and blends a pixel with, into c; f (when given): what the test needs
-        static void fastFactors(DrawConstants &c, const GsBlend &b, FastDraw *f)
+        // alpha: the alphas the draw's pixels can have
+        static void fastFactors(DrawConstants &c, const GsBlend &b, FastDraw *f, const AlphaRange &alpha = {})
         {
             const bool modulate = c.tmeTfxTccFst[1] == 0, tcc = c.tmeTfxTccFst[2] == 1;
             // the alphas that pass
@@ -2287,7 +2386,7 @@ namespace
             }
             if (c.atstArefAfailRt[2] == 1)
                 outside = !outside; // the pass for the pixels that fail
-            const bool all = lo <= 0 && hi >= 255, empty = lo > hi;
+            const bool all = lo <= alpha.lo && hi >= alpha.hi, empty = lo > hi || lo > alpha.hi || hi < alpha.lo;
             if (f)
             {
                 f->nothing = outside ? all : empty;
@@ -2304,10 +2403,117 @@ namespace
                  b.premul == 0 ? 0.0f : 1.0f);
         }
 
+        // SCREEN takes a draw of one colour: with it in the factors nothing is left to work out for it per pixel
+        static bool oneColour(const HwVertex *v, uint32_t count)
+        {
+            for (uint32_t i = 1; v && i < count; ++i)
+                if (std::memcmp(&v[i].r, &v[0].r, 4) != 0)
+                    return false;
+            return v && count;
+        }
+
+        // ... which are then (gs_draw.hlsl ps_fast) what the texture's colours are multiplied by, the alpha to write, what the
+        // blend multiplies the colour by, and its C. After fastFactors, the same steps as the pixels' (each exact)
+        static void fastScreen(DrawConstants &c, const HwVertex &v)
+        {
+            const float all = c.fastColour[0], k = c.fastColour[1];
+            const float cf = static_cast<float>(v.a) * c.fastBlend[0] + c.fastBlend[1];
+            const float premul = c.fastBlend[2] + cf * c.fastBlend[3];
+            set4(c.fastColour, all + static_cast<float>(v.r) * k, all + static_cast<float>(v.g) * k, all + static_cast<float>(v.b) * k,
+                 static_cast<float>(v.a) / 255.0f);
+            set4(c.fastBlend, premul, std::min(cf, 1.0f), 0.0f, 0.0f);
+        }
+
+        // the second colour output for the blend factor C
+        static bool dualSource(const GsBlend &b)
+        {
+            return b.enable && (b.src == rhi::BlendFactor::Src1Alpha || b.src == rhi::BlendFactor::InvSrc1Alpha ||
+                                b.dst == rhi::BlendFactor::Src1Alpha || b.dst == rhi::BlendFactor::InvSrc1Alpha);
+        }
+
+        // Apple's GPUs skip the hidden pixels of draws that can't discard any, and then shade some at the edges of triangles
+        // differently: 190 of 3.5 million a frame with anisotropic filtering, by up to 30 of 255 (the skipping gains 0.3 ms at
+        // 4x), 80 with MSAA. There draws keep the alpha test in the shader, as it was - and with anisotropic filtering the
+        // second pass of the test too (draw(): 40 pixels without it, by up to 6; two pictures of the same frame differ in 15)
+        bool edgesKept(uint32_t samples) const
+        {
+            return m_dev.backend() == rhi::Backend::Metal && (samples > 1u || m_anisotropy > 1u);
+        }
+
+        // OptAlpha: the lowest and the highest vertex alpha of a prelit world mesh (GSNativeDraw::VcsWorld: 32-byte vertices,
+        // the colour's bytes at 24); unknown for others
+        static AlphaRange worldAlpha(const uint8_t *vertices, uint32_t stride, uint32_t count)
+        {
+            if (stride != 32u || !count)
+                return {};
+            uint8_t lo = 255u, hi = 0u;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const uint8_t a = vertices[size_t(i) * 32u + 27u];
+                lo = std::min(lo, a), hi = std::max(hi, a);
+            }
+            return {lo, hi};
+        }
+
+        // ... of recorded vertices. With MSAA a pixel's colour can come from outside its triangle, a little past the corners'
+        static AlphaRange vertexAlpha(const HwVertex *v, uint32_t count, uint32_t samples)
+        {
+            uint8_t lo = 255u, hi = 0u;
+            for (uint32_t i = 0; i < count; ++i)
+                lo = std::min(lo, v[i].a), hi = std::max(hi, v[i].a);
+            return lo > hi || (samples > 1u && lo != hi) ? AlphaRange{} : AlphaRange{lo, hi};
+        }
+
+        // ... of a native draw's vertices as its vertex shader works them out (gs_draw.hlsl vs_world, vs_lit)
+        static AlphaRange nativeAlpha(const NativeDrawCmd &n, const AlphaRange &bytes, uint32_t samples)
+        {
+            AlphaRange r;
+            if (n.kind == GSNativeDraw::VcsLit)
+            {
+                const float a = n.constants[21 * 4]; // the material's, for all vertices
+                if (a >= 0.0f && a <= 255.0f && a == std::floor(a))
+                    r.lo = r.hi = static_cast<int>(a);
+                return r;
+            }
+            if (n.kind != GSNativeDraw::VcsWorld)
+                return r;
+            // trunc(min(offset + scale * byte, clamp)); one more or less where a step of it rounds
+            const float scale = n.constants[7 * 4 + 3], offset = n.constants[8 * 4 + 3], limit = n.constants[9 * 4 + 3];
+            auto at = [&](int byte, bool low) {
+                const float p = scale * static_cast<float>(byte), sum = offset + p;
+                if (!std::isfinite(sum) || !std::isfinite(limit))
+                    return low ? 0 : 255;
+                const bool exact = static_cast<double>(p) == static_cast<double>(scale) * byte &&
+                                   static_cast<double>(sum) == static_cast<double>(offset) + static_cast<double>(p);
+                const float a = std::clamp(std::trunc(std::min(sum, limit)), 0.0f, 255.0f);
+                return std::clamp(static_cast<int>(a) + (exact ? 0 : low ? -1 : 1), 0, 255);
+            };
+            const bool up = scale >= 0.0f;
+            r.lo = at(up ? bytes.lo : bytes.hi, true), r.hi = at(up ? bytes.hi : bytes.lo, false);
+            return samples > 1u && r.lo != r.hi ? AlphaRange{} : r;
+        }
+
+        // ... of a draw's pixels, before the alpha test: v its vertices', t its texture's; hardware: sampled by the hardware's
+        // filter, whose values may be a little below the texels'
+        static AlphaRange pixelAlpha(const HwState &s, const AlphaRange &v, const AlphaRange &t, bool hardware)
+        {
+            if (!s.tme || !s.tcc)
+                return s.tfx <= 1u || !s.tme ? v : AlphaRange{};
+            if (s.texIsRt || s.tfx > 1u)
+                return {};
+            const bool sure = t.lo == t.hi && !hardware; // the same texel everywhere: the filter's sums are exact
+            AlphaRange r = t;
+            if (s.tfx == 0u)
+                r.lo = t.lo * v.lo / 128, r.hi = t.hi * v.hi / 128;
+            if (!sure)
+                r.lo -= 1, r.hi += 1;
+            return {std::clamp(r.lo, 0, 255), std::clamp(r.hi, 0, 255)};
+        }
+
         // The factors of a draw's state for ps_fast, into c's fast part. c: complete, as ps_main takes it; verts: the draw's
         // recorded vertices when at hand. A state without factors is ps_main's.
         FastDraw fastDraw(DrawConstants &c, const GsBlend &b, const rhi::Texture *tex, bool plainTexture, bool native,
-                          const HwVertex *verts, uint32_t count, uint32_t samples)
+                          const HwVertex *verts, uint32_t count, uint32_t samples, const AlphaRange &alpha)
         {
             FastDraw f, none;
             uint8_t sample = drawSampleMode(c);
@@ -2316,29 +2522,18 @@ namespace
             if (!opt(OptShader) || shaderDepth() || sample == 0u || sample > 6u || (native && c.linearIipFgeAte[1] != 1) ||
                 (textured && (!tex || tfx > 1)))
                 return none;
-            fastFactors(c, b, &f);
+            fastFactors(c, b, &f, alpha);
             const bool test = f.flag, fog = c.linearIipFgeAte[2] == 1;
             f.on = true;
             f.sample = sample;
-            // Apple's GPUs skip the hidden pixels of draws that can't discard any, and then shade some at the edges of triangles
-            // differently: 15 of 3.5 million a frame with anisotropic filtering, 80 with MSAA (the skipping gains 0.1 ms). The
-            // alpha test stays in the shader there, as it was
-            f.flag = f.flag || (m_dev.backend() == rhi::Backend::Metal && (samples > 1u || m_anisotropy > 1));
+            f.flag = f.flag || edgesKept(samples); // the alpha test stays in the shader
             if (!textured)
                 return f;
             const int tw = c.texSizeWrap[0], th = c.texSizeWrap[1], wu = c.texSizeWrap[2], wv = c.texSizeWrap[3];
             if (tw <= 0 || th <= 0)
                 return none;
             const float w = static_cast<float>(tw), h = static_cast<float>(th);
-            // SCREEN takes colours to be 0 or more. With MSAA a pixel whose centre is outside the triangle gets its colours from
-            // there too, a little past the corners' - so only draws of one colour
-            auto oneColour = [&] {
-                for (uint32_t i = 1; verts && i < count; ++i)
-                    if (std::memcmp(&verts[i].r, &verts[0].r, 4) != 0)
-                        return false;
-                return verts != nullptr;
-            };
-            const bool screen = fst && !fog && !test && !tcc && (samples <= 1u || oneColour());
+            const bool screen = fst && !fog && !test && !tcc && oneColour(verts, count);
             // a native effect buffer, bilinear: its texels by Gather too (any size: the gather point is half a texel from
             // where another four texels would be taken); draw() binds the sampler
             if (sample == 3u && plainTexture && wu <= 1 && wv <= 1 && tex->desc().width == static_cast<uint32_t>(tw) &&
@@ -2362,6 +2557,9 @@ namespace
                 set4(c.fastRead, 0.0f, 0.0f, 1.0f / w, 1.0f / h);
                 f.screen = screen;
                 f.flag = f.flag && !screen;
+                f.solid = !screen && !tcc && !b.premul && (b.enable ? dualSource(b) : !f.flag);
+                if (screen)
+                    fastScreen(c, verts[0]);
                 return f;
             }
             const float sx = c.targetRtFix[2], sy = c.rtOrigin[3], ox = c.rtOrigin[0], oy = c.rtOrigin[1];
@@ -2373,12 +2571,15 @@ namespace
                     set4(c.fastRead, 0.5f, 0.5f, 1.0f, 1.0f);
                 f.screen = screen && sample == 3u;
                 f.flag = f.flag && !f.screen;
+                if (f.screen)
+                    fastScreen(c, verts[0]);
                 return f;
             }
             // a render target read 1:1
             if (!screen)
                 return none;
             f.screen = true;
+            fastScreen(c, verts[0]);
             f.sample = c.linearIipFgeAte[0] == 0 ? 7u : 6u;
             f.flag = true;
             set4(c.fastUv, ox, oy, sx, sy);
@@ -2405,13 +2606,12 @@ namespace
         {
             if (fast.on)
                 sample = fast.sample;
-            const bool dual = b.enable && (b.src == rhi::BlendFactor::Src1Alpha || b.src == rhi::BlendFactor::InvSrc1Alpha ||
-                                           b.dst == rhi::BlendFactor::Src1Alpha || b.dst == rhi::BlendFactor::InvSrc1Alpha);
+            const bool dual = dualSource(b);
             const uint32_t key = (b.enable ? 1u : 0u) | (static_cast<uint32_t>(b.src) << 1) | (static_cast<uint32_t>(b.dst) << 5) |
                                  (static_cast<uint32_t>(b.op) << 9) | (uint32_t(mask & 0xF) << 12) | ((depthTest ? 1u : 0u) << 16) |
                                  ((ztst & 3u) << 17) | ((zwrite ? 1u : 0u) << 19) | (uint32_t(mode & 7u) << 20) | ((dual ? 1u : 0u) << 23) |
                                  (uint32_t(sample & 7u) << 24) | ((fast.on ? 1u : 0u) << 27) | ((fast.screen ? 1u : 0u) << 28) |
-                                 ((fast.flag ? 1u : 0u) << 29);
+                                 ((fast.flag ? 1u : 0u) << 29) | ((fast.solid ? 1u : 0u) << 30);
             std::unique_ptr<rhi::Pipeline> &p = m_drawPipelines[key];
             if (!p)
             {
@@ -2419,7 +2619,8 @@ namespace
                 rhi::PipelineDesc d;
                 // [gta-recomp] the pixel shader built for the draw's texture read (drawSampleMode)
                 // [gta-recomp] ... and without the depth output where the rasterised depth does (shaderDepth)
-                d.pixel = fast.on ? sh.fastPS[fast.screen ? 1 : 0][sample][dual ? 1 : 0][fast.flag ? 1 : 0]
+                d.pixel = fast.solid ? sh.fastSolidPS[dual ? (fast.flag ? 2 : 1) : 0]
+                          : fast.on ? sh.fastPS[fast.screen ? 1 : 0][sample][dual ? 1 : 0][fast.flag ? 1 : 0]
                                   : (shaderDepth() ? sh.drawPS : sh.drawPSNoDepth)[sample < render::GsShaders::kSampleModes ? sample : 0][dual ? 1 : 0];
                 if (mode == 4)
                 {
@@ -3162,7 +3363,7 @@ namespace
             std::vector<PostItem> items;
             postAdd(items, f, down, t, nullptr, w, 0.0f);
             postAdd(items, f, blend, nullptr, t, w, 512.0f);
-            if (tint)
+            if (tint && !invisible(f, ci + 2u))
                 postAdd(items, f, tint, nullptr, t, w, 512.0f);
             postRun(items, w, log, "trails");
             postWriteBack(t, buffer, 8u, 512u, th, droppedUnread(f, ci + (tint ? 3u : 2u), buffer));
@@ -3293,17 +3494,22 @@ namespace
         {
             rhi::Buffer *vertices = layer ? (layer->vertices ? layer->vertices : m_hudVb.get()) : m_vb.get();
             uint32_t vertexOffset = 0;
+            AlphaRange colourAlpha, texAlpha; // [gta-recomp] OptAlpha: a native draw's vertex colours' (worldAlpha), the texture's
             if (native && native->transient)
             {
                 vertices = m_nativeVb.get();
                 vertexOffset = native->transientOffset;
+                if (native->kind == GSNativeDraw::VcsWorld && m_execFrame) // [gta-recomp]
+                    colourAlpha = worldAlpha(m_execFrame->nativeBytes.data() + vertexOffset, 32u, count);
                 if (vertices)
                     updateConstants(*m_worldCb, native->constants, sizeof(native->constants), m_worldCbLast, 1);
             }
             else if (native)
             {
                 auto mesh = m_meshes.find(native->meshKey);
-                vertices = mesh != m_meshes.end() ? mesh->second.get() : nullptr;
+                vertices = mesh != m_meshes.end() ? mesh->second.buffer.get() : nullptr;
+                if (vertices)
+                    colourAlpha = mesh->second.alpha; // [gta-recomp]
                 if (vertices)
                     updateConstants(*m_worldCb, native->constants, sizeof(native->constants), m_worldCbLast, 1);
             }
@@ -3379,7 +3585,9 @@ namespace
                 else
                 {
                     auto it = m_textures.find(s.texKey);
-                    tex = it != m_textures.end() ? it->second.get() : nullptr;
+                    tex = it != m_textures.end() ? it->second.texture.get() : nullptr;
+                    if (tex)
+                        texAlpha = it->second.alpha; // [gta-recomp]
                 }
             }
 
@@ -3518,9 +3726,9 @@ namespace
                 mask &= 7u; // the shown picture stays opaque (the GS writes the source alpha, the window would show it)
             bool zwrite = depthOn && !s.zmsk;
 
-            // [gta-recomp] the draw's vertices on the CPU, for a 1:1 read's extent (plainEdges)
+            // [gta-recomp] the draw's vertices on the CPU: a 1:1 read's extent (plainEdges), one colour (oneColour), alphas
             const HwVertex *verts = nullptr;
-            if (!native && s.texIsRt)
+            if (!native)
                 verts = layer && layer->vertices == m_postVb.get() && layer->vertices ? m_postVerts.data() + first
                         : !layer && m_execFrame                                       ? m_execFrame->vertices.data() + first
                                                                                       : nullptr;
@@ -3542,10 +3750,31 @@ namespace
                 ownDepth->usedW = std::max(ownDepth->usedW, static_cast<uint32_t>(x1)),
                 ownDepth->usedH = std::max(ownDepth->usedH, static_cast<uint32_t>(y1));
 
+            // [gta-recomp] OptAlpha: the alphas the draw's pixels can have, from its vertices' and its texture's
+            AlphaRange alpha;
+            if (opt(OptAlpha) && !filtered && !plainTexture)
+            {
+                const uint32_t samples = colorTarget->desc().samples;
+                const AlphaRange v = native  ? nativeAlpha(*native, colourAlpha, samples)
+                                     : verts ? vertexAlpha(verts, count, samples)
+                                             : AlphaRange{};
+                const bool hardware = hwSampler != nullptr && c.linearIipFgeAte[0] == 2;
+                alpha = pixelAlpha(s, v, texAlpha, hardware);
+                if (s.tfx == 0u && texAlpha.only(128) && !hardware)
+                    c.tmeTfxTccFst[2] = 0; // times 128 / 128: the vertices' alpha, as without the texture's
+                if (edgesKept(1u)) // anisotropic filtering on Metal
+                    alpha = {};
+                // every pixel is the draw's own colour, nothing of the one below: as written without blending. (Metal with MSAA
+                // or anisotropic filtering: as in fastDraw, the shading at triangles' edges stays as it was)
+                if (b.enable && !b.premul && b.src == rhi::BlendFactor::Src1Alpha && b.dst == rhi::BlendFactor::InvSrc1Alpha &&
+                    b.op == rhi::BlendOp::Add && ((s.bc == 0u && alpha.lo >= 128) || (s.bc == 2u && s.fix >= 128u)) && !edgesKept(samples))
+                    b = GsBlend{};
+            }
+
             // pass 1: pixels passing the alpha test (or all of them)
             auto submit = [&](uint8_t writeMask, bool writeZ)
             {
-                const FastDraw fast = fastDraw(c, b, tex, plainTexture, native != nullptr, verts, count, colorTarget->desc().samples);
+                const FastDraw fast = fastDraw(c, b, tex, plainTexture, native != nullptr, verts, count, colorTarget->desc().samples, alpha);
                 if (fast.on && fast.nothing)
                     return;
                 rhi::Sampler *sampler = hwSampler;
@@ -3610,7 +3839,12 @@ namespace
         bool m_ready = false;
         std::unique_ptr<rhi::Buffer> m_vb, m_drawCb, m_quadCb, m_worldCb;
         std::vector<uint8_t> m_drawCbLast, m_worldCbLast; // [gta-recomp] updateConstants: what the two buffers hold
-        std::unordered_map<uint64_t, std::unique_ptr<rhi::Buffer>> m_meshes; // native draws' vertex data
+        struct Mesh
+        {
+            std::unique_ptr<rhi::Buffer> buffer;
+            AlphaRange alpha; // [gta-recomp] worldAlpha
+        };
+        std::unordered_map<uint64_t, Mesh> m_meshes; // native draws' vertex data
         std::unique_ptr<rhi::Buffer> m_nativeVb; // transient native vertices of the frame
         size_t m_nativeVbCapacity = 0;
         size_t m_vbCapacity = 0;
@@ -3641,7 +3875,12 @@ namespace
         };
         std::unordered_map<uint32_t, DroppedSize> m_droppedSize; // [gta-recomp] dropRt / rtFor
         std::unordered_map<uint32_t, Depth> m_depth;
-        std::unordered_map<uint64_t, std::unique_ptr<rhi::Texture>> m_textures;
+        struct GameTexture
+        {
+            std::unique_ptr<rhi::Texture> texture;
+            AlphaRange alpha; // [gta-recomp] its texels'
+        };
+        std::unordered_map<uint64_t, GameTexture> m_textures;
         std::unique_ptr<rhi::Texture> m_display, m_feedback;
         std::unordered_map<uint32_t, HudLayer> m_hud; // [gta-recomp] native HUD layer per frame buffer
         // [gta-recomp] Per frame buffer, the shape (wide or 4:3) of the frame that last drew into it; a plain copy carries
@@ -5686,7 +5925,8 @@ namespace
         // in alpha. PS2X_HW_COMPARE_DUMP=<folder>: both pictures and their difference (x32) of the first ones that differ.
         // PS2X_HW_COMPARE_AGAIN=1: the renderer without the optimisations twice. A graphics card need not give the same
         // anisotropic filtering twice (an M1, native draws: a few pixels at triangle edges), so there the question is
-        // whether the optimised picture is the odd one out more often than either of the other two: "alone=new/old/old"
+        // whether the optimised picture is the odd one out more often than either of the other two: "alone=new/old/old", and
+        // by how much each is at most ("by=")
         void comparePictures()
         {
             if (++m_compareSeen % hwCompareEvery() != 0u)
@@ -5734,20 +5974,25 @@ namespace
                 if (m_referenceAgain && m_referenceAgain->readPicture(fbp, c, cw, ch) && cw == aw && ch == ah)
                 {
                     uint64_t alone[3] = {};
+                    int by[3] = {};
+                    auto step = [](const uint8_t *p, const uint8_t *q) {
+                        return std::max({std::abs(int(p[0]) - int(q[0])), std::abs(int(p[1]) - int(q[1])), std::abs(int(p[2]) - int(q[2])),
+                                         std::abs(int(p[3]) - int(q[3]))});
+                    };
                     for (size_t i = 0, n = size_t(aw) * ah; i < n; ++i)
                     {
                         const bool ab = std::memcmp(&a[i * 4u], &b[i * 4u], 4) == 0, bc = std::memcmp(&b[i * 4u], &c[i * 4u], 4) == 0;
                         if (ab && bc)
                             continue;
                         if (bc)
-                            ++alone[0];
+                            ++alone[0], by[0] = std::max(by[0], step(&a[i * 4u], &b[i * 4u]));
                         else if (std::memcmp(&a[i * 4u], &c[i * 4u], 4) == 0)
-                            ++alone[1];
+                            ++alone[1], by[1] = std::max(by[1], step(&b[i * 4u], &a[i * 4u]));
                         else if (ab)
-                            ++alone[2];
+                            ++alone[2], by[2] = std::max(by[2], step(&c[i * 4u], &a[i * 4u]));
                     }
-                    std::snprintf(text, sizeof(text), " alone=%llu/%llu/%llu", (unsigned long long)alone[0], (unsigned long long)alone[1],
-                                  (unsigned long long)alone[2]);
+                    std::snprintf(text, sizeof(text), " alone=%llu/%llu/%llu by=%d/%d/%d", (unsigned long long)alone[0],
+                                  (unsigned long long)alone[1], (unsigned long long)alone[2], by[0], by[1], by[2]);
                     line += text;
                 }
                 if (folder && differ && m_comparesDumped < 8u)
@@ -6067,6 +6312,7 @@ namespace
                                  d.textureHeight, m_pendingUploads.empty() ? "nothing queued" : "not one queued upload's");
 
             }
+            tc.alpha = alphaOf(tc.pixels); // [gta-recomp]
             // [gta-recomp] anisotropic filtering samples a mip chain: built here, on the GS stage, not on the main thread's
             // GPU queue (PS2X_HW_CPU_MIPS=0: a render-target texture and GenerateMips each, as before)
             static const bool cpuMips = [] {

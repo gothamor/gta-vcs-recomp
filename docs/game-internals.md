@@ -1130,6 +1130,13 @@ UV mapping per primitive fitted from the vertices, u = du/dx * x + offset in tex
   sampling, tap offsets of a texel), added into 140 at FIX 100 (bilinear upsample, 0.4 x 0.57 texels per pixel).
 - Trails: 640x448 -> 512x512 at FBP 384 (bilinear, 1.25 x 0.875), blended back at FIX 7 from 103 strips with offsets
   of up to 11 texels (a smear), then added at FIX 128 with a tint colour (0x10 0x03 0x09 at noon).
+  (2026-12-26, city, 12:00: the 103 strips are three screens, one after the other - three warped copies - and the tint
+  is black there, vertex colour 0 0 0 with alpha 0x10: a screen that only writes the target's alpha.)
+- Between the bloom and the scene an untextured screen writes FBP 140's alpha alone (mask 0x00FFFFFF, 120 vertices);
+  the bloom's own full-screen add writes over it before anything reads it.
+- **The world's alpha test** (2026-12-26, a frame's draws counted): GEQUAL 120 (5 or 8 for some) with **AFAIL FB_ONLY** and
+  blending (`(Cs-Cd)*As+Cd`) for nearly every world draw, opaque or not: a pixel that fails still gets its colour, only
+  not its depth. On a GPU that is two draws; for textures whose alpha is 128 everywhere the second one is empty.
 - A 128x128 sample of the picture (5 x 3.5 texels per pixel, no offset) goes into the corner of FBP 420, plus an
   additive sun / glow sprite (64x64); right after, 3D draws (vehicles, z ~0.001) are textured from that 128x128
   corner - a reflection map refreshed every frame. After the bloom (which overwrites FBP 420) the sample is drawn

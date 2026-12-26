@@ -27,6 +27,8 @@ namespace render
         rhi::ShaderCode drawPSNoDepth[kSampleModes][2];
         // ps_fast [SCREEN][SAMPLE_MODE][dual][ALPHA_TEST; SCREEN 1: ANY_SCALE]; empty where there is none (drawPSNoDepth)
         rhi::ShaderCode fastPS[2][8][2][2];
+        // ps_fast SAMPLE_MODE 5 without the texture's alpha: not blended; dual; dual with the alpha test
+        rhi::ShaderCode fastSolidPS[3];
         // the reflection map's filtered copy at the map's own size (gs_draw.hlsl fastFiltered)
         rhi::ShaderCode mapCoordinatePS[2]; // U, V
         rhi::ShaderCode mapFilterPS;

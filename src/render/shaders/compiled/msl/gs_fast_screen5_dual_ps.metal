@@ -107,13 +107,13 @@ struct vcs_main_in
 };
 
 static inline __attribute__((always_inline))
-float4 fastTexture(thread const VSOut& i, constant Draw& _56, texture2d<float> tex, sampler hwSampler)
+float4 fastTexture(thread const VSOut& i, constant Draw& _70, texture2d<float> tex, sampler hwSampler)
 {
-    float2 uv = i.stq.xy * _56.fastUv.xy;
+    float2 uv = i.stq.xy;
     float2 p = uv - float2(0.5);
     float2 n = floor(p);
     float2 f = p - n;
-    float2 at = ((n - (_56.fastSize.xy * floor((n + float2(0.5)) * _56.fastSize.zw))) + float2(1.0)) * _56.fastRead.zw;
+    float2 at = ((n - (_70.fastSize.xy * floor((n + float2(0.5)) * _70.fastSize.zw))) + float2(1.0)) * _70.fastRead.zw;
     float4 gr = tex.gather(hwSampler, at, int2(0), component::x) * 255.0;
     float4 gg = tex.gather(hwSampler, at, int2(0), component::y) * 255.0;
     float4 gb = tex.gather(hwSampler, at, int2(0), component::z) * 255.0;
@@ -128,28 +128,18 @@ float4 over255(thread const float4& v)
 }
 
 static inline __attribute__((always_inline))
-PSOut _main(thread const VSOut& i, constant Draw& _56, texture2d<float> tex, sampler hwSampler)
+PSOut _main(thread const VSOut& i, constant Draw& _70, texture2d<float> tex, sampler hwSampler)
 {
-    float4 vc = floor((i.col * 255.0) + float4(0.5));
     VSOut param = i;
-    float4 t = fastTexture(param, _56, tex, hwSampler);
-    float3 _203 = t.xyz * (float3(_56.fastColour.x) + (vc.xyz * _56.fastColour.y));
-    float4 c;
-    c.x = _203.x;
-    c.y = _203.y;
-    c.z = _203.z;
-    c.w = vc.w;
-    c = floor(c);
-    c = fast::min(c, float4(255.0));
-    float cf = (c.w * _56.fastBlend.x) + _56.fastBlend.y;
-    float4 param_1 = float4(c.xyz * (_56.fastBlend.z + (cf * _56.fastBlend.w)), c.w);
+    float3 c = fast::min(floor(fastTexture(param, _70, tex, hwSampler).xyz * _70.fastColour.xyz), float3(255.0)) * _70.fastBlend.x;
+    float4 param_1 = c.xyzx;
     PSOut o;
-    o.color = over255(param_1);
-    o.blend = float4(fast::min(cf, 1.0));
+    o.color = float4(over255(param_1).xyz, _70.fastColour.w);
+    o.blend = _70.fastBlend.yyyy;
     return o;
 }
 
-fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _56 [[buffer(0)]], texture2d<float> tex [[texture(0)]], sampler hwSampler [[sampler(0)]], float4 gl_FragCoord [[position]])
+fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _70 [[buffer(0)]], texture2d<float> tex [[texture(0)]], sampler hwSampler [[sampler(0)]], float4 gl_FragCoord [[position]])
 {
     vcs_main_out out = {};
     spvUnsafeArray<float, 2> gl_ClipDistance = {};
@@ -166,7 +156,7 @@ fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _56 [
     i.clip.x = gl_ClipDistance[0];
     i.clip.y = gl_ClipDistance[1];
     VSOut param = i;
-    PSOut flattenTemp = _main(param, _56, tex, hwSampler);
+    PSOut flattenTemp = _main(param, _70, tex, hwSampler);
     out._entryPointOutput_color = flattenTemp.color;
     out._entryPointOutput_blend = flattenTemp.blend;
     float2 g_pixel;

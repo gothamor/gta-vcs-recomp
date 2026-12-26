@@ -73,7 +73,8 @@ SCENES = {
 
 
 def pictures(text):
-    """[compare] lines -> [{picture: (w, h, differ, max, sum, alpha, max alpha) or the text of a size mismatch}]"""
+    """[compare] lines -> [{picture: (w, h, differ, max, sum, alpha, max alpha, with --again how many pixels each of the three is
+    alone with and by how much at most) or the text of a size mismatch}]"""
     out = []
     for line in text.splitlines():
         if not line.startswith("[compare] "):
@@ -81,7 +82,7 @@ def pictures(text):
         entry = {}
         for part in line.split(" | ")[1:]:
             m = re.match(r"(\S+) (\d+)x(\d+) differ=(\d+) max=(\d+) sum=(\d+) at=\d+,\d+ alpha=(\d+)/(\d+)"
-                         r"(?: alone=(\d+)/(\d+)/(\d+))?", part)
+                         r"(?: alone=(\d+)/(\d+)/(\d+) by=(\d+)/(\d+)/(\d+))?", part)
             name = part.split(" ", 1)[0]
             entry[name] = tuple(int(v or 0) for v in m.groups()[1:]) if m else part
         out.append(entry)
@@ -118,9 +119,11 @@ def report(scene, scale, entries, tolerance, again=False):
         same = worst[2] <= tolerance
         if again:
             alone = [sum(v[7 + i] for v in numbers) for i in range(3)]
+            by = [max(v[10 + i] for v in numbers) for i in range(3)]
             same = no_more_than(alone[0], alone[1:])
-            print("%-12s %5s  %-8s %4dx%-4d %3d compared; the odd one out of three: new %d, old %d, old again %d pixels%s" % (
-                scene, scale, name, w, h, len(numbers), alone[0], alone[1], alone[2], "" if same else "   <--"), flush=True)
+            print("%-12s %5s  %-8s %4dx%-4d %3d compared; the odd one out of three: new %d, old %d, old again %d pixels, "
+                  "by at most %d, %d, %d%s" % ((scene, scale, name, w, h, len(numbers)) + tuple(alone) + tuple(by) +
+                                               ("" if same else "   <--",)), flush=True)
             ok = ok and same
             continue
         ok = ok and same

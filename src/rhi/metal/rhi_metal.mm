@@ -1435,10 +1435,16 @@ namespace rhi
                         }
                     }
                 }
+                const auto now = std::chrono::steady_clock::now();
+                const bool report = m_timer.frames && now - m_timer.lastReport >= std::chrono::seconds(m_timer.every);
+                // PS2X_RHI_GPU_ORDER=1: with each report, that frame's passes one by one in the order they ran
+                static const bool order = std::getenv("PS2X_RHI_GPU_ORDER") != nullptr;
+                if (report && order)
+                    for (const auto &sp : slot.spans)
+                        std::fprintf(stderr, "[gpu-order] %5.1f / %5.1f MB  %s\n", sp.loadMb, sp.storeMb, sp.name.c_str());
                 slot.used = 0;
                 slot.spans.clear();
-                const auto now = std::chrono::steady_clock::now();
-                if (!m_timer.frames || now - m_timer.lastReport < std::chrono::seconds(m_timer.every))
+                if (!report)
                     return;
                 const double f = static_cast<double>(m_timer.frames);
                 double busyMs = 0.0;

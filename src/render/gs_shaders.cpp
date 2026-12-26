@@ -67,6 +67,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "dxbc/gs_fast_scene5_test_ps.h"
 #include "dxbc/gs_fast_scene5_dual_ps.h"
 #include "dxbc/gs_fast_scene5_dual_test_ps.h"
+#include "dxbc/gs_fast_solid5_ps.h"
+#include "dxbc/gs_fast_solid5_dual_ps.h"
+#include "dxbc/gs_fast_solid5_dual_test_ps.h"
 #include "dxbc/gs_fast_screen3_ps.h"
 #include "dxbc/gs_fast_screen3_dual_ps.h"
 #include "dxbc/gs_fast_screen5_ps.h"
@@ -144,6 +147,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "spirv/gs_fast_scene5_test_ps.h"
 #include "spirv/gs_fast_scene5_dual_ps.h"
 #include "spirv/gs_fast_scene5_dual_test_ps.h"
+#include "spirv/gs_fast_solid5_ps.h"
+#include "spirv/gs_fast_solid5_dual_ps.h"
+#include "spirv/gs_fast_solid5_dual_test_ps.h"
 #include "spirv/gs_fast_screen3_ps.h"
 #include "spirv/gs_fast_screen3_dual_ps.h"
 #include "spirv/gs_fast_screen5_ps.h"
@@ -221,6 +227,9 @@ using BYTE = unsigned char; // fxc's /Fh headers declare `const BYTE name[]`
 #include "msl/gs_fast_scene5_test_ps.h"
 #include "msl/gs_fast_scene5_dual_ps.h"
 #include "msl/gs_fast_scene5_dual_test_ps.h"
+#include "msl/gs_fast_solid5_ps.h"
+#include "msl/gs_fast_solid5_dual_ps.h"
+#include "msl/gs_fast_solid5_dual_test_ps.h"
 #include "msl/gs_fast_screen3_ps.h"
 #include "msl/gs_fast_screen3_dual_ps.h"
 #include "msl/gs_fast_screen5_ps.h"
@@ -306,6 +315,7 @@ namespace render
                 {{kGsDrawPS6NoZ, sizeof(kGsDrawPS6NoZ)}, {kGsDrawPS6DualNoZ, sizeof(kGsDrawPS6DualNoZ)}},
             },
             VCS_FAST_PS(),
+            {VCS_CODE(kGsFastSolid5PS, ), VCS_CODE(kGsFastSolid5DualPS, ), VCS_CODE(kGsFastSolid5DualTestPS, )},
             {VCS_CODE(kGsMapUPS, ), VCS_CODE(kGsMapVPS, )},
             VCS_CODE(kGsMapFilterPS, ),
             VCS_CODE(kGsMapSpreadPS, ),
@@ -345,6 +355,7 @@ namespace render
                 {{kGsDrawPS6NoZ_spv, sizeof(kGsDrawPS6NoZ_spv)}, {kGsDrawPS6DualNoZ_spv, sizeof(kGsDrawPS6DualNoZ_spv)}},
             },
             VCS_FAST_PS(_spv),
+            {VCS_CODE(kGsFastSolid5PS, _spv), VCS_CODE(kGsFastSolid5DualPS, _spv), VCS_CODE(kGsFastSolid5DualTestPS, _spv)},
             {VCS_CODE(kGsMapUPS, _spv), VCS_CODE(kGsMapVPS, _spv)},
             VCS_CODE(kGsMapFilterPS, _spv),
             VCS_CODE(kGsMapSpreadPS, _spv),
@@ -384,6 +395,7 @@ namespace render
                 {{kGsDrawPS6NoZ_msl, sizeof(kGsDrawPS6NoZ_msl)}, {kGsDrawPS6DualNoZ_msl, sizeof(kGsDrawPS6DualNoZ_msl)}},
             },
             VCS_FAST_PS(_msl),
+            {VCS_CODE(kGsFastSolid5PS, _msl), VCS_CODE(kGsFastSolid5DualPS, _msl), VCS_CODE(kGsFastSolid5DualTestPS, _msl)},
             {VCS_CODE(kGsMapUPS, _msl), VCS_CODE(kGsMapVPS, _msl)},
             VCS_CODE(kGsMapFilterPS, _msl),
             VCS_CODE(kGsMapSpreadPS, _msl),

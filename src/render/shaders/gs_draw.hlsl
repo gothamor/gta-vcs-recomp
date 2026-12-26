@@ -17,9 +17,10 @@
 #endif
 // FAST: ps_fast, the pixel shader most draws take (docs/PERFORMANCE.md 33): the same pixels as ps_main for a fraction of
 // the work. ALPHA_TEST: 1 with the alpha test (discard), 0 for draws whose test always passes. SCREEN: 1 for the full-screen
-// effects (coordinates in texels: FST, no fog, no alpha test). TEXTURE_ALPHA: 0 for draws that don't use the texture's
-// alpha (TCC 0). SAMPLE_MODE 7: 6 without filtering. ANY_SCALE: 1:1 reads (6, 7) at every scale, 0 at those whose pixel
-// centres never fall on a PS2 pixel's edge (gs_hw.cpp plainEdges)
+// effects (coordinates in texels: FST, no fog, no alpha test, one colour on every vertex). TEXTURE_ALPHA: 0 for draws that
+// don't use the texture's alpha (TCC 0, or the same as without it: 128 everywhere). BLENDED: 0 for draws written as they
+// are. SAMPLE_MODE 7: 6 without filtering. ANY_SCALE: 1:1 reads (6, 7) at every scale, 0 at those whose pixel centres
+// never fall on a PS2 pixel's edge (gs_hw.cpp plainEdges)
 #ifndef FAST
 #define FAST 0
 #endif
@@ -28,6 +29,9 @@
 #endif
 #ifndef SCREEN
 #define SCREEN 0
+#endif
+#ifndef BLENDED
+#define BLENDED 1
 #endif
 #ifndef TEXTURE_ALPHA
 #define TEXTURE_ALPHA 1
@@ -577,7 +581,7 @@ float4 fastTexture(VSOut i)
 #endif
 #else
 #if SCREEN
-    const float2 uv = i.stq.xy * fastUv.xy;
+    const float2 uv = i.stq.xy;
 #else
 #if SAMPLE_MODE == 4
     // the plain division: the mip level comes from the pixels around too, and one outside the triangle can have any Q
@@ -685,6 +689,15 @@ PSOut ps_main(VSOut i)
 PSOut ps_fast(VSOut i)
 {
     PSOut o;
+#if SCREEN
+    // the vertices' one colour is in the factors (gs_hw.cpp fastScreen): fastColour what the texture is multiplied by, and
+    // the alpha to write; fastBlend.x what the blend multiplies the colour by, .y its C
+    const float3 c = min(floor(fastTexture(i).rgb * fastColour.rgb), 255.0) * fastBlend.x;
+    o.color = float4(over255(c.rgbr).rgb, fastColour.w);
+#if DUAL_SOURCE
+    o.blend = fastBlend.yyyy;
+#endif
+#else
     // flat primitives have one colour on every vertex (native ones with IIP 0 take ps_main)
     const float4 vc = floor(i.col * 255.0 + 0.5);
 #if SAMPLE_MODE != 1
@@ -700,23 +713,22 @@ PSOut ps_fast(VSOut i)
 #else
     float4 c = vc;
 #endif
-#if SCREEN
-    c = min(c, 255.0);
-#else
     c = clamp(c, 0.0, 255.0); // a native draw's vertex colour comes from its shader
-#endif
-#if !SCREEN
     const float f = fastFog.w != 0.0 ? floor(i.fog * 255.0 + 0.5) : 255.0; // 255, no fog: the colour as it is
     c.rgb = floor(((c.rgb - fogColor.rgb) * f + fastFog.rgb) * (1.0 / 255.0));
-#endif
 #if ALPHA_TEST
     if ((c.a < fastTest.x || c.a > fastTest.y) != (fastTest.z != 0.0))
         discard;
 #endif
+#if BLENDED
     const float cf = c.a * fastBlend.x + fastBlend.y;
     o.color = over255(float4(c.rgb * (fastBlend.z + cf * fastBlend.w), c.a));
+#else
+    o.color = c * (1.0 / 255.0); // whole numbers: the target's nearest step is theirs, whatever the last bit
+#endif
 #if DUAL_SOURCE
     o.blend = min(cf, 1.0).xxxx;
+#endif
 #endif
     return o;
 }

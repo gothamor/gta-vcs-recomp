@@ -154,21 +154,11 @@ float4 over255(thread const float4& v)
 static inline __attribute__((always_inline))
 PSOut _main(thread const VSOut& i, texture2d<float> tex, constant Draw& _135)
 {
-    float4 vc = floor((i.col * 255.0) + float4(0.5));
     VSOut param = i;
-    float4 t = fastTexture(param, tex, _135);
-    float3 _227 = t.xyz * (float3(_135.fastColour.x) + (vc.xyz * _135.fastColour.y));
-    float4 c;
-    c.x = _227.x;
-    c.y = _227.y;
-    c.z = _227.z;
-    c.w = vc.w;
-    c = floor(c);
-    c = fast::min(c, float4(255.0));
-    float cf = (c.w * _135.fastBlend.x) + _135.fastBlend.y;
-    float4 param_1 = float4(c.xyz * (_135.fastBlend.z + (cf * _135.fastBlend.w)), c.w);
+    float3 c = fast::min(floor(fastTexture(param, tex, _135).xyz * _135.fastColour.xyz), float3(255.0)) * _135.fastBlend.x;
+    float4 param_1 = c.xyzx;
     PSOut o;
-    o.color = over255(param_1);
+    o.color = float4(over255(param_1).xyz, _135.fastColour.w);
     return o;
 }
 

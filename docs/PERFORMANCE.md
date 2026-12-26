@@ -956,8 +956,11 @@ uncapped, MSAA off, bilinear, composed at 2560x1600, Apple M1 (`tools/gpu_bench.
 
 | internal | before: GPU ms / fps | now | |
 |---|---|---|---|
-| 3x (2304x1344) | 29.1 / 34 | 5.1 / 188 | 5.7 times |
-| 4x (3072x1792) | 53.2 / 19 | 8.8 / 113 | 6.0 times |
+| 3x (2304x1344) | 29.1 / 34 | - / 170-190 | 5.3 times: the game thread is the limit now (5 ms) |
+| 4x (3072x1792) | 53.2 / 19 | 6.4 / 156 | 8.3 times |
+
+(Where the game thread is the limit, an M1 lowers its GPU's clock and the main loop shows pictures twice: the GPU's
+milliseconds say nothing there. `PS2X_RHI_GPU_ORDER=1` lists a frame's passes in their order.)
 
 Everything is in the shared renderer (`gs_hw.cpp`, `gs_draw.hlsl`), so D3D11 and Vulkan do the same work less; only the
 M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = the renderer as before.
@@ -987,8 +990,15 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
   texture it had is what the draw reads now, and a second one gets the picture as the pass begins (`selfRead`).
 - The trails and the motion blur are one pass (making a target ended the open one), and the reflection map's filter runs
   before its target's pass begins, not in the middle of it.
-- Looked at and left: the world's ~490 draws all blend, though most are opaque. Without blending an M1 could skip their
-  hidden pixels: at most 0.45 of 8.8 ms at 4x, with see-through surfaces drawn solid too.
+- **What a draw's alpha can be [512]**: VCS draws its whole world blended and with an alpha test whose failing pixels
+  still write the colour (AFAIL FB_ONLY), so each of its draws went out twice - ~790 of a city frame's ~2,030 - and an
+  opaque wall was shaded a second time to discard all of it. Every texture and mesh knows the lowest and highest alpha it
+  has now (`alphaOf`, `worldAlpha`), a draw's pixels follow from them (`pixelAlpha`), and what is certain is left out: the
+  second pass, the test, the blending (source alpha of 128 or more), and the fourth channel's read where the texture's
+  alpha is 128 everywhere (`gs_fast_solid5_*`). An M1 then skips the hidden pixels too: the world 2.7 -> 1.4 ms at 4x.
+- **Invisible layers [512]**: the trails' tint is black for part of the day, and the frame's alpha is filled before the
+  effects: whole screens that change no colour, with an alpha the next effect writes over before anything reads it
+  (`invisible`). Full-screen effects have one colour on all their vertices: it is in the factors, not worked out per pixel.
 
 **The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
 with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, fog,
@@ -998,11 +1008,14 @@ west, pause menu, driving by day and night, the loading screens between; 1x - 4x
 - MSAA shades pixels whose centre is outside the triangle, with colours and fog a little past the corners': `ps_fast` may
   not take them to be within 0..255 there.
 - An M1 skips hidden pixels only for draws that can't discard any, and then shades some at the edges of triangles
-  differently with MSAA or anisotropic filtering: with those `ps_fast` keeps the alpha test on Metal, as `ps_main` has it.
+  differently with MSAA or anisotropic filtering: with those `ps_fast` keeps the alpha test on Metal, as `ps_main` has it
+  (with anisotropic filtering it would gain 0.3 ms at 4x and change ~190 pixels a picture), and with anisotropic filtering
+  the test's second pass too (0.1 ms, ~40 pixels).
 - With **anisotropic filtering** the M1 differs from itself with the old renderer too: drawn twice from the same input, a
-  few to ~20 of 3.5 million pixels a picture, at the edges of triangles. There is no "same picture" to compare with, so
-  `--again` draws three and counts how often each is the odd one out: the new one no more than the old ones in the city,
-  the west and driving by day, 4 pixels a picture in the rain and 12 driving at night. No other filter setting does this.
+  few to ~40 of 3.5 million pixels a picture (once 285), at the edges of triangles, single ones by up to 103 of 255. There
+  is no "same picture" to compare with, so `--again` draws three and counts how often each is the odd one out, and by how
+  much: the new one like the old ones in the city, the west, at the beach and driving at night, 2 pixels a picture more in
+  the rain, ~30 driving by day, by no more than theirs. No other filter setting does this.
 
 ## Next
 
