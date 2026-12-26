@@ -1133,7 +1133,11 @@ UV mapping per primitive fitted from the vertices, u = du/dx * x + offset in tex
 - A 128x128 sample of the picture (5 x 3.5 texels per pixel, no offset) goes into the corner of FBP 420, plus an
   additive sun / glow sprite (64x64); right after, 3D draws (vehicles, z ~0.001) are textured from that 128x128
   corner - a reflection map refreshed every frame. After the bloom (which overwrites FBP 420) the sample is drawn
-  again for the next frame.
+  again. (Corrected 2026-12-26: not for the next frame, which draws its own. The 16x16 CLUT upload at block 13588
+  comes right after it and drops FBP 384 and 420, so nothing ever reads it, nor what the bloom and the trails left
+  there; the order from the `[draw] drop / upload / clear` lines of `PS2X_HW_DUMP`'s draw log.)
+- The picture on screen is rows 2 to 446 of buffer 0 (the display registers: 640x445 from 0,2); its rows 448 and on, and
+  those of buffer 140, hold a little of the effects' overdraw, which the reflection map's filter reads.
 - **The reflection map, corrected 2026-11-06** (user reports of flickering car reflections; F12 draw log of a parked
   car at Fort Baxter, 12:00, and the game's code). The map is built by `FUN_002f39d8`: FRAME / TEX0 for a 2^n x 2^n
   target (here 128x128) reading the frame, then one A+D packet - XYOFFSET_2, TEST_2 0x30003, SCISSOR_2 0..w / 0..h,

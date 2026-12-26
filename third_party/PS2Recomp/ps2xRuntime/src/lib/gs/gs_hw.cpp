@@ -690,6 +690,8 @@ namespace
         OptHudPass = 1u << 3,    // the shown picture and the HUD layer over it in one pass
         OptShader = 1u << 4,     // ps_fast: the pixel shader without per-pixel decisions (fastDraw)
         OptMap = 1u << 5,        // the reflection map filtered at its own size (mapFiltered)
+        OptPicture = 1u << 6,    // the finished picture shown and kept for the motion blur as it is, not copied (sharePicture)
+        OptUnread = 1u << 7,     // draws into a target that the frame drops before anything reads it left out (droppedUnread)
     };
     uint32_t hwOptimisations()
     {
@@ -1081,15 +1083,23 @@ namespace
                     break;
                 }
                 case CmdType::RtDrop:
+                    if (logDraws)
+                        std::fprintf(stderr, "[draw] drop fbp=%u\n", f.rtDrops[c.index]);
                     endPass();
                     dropRt(f.rtDrops[c.index]);
                     m_hud.erase(f.rtDrops[c.index]);
                     break;
                 case CmdType::RtUpload:
+                    if (logDraws)
+                        std::fprintf(stderr, "[draw] upload fbp=%u at %u,%u %ux%u\n", f.rtUploads[c.index].fbp, f.rtUploads[c.index].x,
+                                     f.rtUploads[c.index].y, f.rtUploads[c.index].w, f.rtUploads[c.index].h);
                     hudSceneDraw(f.rtUploads[c.index].fbp);
                     rtUpload(f.rtUploads[c.index]);
                     break;
                 case CmdType::Clear:
+                    if (logDraws)
+                        std::fprintf(stderr, "[draw] clear fbp=%u (%u,%u)-(%u,%u) rgba %08x\n", f.clears[c.index].s.fbp, f.clears[c.index].s.scx0,
+                                     f.clears[c.index].s.scy0, f.clears[c.index].s.scx1, f.clears[c.index].s.scy1, f.clears[c.index].rgba);
                     hudSceneDraw(f.clears[c.index].s.fbp);
                     clear(f.clears[c.index]);
                     break;
@@ -1133,6 +1143,11 @@ namespace
                     sources.gsDraw(f, f.draws[c.index]);
                     if (depthOnlyScreen(f, f.draws[c.index])) // [gta-recomp] VCS's Z clear before its HUD
                         break;
+                    if (ds.fbw != 10u && !(ds.zte && !ds.zmsk) && droppedUnread(f, ci + 1u, ds.fbp)) // [gta-recomp]
+                    {
+                        rtFor(ds.fbp, ds.fbw, ds.scy1 + 1u); // the size it would have when it is made again (dropRt)
+                        break;
+                    }
                     const bool timed = gpuTimingMarkers();
                     if (timed)
                     {
@@ -1282,12 +1297,17 @@ namespace
             {
                 // the PS2 frame buffer's alpha is not shown: written as 1
                 Rt &rt = it->second;
-                rhi::Texture &shown = readable(rt);
-                const float tw = static_cast<float>(shown.desc().width), th = static_cast<float>(shown.desc().height);
                 const Scale rs = rt.scale;
                 const float x0 = f.displayX * rs.x, y0 = f.displayY * rs.y;
                 const float sw = m_displayW * rs.x, sh = m_displayH * rs.y;
                 const bool scaled = std::fabs(w - sw) > 0.5f || std::fabs(h - sh) > 0.5f;
+                // [gta-recomp] the picture itself (sharePicture) when all that is shown is in it, with the row and the column
+                // next to it that a scaled picture blends in (VCS shows rows 2 to 446 of its 448; right of 640 both are 0)
+                const uint32_t across = px(640.0f, rs.x);
+                const bool direct = rt.picture && x0 + sw <= static_cast<float>(across) && rt.usedW <= across && rt.pictureUsedW <= across &&
+                                    std::ceil(y0 + sh) + 1.0f <= static_cast<float>(px(448.0f, rs.y));
+                rhi::Texture &shown = direct ? *rt.picture : readable(rt);
+                const float tw = static_cast<float>(shown.desc().width), th = static_cast<float>(shown.desc().height);
                 // [gta-recomp] OptHudPass: one pass for the picture and the HUD over it, whose depth buffer starts at 0
                 // (four to six passes over the whole output before: the picture, a depth fill, and one per change between
                 // HUD draws with and without a depth test)
@@ -1400,18 +1420,24 @@ namespace
             bool operator==(const Scale &o) const { return x == o.x && y == o.y; }
             bool operator!=(const Scale &o) const { return !(*this == o); }
         };
+        using TexturePtr = std::shared_ptr<rhi::Texture>; // [gta-recomp] a finished picture has several owners (sharePicture)
         struct Rt
         {
-            std::unique_ptr<rhi::Texture> color;
+            TexturePtr color;
             uint32_t w = 0, h = 0; // PS2 pixels
             Scale scale;
             uint32_t samples = 1;                    // [gta-recomp] MSAA (GSHwOptions::msaa)
             std::unique_ptr<rhi::Texture> resolved;  // multisampled: what reads see (readable)
             bool dirty = false;                      // multisampled: drawn since the last resolve
+            // [gta-recomp] OptPicture: the 640x448 picture the game copied here, not in `color` yet (settlePicture)
+            TexturePtr picture;
+            uint32_t pictureUsedW = 0;     // its usedW
+            uint32_t usedW = 0, usedH = 0; // [gta-recomp] target pixels: beyond them it is 0, as it was made
+            void used(uint32_t x1, uint32_t y1) { usedW = std::max(usedW, x1), usedH = std::max(usedH, y1); }
         };
         struct Depth
         {
-            std::unique_ptr<rhi::Texture> tex;
+            TexturePtr tex;
             uint32_t w = 0, h = 0; // PS2 pixels
             Scale scale;
             // [gta-recomp] OptDepthClear: a fill not done yet (target pixels), and the extent any draw with a depth test
@@ -1453,7 +1479,13 @@ namespace
 
         rhi::Texture &readable(Rt &rt)
         {
-            settle(rt.color.get()); // [gta-recomp]
+            settlePicture(rt); // [gta-recomp]
+            return ownContents(rt);
+        }
+        // [gta-recomp] what was drawn into the target itself: without the picture the game copied there last (Rt::picture)
+        rhi::Texture &ownContents(Rt &rt)
+        {
+            settle(rt.color.get());
             if (rt.samples <= 1u)
                 return *rt.color;
             const rhi::TextureDesc &cd = rt.color->desc();
@@ -1521,6 +1553,21 @@ namespace
             m_inPass = true;
             m_passColor = color;
             m_passDepth = depth;
+            drawRemainder(color);
+        }
+
+        // [gta-recomp] sharePicture: the rows of the finished picture that the next one doesn't draw over (below the 448
+        // shown: the screen effects reach a pixel or two further), into its new texture's first pass
+        void drawRemainder(const rhi::Texture *color)
+        {
+            if (!m_remainder.from || m_remainder.to != color)
+                return;
+            const TexturePtr from = std::move(m_remainder.from);
+            m_remainder = {};
+            const float w = static_cast<float>(from->desc().width), h = static_cast<float>(from->desc().height);
+            const uint32_t y0 = m_remainderRows[0], y1 = m_remainderRows[1];
+            quad(*from, {0.0f, static_cast<float>(y0) / h, 1.0f, static_cast<float>(y1) / h}, *color, 0, y0, static_cast<uint32_t>(w), y1 - y0,
+                 false, false);
         }
 
         // [gta-recomp] OptDepthClear. VCS clears its Z buffer with a sprite per 32-pixel column, each recorded as two
@@ -1593,6 +1640,24 @@ namespace
                                  px(static_cast<float>(c.y1), d.scale.y), c.value);
             return last;
         }
+        // [gta-recomp] six vertices: two triangles that make one upright rectangle
+        static bool rectangle(const HwVertex *v, float &x0, float &y0, float &x1, float &y1)
+        {
+            x0 = y0 = 1e9f, x1 = y1 = -1e9f;
+            for (int k = 0; k < 6; ++k)
+                x0 = std::min(x0, v[k].x), x1 = std::max(x1, v[k].x), y0 = std::min(y0, v[k].y), y1 = std::max(y1, v[k].y);
+            unsigned corners[2] = {0u, 0u}; // the corners each triangle has
+            for (int k = 0; k < 6; ++k)
+            {
+                if ((v[k].x != x0 && v[k].x != x1) || (v[k].y != y0 && v[k].y != y1))
+                    return false;
+                corners[k / 3] |= 1u << ((v[k].x == x1 ? 1u : 0u) + (v[k].y == y1 ? 2u : 0u));
+            }
+            // three corners each, the diagonal shared
+            const unsigned missing = (15u ^ corners[0]) | (15u ^ corners[1]);
+            return missing == 9u || missing == 6u;
+        }
+
         // [gta-recomp] VCS clears Z once more between the scene and its HUD: 20 column strips that write no colour, Z 0, no
         // test. With the HUD in its own layer (its own depth buffer) nothing reads that Z before the next frame clears it
         // again: it waits like a fill, and the next frame's takes its place. True: `d` was one, nothing left to draw.
@@ -1607,25 +1672,12 @@ namespace
             float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
             for (uint32_t i = 0; i < d.count; i += 6u)
             {
-                float ax = 1e9f, ay = 1e9f, bx = -1e9f, by = -1e9f;
+                float ax, ay, bx, by;
+                if (!rectangle(v + i, ax, ay, bx, by))
+                    return false;
                 for (uint32_t k = i; k < i + 6u; ++k)
-                {
-                    ax = std::min(ax, v[k].x), bx = std::max(bx, v[k].x), ay = std::min(ay, v[k].y), by = std::max(by, v[k].y);
                     if (v[k].z != v[0].z)
                         return false;
-                }
-                unsigned corners[2] = {0u, 0u}; // the corners each triangle has
-                for (uint32_t k = 0; k < 6u; ++k)
-                {
-                    const HwVertex &p = v[i + k];
-                    if ((p.x != ax && p.x != bx) || (p.y != ay && p.y != by))
-                        return false;
-                    corners[k / 3u] |= 1u << ((p.x == bx ? 1u : 0u) + (p.y == by ? 2u : 0u));
-                }
-                // three corners each, the diagonal shared: together the rectangle
-                const unsigned missing = (15u ^ corners[0]) | (15u ^ corners[1]);
-                if (missing != 9u && missing != 6u)
-                    return false;
                 if (i == 0u)
                     x0 = ax, y0 = ay, y1 = by;
                 else if (ax != x1 || ay != y0 || by != y1)
@@ -1635,14 +1687,78 @@ namespace
             Rt &rt = rtFor(s.fbp, s.fbw, s.scy1 + 1u);
             Depth &depth = depthFor(s.zbp, rt.w, rt.h, rt.scale, rt.samples);
             growRt(rt, depth.w, depth.h, rt.scale, rt.samples);
-            // the target pixels whose centres are inside, geometry and scissor as draw() has them
-            const float o = pixelCentreOffset();
-            auto edge = [](float e, float scale) { return static_cast<uint32_t>(std::max(0.0f, std::ceil(e * scale - 0.5f))); };
-            waitFill(depth, std::max(edge(x0 + o, rt.scale.x), edge(s.scx0, rt.scale.x)),
-                     std::max(edge(y0 + o, rt.scale.y), edge(s.scy0, rt.scale.y)),
-                     std::min(edge(x1 + o, rt.scale.x), edge(s.scx1 + 1.0f, rt.scale.x)),
-                     std::min(edge(y1 + o, rt.scale.y), edge(s.scy1 + 1.0f, rt.scale.y)), v[0].z);
+            uint32_t area[4];
+            covered(s, rt.scale, x0, y0, x1, y1, area);
+            waitFill(depth, area[0], area[1], area[2], area[3], v[0].z);
             return true;
+        }
+
+        // [gta-recomp] the target pixels of a rectangle (PS2 pixels) under the draw's scissor: those whose centres are inside,
+        // geometry and scissor as draw() has them. area: x0, y0, x1, y1
+        static void covered(const HwState &s, const Scale &scale, float x0, float y0, float x1, float y1, uint32_t (&area)[4])
+        {
+            const float o = pixelCentreOffset();
+            auto edge = [](float e, float k) { return static_cast<uint32_t>(std::max(0.0f, std::ceil(e * k - 0.5f))); };
+            area[0] = std::max(edge(x0 + o, scale.x), edge(s.scx0, scale.x));
+            area[1] = std::max(edge(y0 + o, scale.y), edge(s.scy0, scale.y));
+            area[2] = std::min(edge(x1 + o, scale.x), edge(s.scx1 + 1.0f, scale.x));
+            area[3] = std::min(edge(y1 + o, scale.y), edge(s.scy1 + 1.0f, scale.y));
+        }
+
+        // ---- [gta-recomp] what the rest of a frame does with a target ----------------------------------------------
+        static const HwState *drawState(const Frame &f, const Cmd &c) // a draw's state, or null for any other command
+        {
+            return c.type == CmdType::Draw || c.type == CmdType::HudDraw ? &f.draws[c.index].s
+                   : c.type == CmdType::NativeDraw                      ? &f.nativeDraws[c.index].s
+                                                                        : nullptr;
+        }
+
+        // OptUnread: the frame drops target fbp with nothing reading it from command `at` on, so what is drawn into it from
+        // there to the drop is never seen. VCS draws its reflection map a second time after the screen effects, and an
+        // upload into that memory drops it right away - with what the bloom and the trails left there
+        bool droppedUnread(const Frame &f, size_t at, uint32_t fbp) const
+        {
+            if (!opt(OptUnread))
+                return false;
+            for (size_t i = at; i < f.cmds.size(); ++i)
+            {
+                const Cmd &c = f.cmds[i];
+                if (c.type == CmdType::RtDrop && f.rtDrops[c.index] == fbp)
+                    return true;
+                const HwState *s = drawState(f, c);
+                if (s && s->tme && s->texIsRt && s->rtFbp == fbp)
+                    return false;
+            }
+            return false;
+        }
+
+        // OptPicture: how many of target fbp's pixel rows, from the top, the next thing to touch it from command `at` on
+        // draws over whatever is there, in its whole width (VCS: the sky); 0: something reads it first, or draws less
+        static uint32_t redrawnRows(const Frame &f, size_t at, uint32_t fbp, const Rt &rt)
+        {
+            for (size_t i = at; i < f.cmds.size(); ++i)
+            {
+                const Cmd &c = f.cmds[i];
+                if ((c.type == CmdType::RtDrop && f.rtDrops[c.index] == fbp) || (c.type == CmdType::RtUpload && f.rtUploads[c.index].fbp == fbp) ||
+                    (c.type == CmdType::Clear && f.clears[c.index].s.fbp == fbp))
+                    return 0u;
+                const HwState *s = drawState(f, c);
+                if (s && s->tme && s->texIsRt && s->rtFbp == fbp)
+                    return 0u;
+                if (!s || s->fbp != fbp || c.type == CmdType::HudDraw) // the HUD's go over the picture on screen
+                    continue;
+                GsBlend b;
+                float x0, y0, x1, y1;
+                const DrawCmd *d = c.type == CmdType::Draw ? &f.draws[c.index] : nullptr;
+                if (!d || s->mode != 0u || d->count < 6u || s->fbmsk || (s->ate && s->atst != 1u) || (s->zte && s->ztst != 1u) ||
+                    (s->abe && (s->ba == 1u || s->bb == 1u || s->bc == 1u || s->bd == 1u)) || !gsBlend(*s, b) ||
+                    b.dst != rhi::BlendFactor::Zero || !rectangle(f.vertices.data() + d->first, x0, y0, x1, y1))
+                    return 0u;
+                uint32_t area[4];
+                covered(*s, rt.scale, x0, y0, x1, y1, area);
+                return area[0] == 0u && area[1] == 0u && area[2] >= rt.usedW ? area[3] : 0u;
+            }
+            return 0u;
         }
 
         // [gta-recomp] OptKeepPass: a pass that begins with draws without a depth test (VCS's sky) takes the depth buffer
@@ -1711,6 +1827,8 @@ namespace
                 p.clearRgba[3] = 0.0f;
             }
             m_dev.beginPass(p);
+            if (!depth)
+                drawRemainder(&t);
             m_dev.endPass();
         }
 
@@ -1727,6 +1845,12 @@ namespace
                   bool linear, bool opaque)
         {
             bindPass(&dst, nullptr);
+            quad(src, uv, dst, x, y, w, h, linear, opaque);
+        }
+        // the same in the open pass, dst's
+        void quad(rhi::Texture &src, std::array<float, 4> uv, const rhi::Texture &dst, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                  bool linear, bool opaque)
+        {
             QuadConstants q{};
             ndcRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h),
                     static_cast<float>(dst.desc().width), static_cast<float>(dst.desc().height), q.rect);
@@ -1760,7 +1884,23 @@ namespace
             m_dev.draw(4);
         }
 
-        std::unique_ptr<rhi::Texture> makeTarget(uint32_t w, uint32_t h, bool depth, Scale s, uint32_t samples = 1)
+        // [gta-recomp] a colour target given back (spareTarget) of this size in pixels, with whatever is in it; or null
+        TexturePtr takeSpare(uint32_t width, uint32_t height, uint32_t samples)
+        {
+            for (auto it = m_spareTargets.begin(); it != m_spareTargets.end(); ++it)
+            {
+                const rhi::TextureDesc &sd = (*it)->desc();
+                if (sd.width == width && sd.height == height && sd.samples == samples)
+                {
+                    TexturePtr t = std::move(*it);
+                    m_spareTargets.erase(it);
+                    return t;
+                }
+            }
+            return nullptr;
+        }
+
+        TexturePtr makeTarget(uint32_t w, uint32_t h, bool depth, Scale s, uint32_t samples = 1)
         {
             rhi::TextureDesc d;
             d.samples = samples;
@@ -1772,18 +1912,9 @@ namespace
             // [gta-recomp] a colour target of this size given back by a drop or a growth (spareTarget), cleared below like
             // a new one: VCS drops its effect buffers every frame (a CLUT uploaded into them), and each re-creation was a
             // new texture of up to 1536x1536 at 3x
-            std::unique_ptr<rhi::Texture> t;
+            TexturePtr t;
             if (!depth && reuseTargets())
-                for (auto it = m_spareTargets.begin(); it != m_spareTargets.end(); ++it)
-                {
-                    const rhi::TextureDesc &sd = (*it)->desc();
-                    if (sd.width == d.width && sd.height == d.height && sd.samples == d.samples)
-                    {
-                        t = std::move(*it);
-                        m_spareTargets.erase(it);
-                        break;
-                    }
-                }
+                t = takeSpare(d.width, d.height, d.samples);
             if (!t)
                 t = m_dev.createTexture(d);
             if (!depth && opt(OptTargetClear)) // [gta-recomp] by its first pass (takeClear)
@@ -1814,6 +1945,7 @@ namespace
                 settle(rt.color.get());
                 settle(grown.color.get());
                 m_dev.copyTexture(*grown.color, 0, 0, *rt.color, 0, 0, rt.color->desc().width, rt.color->desc().height);
+                grown.usedW = rt.usedW, grown.usedH = rt.usedH;
             }
             else if (rt.color)
             {
@@ -1822,6 +1954,10 @@ namespace
                 const bool same = rt.scale == s;
                 blit(old, {0.0f, 0.0f, 1.0f, 1.0f}, *grown.color, 0, 0, same ? ow : px(static_cast<float>(rt.w), s.x),
                      same ? oh : px(static_cast<float>(rt.h), s.y), !same, false);
+                if (same)
+                    grown.usedW = rt.usedW, grown.usedH = rt.usedH;
+                else
+                    grown.used(grown.color->desc().width, grown.color->desc().height);
             }
             spareTarget(std::move(rt.color)); // [gta-recomp] its texture for the next target of its size
             rt = std::move(grown);
@@ -1830,6 +1966,7 @@ namespace
         Rt &rtFor(uint32_t fbp, uint32_t fbw, uint32_t minH)
         {
             Rt &rt = m_rts[fbp];
+            settlePicture(rt); // [gta-recomp]
             uint32_t w = std::max<uint32_t>(fbw, 1u) * 64u, h = std::max<uint32_t>(minH, 512u);
             const Scale s = scaleFor(fbp, fbw);
             // [gta-recomp] re-made after a drop: at the size it had (the frame grows it there anyway, a copy at each step)
@@ -1844,9 +1981,13 @@ namespace
         }
 
         // [gta-recomp] a colour target no longer used (dropped, outgrown) kept for makeTarget; a few, the oldest let go
-        void spareTarget(std::unique_ptr<rhi::Texture> t)
+        void spareTarget(TexturePtr t)
         {
+            if (t.use_count() > 1)
+                return; // a picture others still have (sharePicture)
             takeClear(t.get()); // [gta-recomp] cleared when it is used again (makeTarget), or gone
+            if (t && m_remainder.to == t.get())
+                m_remainder = {};
             if (!t || !reuseTargets() || t->desc().format != rhi::Format::RGBA8)
                 return;
             m_spareTargets.push_back(std::move(t));
@@ -1863,6 +2004,7 @@ namespace
             if (it->second.color)
                 m_droppedSize[fbp] = {it->second.w, it->second.h, it->second.scale};
             spareTarget(std::move(it->second.color));
+            spareTarget(std::move(it->second.picture));
             m_rts.erase(it);
         }
 
@@ -1894,6 +2036,7 @@ namespace
             if (tmp)
                 blit(*tmp, {0.0f, 0.0f, 1.0f, 1.0f}, *rt.color, x0, y0, px(static_cast<float>(u.x + u.w), s.x) - x0,
                      px(static_cast<float>(u.y + u.h), s.y) - y0, false, false);
+            rt.used(px(static_cast<float>(u.x + u.w), s.x), px(static_cast<float>(u.y + u.h), s.y)); // [gta-recomp]
         }
 
         void clear(const ClearCmd &cl)
@@ -1905,6 +2048,7 @@ namespace
             const Scale s = rt.scale;
             const uint32_t x0 = px(cl.s.scx0, s.x), y0 = px(cl.s.scy0, s.y);
             fill(rt.color.get(), nullptr, x0, y0, px(cl.s.scx1 + 1.0f, s.x) - x0, px(cl.s.scy1 + 1.0f, s.y) - y0, rgba, 0.0f);
+            rt.used(px(cl.s.scx1 + 1.0f, s.x), px(cl.s.scy1 + 1.0f, s.y)); // [gta-recomp]
         }
 
         void depthFill(const DepthFillCmd &f, bool log)
@@ -2152,7 +2296,7 @@ namespace
             const float k128 = 1.0f / 128.0f;
             set4(c.fastColour, modulate ? 0.0f : 1.0f, modulate ? k128 : 0.0f, tcc && !modulate ? 1.0f : 0.0f, tcc && modulate ? k128 : 0.0f);
             const bool fog = c.linearIipFgeAte[2] == 1;
-            set4(c.fastFog, c.fogColor[0] * 255.0f + 0.5f, c.fogColor[1] * 255.0f + 0.5f, c.fogColor[2] * 255.0f + 0.5f, fog ? 0.0f : 255.0f);
+            set4(c.fastFog, c.fogColor[0] * 255.0f + 0.5f, c.fogColor[1] * 255.0f + 0.5f, c.fogColor[2] * 255.0f + 0.5f, fog ? 1.0f : 0.0f);
             const int bc = c.blendCPremul[0];
             set4(c.fastBlend, bc == 0 ? k128 : 0.0f, bc == 0 ? 0.0f : bc == 2 ? c.targetRtFix[3] * k128 : 1.0f, b.premul == 1 ? 0.0f : 1.0f,
                  b.premul == 0 ? 0.0f : 1.0f);
@@ -2161,7 +2305,7 @@ namespace
         // The factors of a draw's state for ps_fast, into c's fast part. c: complete, as ps_main takes it; verts: the draw's
         // recorded vertices when at hand. A state without factors is ps_main's.
         FastDraw fastDraw(DrawConstants &c, const GsBlend &b, const rhi::Texture *tex, bool plainTexture, bool native,
-                          const HwVertex *verts, uint32_t count)
+                          const HwVertex *verts, uint32_t count, uint32_t samples)
         {
             FastDraw f, none;
             uint8_t sample = drawSampleMode(c);
@@ -2174,13 +2318,25 @@ namespace
             const bool test = f.flag, fog = c.linearIipFgeAte[2] == 1;
             f.on = true;
             f.sample = sample;
+            // Apple's GPUs skip the hidden pixels of draws that can't discard any, and then shade some at the edges of triangles
+            // differently: 15 of 3.5 million a frame with anisotropic filtering, 80 with MSAA (the skipping gains 0.1 ms). The
+            // alpha test stays in the shader there, as it was
+            f.flag = f.flag || (m_dev.backend() == rhi::Backend::Metal && (samples > 1u || m_anisotropy > 1));
             if (!textured)
                 return f;
             const int tw = c.texSizeWrap[0], th = c.texSizeWrap[1], wu = c.texSizeWrap[2], wv = c.texSizeWrap[3];
             if (tw <= 0 || th <= 0)
                 return none;
             const float w = static_cast<float>(tw), h = static_cast<float>(th);
-            const bool screen = fst && !fog && !test && !tcc;
+            // SCREEN takes colours to be 0 or more. With MSAA a pixel whose centre is outside the triangle gets its colours from
+            // there too, a little past the corners' - so only draws of one colour
+            auto oneColour = [&] {
+                for (uint32_t i = 1; verts && i < count; ++i)
+                    if (std::memcmp(&verts[i].r, &verts[0].r, 4) != 0)
+                        return false;
+                return verts != nullptr;
+            };
+            const bool screen = fst && !fog && !test && !tcc && (samples <= 1u || oneColour());
             // a native effect buffer, bilinear: its texels by Gather too (any size: the gather point is half a texel from
             // where another four texels would be taken); draw() binds the sampler
             if (sample == 3u && plainTexture && wu <= 1 && wv <= 1 && tex->desc().width == static_cast<uint32_t>(tw) &&
@@ -2191,10 +2347,6 @@ namespace
                 if ((tw & (tw - 1)) || (th & (th - 1)))
                     return none;
                 set4(c.fastUv, fst ? 1.0f / w : 1.0f, fst ? 1.0f / h : 1.0f, fst ? 1.0f : 0.0f, 0.0f);
-                // Apple's GPUs skip the hidden pixels of draws that can't discard any, and then filter some pixels at the
-                // edges of triangles differently (15 of 3.5 million a frame; the skipping gains 0.1 ms): the alpha test
-                // stays in the shader there, as it was
-                f.flag = f.flag || m_dev.backend() == rhi::Backend::Metal;
                 return f;
             }
             if (wu > 2 || wv > 2)
@@ -2207,6 +2359,7 @@ namespace
             {
                 set4(c.fastRead, 0.0f, 0.0f, 1.0f / w, 1.0f / h);
                 f.screen = screen;
+                f.flag = f.flag && !screen;
                 return f;
             }
             const float sx = c.targetRtFix[2], sy = c.rtOrigin[3], ox = c.rtOrigin[0], oy = c.rtOrigin[1];
@@ -2217,6 +2370,7 @@ namespace
                 else
                     set4(c.fastRead, 0.5f, 0.5f, 1.0f, 1.0f);
                 f.screen = screen && sample == 3u;
+                f.flag = f.flag && !f.screen;
                 return f;
             }
             // a render target read 1:1
@@ -2616,12 +2770,15 @@ namespace
         }
 
         // what the recorded chain leaves in the effect buffers (VRAM) for later readers: the native buffer, squeezed
-        void postWriteBack(rhi::Texture *native, uint32_t fbp, uint32_t fbw, uint32_t w, uint32_t h)
+        void postWriteBack(rhi::Texture *native, uint32_t fbp, uint32_t fbw, uint32_t w, uint32_t h, bool unread)
         {
             Rt &rt = rtFor(fbp, fbw, h);
+            if (unread) // [gta-recomp] droppedUnread
+                return;
             rt.dirty = true;
             blit(*native, {0.0f, 0.0f, 1.0f, 1.0f}, *rt.color, 0, 0, px(static_cast<float>(w), rt.scale.x), px(static_cast<float>(h), rt.scale.y),
                  false, false);
+            rt.used(px(static_cast<float>(w), rt.scale.x), px(static_cast<float>(h), rt.scale.y)); // [gta-recomp]
         }
 
         size_t nativePost(const Frame &f, size_t ci, bool log)
@@ -2666,23 +2823,25 @@ namespace
 
         struct BlurPicture
         {
-            std::unique_ptr<rhi::Texture> tex;
+            TexturePtr tex;
             int64_t ns = 0; // when the frame that finished this picture was built; 0: free
             Scale scale;
         };
 
         // the frame target's finished picture (frame `src`, built at m_blurLastNs) kept, at the copy into the shown buffer
-        void blurHistoryKeep(const Frame &f, Rt &src, uint32_t srcFbp, uint32_t shownFbp)
+        // the place in the history for the finished picture, or null when it isn't kept
+        BlurPicture *blurHistorySlot(const Frame &f, uint32_t srcFbp, uint32_t shownFbp, int64_t &ns)
         {
             if (!blurHistoryOn() || f.builtNs <= 0)
-                return;
+                return nullptr;
             const int64_t pictureNs = m_blurLastNs;
             if (srcFbp != m_blurSrcFbp || shownFbp != m_blurShownFbp)
                 for (BlurPicture &p : m_blurHistory) // another pair of buffers: start over
                     p.ns = 0;
             m_blurSrcFbp = srcFbp, m_blurShownFbp = shownFbp, m_blurLastNs = f.builtNs, m_blurShownNs = pictureNs;
             if (pictureNs <= 0)
-                return;
+                return nullptr;
+            ns = pictureNs;
             // the slot to fill: a free one, else the oldest. A picture more than a PS2 frame and a quarter older than this
             // one is never the nearest again (the next blends want a PS2 frame before frames newer than this): free
             BlurPicture *slot = nullptr;
@@ -2695,6 +2854,15 @@ namespace
             }
             if (!slot || (slot->ns && m_blurHistory.size() < 24u)) // grows with the frame rate (144 fps: 6-7 in use)
                 slot = &m_blurHistory.emplace_back();
+            return slot;
+        }
+
+        void blurHistoryKeep(const Frame &f, Rt &src, uint32_t srcFbp, uint32_t shownFbp)
+        {
+            int64_t pictureNs = 0;
+            BlurPicture *slot = blurHistorySlot(f, srcFbp, shownFbp, pictureNs);
+            if (!slot)
+                return;
             rhi::Texture &from = readable(src);
             const rhi::TextureDesc &d = from.desc();
             if (!slot->tex || slot->tex->desc().width != d.width || slot->tex->desc().height != d.height)
@@ -2755,6 +2923,62 @@ namespace
             m_blurStatsNs = now;
         }
 
+        // [gta-recomp] OptPicture. At the start of a frame VCS copies the finished one (s.rtFbp) into the buffer it shows
+        // (s.fbp), and the motion blur's history kept a copy of its own: two copies of the whole picture. Now its texture
+        // itself is what is shown (Rt::picture: only composeDisplay reads that buffer in a normal frame) and kept, and the
+        // frame goes on in another one - when the first thing drawn there covers what is shown (redrawnRows). Else it is
+        // copied once, for both. Not with MSAA, whose copy is drawn, half a PS2 pixel off (nativeFrameCopy).
+        void sharePicture(const Frame &f, size_t ci, const HwState &s, Rt &src)
+        {
+            endPass();
+            settle(src.color.get());
+            const uint32_t rows = redrawnRows(f, ci + 1u, s.rtFbp, src);
+            TexturePtr picture = rows ? std::move(src.color) : makeTarget(src.w, src.h, false, src.scale);
+            if (rows)
+            {
+                src.color = makeTarget(src.w, src.h, false, src.scale);
+                if (rows < src.usedH)
+                {
+                    m_remainder = {picture, src.color.get()};
+                    m_remainderRows[0] = rows, m_remainderRows[1] = std::min(src.usedH, picture->desc().height);
+                }
+            }
+            else
+            {
+                takeClear(picture.get()); // all of it is copied
+                m_dev.copyTexture(*picture, 0, 0, *src.color, 0, 0, src.color->desc().width, src.color->desc().height);
+            }
+            int64_t ns = 0;
+            if (BlurPicture *slot = blurHistorySlot(f, s.rtFbp, s.fbp, ns))
+            {
+                spareTarget(std::move(slot->tex));
+                slot->tex = picture;
+                slot->ns = ns;
+                slot->scale = src.scale;
+            }
+            Rt &dst = m_rts[s.fbp];
+            spareTarget(std::move(dst.picture)); // the one before: never needed in `color`
+            dst.picture = std::move(picture);
+            dst.pictureUsedW = src.usedW;
+        }
+
+        // [gta-recomp] the picture last copied into a target (Rt::picture) really copied there, before anything but
+        // composeDisplay looks at the target or draws into it
+        void settlePicture(Rt &rt)
+        {
+            if (!rt.picture)
+                return;
+            const TexturePtr picture = std::move(rt.picture);
+            rt.picture = nullptr;
+            settle(rt.color.get()); // below the picture a new target is 0
+            endPass();
+            const uint32_t w = std::min(px(640.0f, rt.scale.x), std::min(rt.color->desc().width, picture->desc().width));
+            const uint32_t h = std::min(px(448.0f, rt.scale.y), std::min(rt.color->desc().height, picture->desc().height));
+            m_dev.copyTexture(*rt.color, 0, 0, *picture, 0, 0, w, h);
+            rt.used(w, h);
+            rt.dirty = true;
+        }
+
         // Frame copy / motion blur: a full-screen 1:1 read of another 640-wide target, u = x + 0.5 (on the GS an exact
         // copy), which the game draws as 40 strips. A plain copy (the shown buffer) becomes a texture copy; a blended
         // one (motion blur: the previous picture at FIX 16, colour 127/128) one full-screen quad with the draw's state.
@@ -2784,6 +3008,21 @@ namespace
                 return 0;
             const bool decal = s.tfx == 1u && s.tcc;
             const bool plain = !s.abe && !s.ate && !s.fge && decal && (!s.zte || (s.ztst == 1u && s.zmsk));
+            if (plain && opt(OptPicture)) // [gta-recomp]
+            {
+                auto shown = m_rts.find(s.fbp);
+                const Rt &from = src->second;
+                if (shown != m_rts.end() && shown->second.color && shown->second.w >= 640u && shown->second.h >= std::max(s.scy1 + 1u, 512u) &&
+                    shown->second.scale == from.scale && from.scale == scaleFor(s.fbp, s.fbw) && from.samples == 1u &&
+                    shown->second.samples == 1u && samplesFor(s.fbw) == 1u && from.w >= 640u && from.h >= 512u)
+                {
+                    hudOnDraw(s);
+                    sharePicture(f, ci, s, src->second);
+                    if (log)
+                        std::fprintf(stderr, "[draw] native frame copy %u -> %u\n", s.rtFbp, s.fbp);
+                    return 1;
+                }
+            }
             Rt &dst = rtFor(s.fbp, s.fbw, s.scy1 + 1u);
             hudOnDraw(s);
             if (plain)
@@ -2796,6 +3035,7 @@ namespace
                 const uint32_t w = std::min(px(640.0f, dst.scale.x), std::min(dst.color->desc().width, from.desc().width));
                 const uint32_t h = std::min(px(448.0f, dst.scale.y), std::min(dst.color->desc().height, from.desc().height));
                 m_dev.copyTexture(*dst.color, 0, 0, from, 0, 0, w, h);
+                dst.used(w, h); // [gta-recomp]
                 dst.dirty = true;
                 if (log)
                     std::fprintf(stderr, "[draw] native frame copy %u -> %u\n", s.rtFbp, s.fbp);
@@ -2890,9 +3130,9 @@ namespace
             }
             postAdd(items, f, add, nullptr, buf(last), w, 256.0f);
             postRun(items, w, log, "bloom");
-            postWriteBack(buf(first), first, 4u, 256u, 256u);
+            postWriteBack(buf(first), first, 4u, 256u, 256u, droppedUnread(f, k + 1u, first));
             if (other != first)
-                postWriteBack(buf(other), other, 4u, 256u, 256u);
+                postWriteBack(buf(other), other, 4u, 256u, 256u, droppedUnread(f, k + 1u, other));
             return k + 1 - ci;
         }
 
@@ -2923,7 +3163,7 @@ namespace
             if (tint)
                 postAdd(items, f, tint, nullptr, t, w, 512.0f);
             postRun(items, w, log, "trails");
-            postWriteBack(t, buffer, 8u, 512u, th);
+            postWriteBack(t, buffer, 8u, 512u, th, droppedUnread(f, ci + (tint ? 3u : 2u), buffer));
             return tint ? 3u : 2u;
         }
 
@@ -3070,6 +3310,7 @@ namespace
             // [gta-recomp] ZTST ALWAYS without Z writes needs no depth buffer (the effect buffers carry the frame's ZBP)
             const bool depthOn = s.zte != 0u && !(s.ztst == 1u && s.zmsk);
             Depth *ownDepth = nullptr; // [gta-recomp] depthTarget's, for its waiting clear (bindPass)
+            Rt *ownColor = nullptr;    // [gta-recomp] colorTarget's
             rhi::Texture *colorTarget = nullptr, *depthTarget = nullptr;
             float targetW = 0.0f, targetH = 0.0f; // PS2 pixels
             Scale targetScale;
@@ -3094,6 +3335,7 @@ namespace
                 else if (!layer && s.fbw == 10u && !(m_inPass && m_passColor == rt.color.get()))
                     depth = depthComing(s, rt); // [gta-recomp] OptKeepPass
                 rt.dirty = true;
+                ownColor = &rt;
                 colorTarget = rt.color.get();
                 depthTarget = depth ? depth->tex.get() : nullptr;
                 ownDepth = depth;
@@ -3157,6 +3399,8 @@ namespace
                 x0 = edge(edgeX(s.scx0 * scw - o), sx, ox, tw), x1 = std::max(x0, edge(edgeX((s.scx1 + 1.0f) * scw - o), sx, ox, tw));
                 y0 = edge(s.scy0 - o, sy, oy, th), y1 = std::max(y0, edge(s.scy1 + 1.0f - o, sy, oy, th));
                 m_dev.setScissor(x0, y0, x1 - x0, y1 - y0);
+                if (ownColor)
+                    ownColor->used(static_cast<uint32_t>(x1), static_cast<uint32_t>(y1)); // [gta-recomp] redrawnRows
                 if (ownDepth && depthOn) // [gta-recomp] clearsWhole
                     ownDepth->usedW = std::max(ownDepth->usedW, static_cast<uint32_t>(x1)),
                     ownDepth->usedH = std::max(ownDepth->usedH, static_cast<uint32_t>(y1));
@@ -3294,7 +3538,7 @@ namespace
             // pass 1: pixels passing the alpha test (or all of them)
             auto submit = [&](uint8_t writeMask, bool writeZ)
             {
-                const FastDraw fast = fastDraw(c, b, tex, plainTexture, native != nullptr, verts, count);
+                const FastDraw fast = fastDraw(c, b, tex, plainTexture, native != nullptr, verts, count, colorTarget->desc().samples);
                 if (fast.on && fast.nothing)
                     return;
                 rhi::Sampler *sampler = hwSampler;
@@ -3361,7 +3605,14 @@ namespace
         std::unique_ptr<rhi::Pipeline> m_blit, m_fillColor, m_fillDepth;
         std::unordered_map<uint32_t, std::unique_ptr<rhi::Pipeline>> m_drawPipelines;
         std::unordered_map<uint32_t, Rt> m_rts;
-        std::vector<std::unique_ptr<rhi::Texture>> m_spareTargets; // [gta-recomp] spareTarget / makeTarget
+        std::vector<TexturePtr> m_spareTargets; // [gta-recomp] spareTarget / takeSpare
+        struct Remainder
+        {
+            TexturePtr from;
+            const rhi::Texture *to = nullptr;
+        };
+        Remainder m_remainder; // [gta-recomp] drawRemainder
+        uint32_t m_remainderRows[2] = {};
         struct DroppedSize
         {
             uint32_t w = 0, h = 0;

@@ -158,12 +158,12 @@ PSOut _main(thread const VSOut& i, constant Draw& _85, texture2d<float> tex)
     c.w = (t.w * (_85.fastColour.z + (vc.w * _85.fastColour.w))) + (vc.w * _85.fastTest.w);
     c = floor(c);
     c = fast::clamp(c, float4(0.0), float4(255.0));
-    float f = fast::max(floor((i.fog * 255.0) + 0.5), _85.fastFog.w);
-    float4 _246 = c;
-    float3 _260 = floor((((_246.xyz - _85.fogColor.xyz) * f) + _85.fastFog.xyz) * 0.0039215688593685626983642578125);
-    c.x = _260.x;
-    c.y = _260.y;
-    c.z = _260.z;
+    float f = (_85.fastFog.w != 0.0) ? floor((i.fog * 255.0) + 0.5) : 255.0;
+    float4 _247 = c;
+    float3 _261 = floor((((_247.xyz - _85.fogColor.xyz) * f) + _85.fastFog.xyz) * 0.0039215688593685626983642578125);
+    c.x = _261.x;
+    c.y = _261.y;
+    c.z = _261.z;
     float cf = (c.w * _85.fastBlend.x) + _85.fastBlend.y;
     float4 param_1 = float4(c.xyz * (_85.fastBlend.z + (cf * _85.fastBlend.w)), c.w);
     PSOut o;

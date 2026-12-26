@@ -956,8 +956,8 @@ uncapped, MSAA off, bilinear, composed at 2560x1600, Apple M1 (`tools/gpu_bench.
 
 | internal | before: GPU ms / fps | now | |
 |---|---|---|---|
-| 3x (2304x1344) | 29.1 / 34 | 6.4 / 156 | 4.5 times |
-| 4x (3072x1792) | 53.2 / 19 | 10.4 / 96 | 5.1 times |
+| 3x (2304x1344) | 29.1 / 34 | 5.8 / 172 | 5.0 times |
+| 4x (3072x1792) | 53.2 / 19 | 9.5 / 106 | 5.6 times |
 
 Everything is in the shared renderer (`gs_hw.cpp`, `gs_draw.hlsl`), so D3D11 and Vulkan do the same work less; only the
 M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = the renderer as before.
@@ -976,14 +976,27 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
   per map texel, but an M1 shades 32 pixels together, and all of them waited for it: 4.0 ms a frame at 3x, 10.6 at 4x.
   The filter is a pass of its own at the map's size, with the coordinates the copy's own geometry gives, and its pixels
   are then put where they are read.
+- **The finished picture [64]**: a frame begins with the game copying the last picture into the buffer it shows, and the
+  motion blur's history kept a copy of its own: two of the whole picture. Now its texture itself is shown and kept
+  (`sharePicture`), and the frame goes on in another one, when the first thing drawn there covers it (the sky does). The
+  rows below the 448 shown are carried over: the reflection map's filter reaches into them. Not with MSAA, whose copy is
+  a draw half a PS2 pixel off.
+- **Unread draws [128]**: at the end of a frame VCS draws its reflection map a second time, and then uploads something
+  else into that memory: that copy and what the bloom and the trails left there are never read (`droppedUnread`).
 
 **The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
-with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, west,
-pause menu, driving; 1x - 4x).
+with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, fog,
+west, pause menu, driving by day and night, the loading screens between; 1x - 4x, Match window, 4:3, 16:9 and 16:10, MSAA
+2x and 4x).
 
-With **anisotropic filtering** on an M1 the old renderer already differs from itself: drawn twice from the same input, a
-few to ~130 of 3.5 million pixels, at the edges of triangles, by at most 25 of 255. There is no "same picture" to compare
-with, so `--again` draws three and counts how often each is the odd one out. No other filter setting does this.
+- MSAA shades pixels whose centre is outside the triangle, with colours and fog a little past the corners': `ps_fast` may
+  not take them to be within 0..255 there.
+- An M1 skips hidden pixels only for draws that can't discard any, and then shades some at the edges of triangles
+  differently with MSAA or anisotropic filtering: with those `ps_fast` keeps the alpha test on Metal, as `ps_main` has it.
+- With **anisotropic filtering** the M1 differs from itself with the old renderer too: drawn twice from the same input, a
+  few to ~20 of 3.5 million pixels a picture, at the edges of triangles. There is no "same picture" to compare with, so
+  `--again` draws three and counts how often each is the odd one out: the new one no more than the old ones in the city,
+  the west and driving by day, 4 pixels a picture in the rain and 12 driving at night. No other filter setting does this.
 
 ## Next
 

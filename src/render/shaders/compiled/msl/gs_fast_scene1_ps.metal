@@ -112,25 +112,25 @@ float4 over255(thread const float4& v)
 }
 
 static inline __attribute__((always_inline))
-PSOut _main(thread const VSOut& i, constant Draw& _68)
+PSOut _main(thread const VSOut& i, constant Draw& _62)
 {
     float4 vc = floor((i.col * 255.0) + float4(0.5));
     float4 c = vc;
     c = fast::clamp(c, float4(0.0), float4(255.0));
-    float f = fast::max(floor((i.fog * 255.0) + 0.5), _68.fastFog.w);
-    float4 _76 = c;
-    float3 _91 = floor((((_76.xyz - _68.fogColor.xyz) * f) + _68.fastFog.xyz) * 0.0039215688593685626983642578125);
-    c.x = _91.x;
-    c.y = _91.y;
-    c.z = _91.z;
-    float cf = (c.w * _68.fastBlend.x) + _68.fastBlend.y;
-    float4 param = float4(c.xyz * (_68.fastBlend.z + (cf * _68.fastBlend.w)), c.w);
+    float f = (_62.fastFog.w != 0.0) ? floor((i.fog * 255.0) + 0.5) : 255.0;
+    float4 _77 = c;
+    float3 _92 = floor((((_77.xyz - _62.fogColor.xyz) * f) + _62.fastFog.xyz) * 0.0039215688593685626983642578125);
+    c.x = _92.x;
+    c.y = _92.y;
+    c.z = _92.z;
+    float cf = (c.w * _62.fastBlend.x) + _62.fastBlend.y;
+    float4 param = float4(c.xyz * (_62.fastBlend.z + (cf * _62.fastBlend.w)), c.w);
     PSOut o;
     o.color = over255(param);
     return o;
 }
 
-fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _68 [[buffer(0)]], float4 gl_FragCoord [[position]])
+fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _62 [[buffer(0)]], float4 gl_FragCoord [[position]])
 {
     vcs_main_out out = {};
     spvUnsafeArray<float, 2> gl_ClipDistance = {};
@@ -147,7 +147,7 @@ fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _68 [
     i.clip.x = gl_ClipDistance[0];
     i.clip.y = gl_ClipDistance[1];
     VSOut param = i;
-    out._entryPointOutput_color = _main(param, _68).color;
+    out._entryPointOutput_color = _main(param, _62).color;
     float2 g_pixel;
     return out;
 }

@@ -1248,7 +1248,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `PS2X_HW_GATHER=0` / `verify` | bilinear game textures through four loads with the wrap per tap (before 2026-10-30) / both paths, a pixel whose texels differ drawn magenta |
 | `PS2X_GPU_TIMING=1` | GPU time per frame by marker (D3D11 timestamp queries; a marker per draw, named by kind, target and texture), every 5 s |
 | `PS2X_RHI_LOG_CREATES=1` | each texture of 256x256 or more as it is created (a target re-created every frame shows as a stream) |
-| `PS2X_HW_OPT=<mask>` | the renderer's optimisations (PERFORMANCE.md 33): 1 depth clears, 2 pass keeping, 4 target clears, 8 one pass for the screen, 16 `ps_fast`, 32 the reflection map's filter pass; unset = all, 0 = the renderer before 2026-12-26 |
+| `PS2X_HW_OPT=<mask>` | the renderer's optimisations (PERFORMANCE.md 33): 1 depth clears, 2 pass keeping, 4 target clears, 8 one pass for the screen, 16 `ps_fast`, 32 the reflection map's filter pass, 64 the finished picture shown and kept without a copy, 128 unread draws left out; unset = all, 0 = the renderer before 2026-12-26 |
 | `PS2X_HW_COMPARE=<n>`, `_TARGETS=1`, `_DUMP=<folder>`, `_AGAIN=1` | every frame drawn a second time with `PS2X_HW_OPT=0` and every n-th picture compared pixel by pixel (`[compare]` lines) / every render target / the pictures that differ / a third time, by the old renderer again (`tools/render_check.py` uses them) |
 | `PS2X_HW_RT_REUSE=0` | render targets re-created as before 2026-10-30: a new texture at every drop and growth, FBP 420 scaled by each draw's width |
 | `VCS_FPS=60` | 60 fps: the game's limiter waits one VBlank a frame instead of two (menu: Frame rate) |

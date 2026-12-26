@@ -150,12 +150,12 @@ PSOut _main(thread const VSOut& i, constant Draw& _78, texture2d<float> tex, sam
     c.w = (t.w * (_78.fastColour.z + (vc.w * _78.fastColour.w))) + (vc.w * _78.fastTest.w);
     c = floor(c);
     c = fast::clamp(c, float4(0.0), float4(255.0));
-    float f = fast::max(floor((i.fog * 255.0) + 0.5), _78.fastFog.w);
-    float4 _294 = c;
-    float3 _308 = floor((((_294.xyz - _78.fogColor.xyz) * f) + _78.fastFog.xyz) * 0.0039215688593685626983642578125);
-    c.x = _308.x;
-    c.y = _308.y;
-    c.z = _308.z;
+    float f = (_78.fastFog.w != 0.0) ? floor((i.fog * 255.0) + 0.5) : 255.0;
+    float4 _295 = c;
+    float3 _309 = floor((((_295.xyz - _78.fogColor.xyz) * f) + _78.fastFog.xyz) * 0.0039215688593685626983642578125);
+    c.x = _309.x;
+    c.y = _309.y;
+    c.z = _309.z;
     if (((c.w < _78.fastTest.x) || (c.w > _78.fastTest.y)) != (_78.fastTest.z != 0.0))
     {
         discard_fragment();
@@ -184,8 +184,8 @@ fragment vcs_main_out vcs_main(vcs_main_in in [[stage_in]], constant Draw& _78 [
     i.clip.x = gl_ClipDistance[0];
     i.clip.y = gl_ClipDistance[1];
     VSOut param = i;
-    PSOut _403 = _main(param, _78, tex, hwSampler);
-    out._entryPointOutput_color = _403.color;
+    PSOut _404 = _main(param, _78, tex, hwSampler);
+    out._entryPointOutput_color = _404.color;
     float2 g_pixel;
     return out;
 }

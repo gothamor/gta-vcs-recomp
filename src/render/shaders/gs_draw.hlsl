@@ -68,7 +68,7 @@ cbuffer Draw : register(b0)
     float4 fastRead;       // texel -> texture pixel: (texel + xy) * zw (render targets read per PS2 texel); mode 5: zw
                            //     1 / size; mode 6: xy 1 / target pixels per texel
     float4 fastColour;     // texture * (x + vertex * y) for the colour, (z + vertex * w) for the alpha
-    float4 fastFog;        // rgb: fog colour * 255 + 0.5; w: the least fog value (255: no fog)
+    float4 fastFog;        // rgb: fog colour * 255 + 0.5; w: 1 with fog
     float4 fastTest;       // x..y: the alphas that pass, z: 1 they fail instead; w: vertex alpha added (TCC 0)
     float4 fastBlend;      // C = alpha * x + y; the colour * (z + C * w)
 #endif
@@ -706,7 +706,7 @@ PSOut ps_fast(VSOut i)
     c = clamp(c, 0.0, 255.0); // a native draw's vertex colour comes from its shader
 #endif
 #if !SCREEN
-    const float f = max(floor(i.fog * 255.0 + 0.5), fastFog.w); // 255, no fog: the colour as it is
+    const float f = fastFog.w != 0.0 ? floor(i.fog * 255.0 + 0.5) : 255.0; // 255, no fog: the colour as it is
     c.rgb = floor(((c.rgb - fogColor.rgb) * f + fastFog.rgb) * (1.0 / 255.0));
 #endif
 #if ALPHA_TEST

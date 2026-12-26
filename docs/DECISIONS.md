@@ -1592,3 +1592,14 @@ multiples up to the monitor's resolution, and Match window.
   ceiling asked for.
 - Drawing above the monitor's resolution also smoothed edges (supersampling); MSAA is the option for that.
 - It applies live, and the Graphics page shows the size really drawn at (both the user's requests).
+
+## 2026-12-26 - Performance work keeps the picture (the user's decision; details Claude's)
+
+The user asked for high internal resolutions to run up to ten times faster, on every platform, with the game looking as it
+did with the old renderer.
+- "As it did" is taken literally: the same pixels, checked against the old renderer on the same input
+  (`tools/render_check.py`), which stays in the build behind `PS2X_HW_OPT=0`.
+- So left out, though faster: the bloom, the trails and the motion blur merged into one pass (the blend unit rounds between
+  them), hardware bilinear for the GS's (8 bits of weight instead of its own), half-size effect buffers.
+- MSAA keeps its half-pixel-off copy of the finished picture. It looks like an old mistake, but it is the picture.
+- The one exception is the chip's: anisotropic filtering on an M1 (PERFORMANCE.md 33).
