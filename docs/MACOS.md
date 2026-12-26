@@ -61,6 +61,10 @@ part of that check:
 - **Metal validation**: `MTL_DEBUG_LAYER=1` (add `MTL_DEBUG_LAYER_ERROR_MODE=nslog` to log instead of stopping).
   `PS2X_RHI_STATS=1` prints draws, passes, suspended passes and upload volume per frame every 5 s
   (`[rhi] metal per frame: ...`).
+- **Leaked objects**: `OBJC_DEBUG_MISSING_POOLS=YES` prints every object autoreleased on a thread without a pool. The
+  main loop and the worker threads have none, so code that calls Metal opens one (`Pool` in `rhi_metal.mm`): without it a
+  frame left ~25 objects behind until the game ended (fixed 2026-12-26). The ~5 a frame still listed are Apple's own
+  (QuartzCore and FramePacing on their dispatch threads).
 - **Crashes**: SIGSEGV / SIGBUS / SIGILL / SIGFPE print `[crash]` lines with each frame as `module+offset (symbol)` and
   an `atos -o <module> -l <load address> <addresses>` line that gives files and lines (`src/debug/crash.cpp`). Or
   `lldb -- build/vcs <iso>`.

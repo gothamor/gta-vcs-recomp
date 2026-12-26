@@ -1000,6 +1000,17 @@ M1 was measured. `PS2X_HW_OPT=<mask>` picks the parts (bits in brackets), 0 = th
   effects: whole screens that change no colour, with an alpha the next effect writes over before anything reads it
   (`invisible`). Full-screen effects have one colour on all their vertices: it is in the factors, not worked out per pixel.
 
+- **The backends** (`src/rhi`): every draw set all of its state again, mostly to what it was. D3D11 (`Bound`) and Metal
+  (`Encoded`) leave out what is bound already: under half of the D3D calls in a random-call test, 0.69 -> 0.24 ms of the
+  main thread per 1,400 draws on an M1. Metal and Vulkan sent a frame's drawing to the GPU together with the window's pass,
+  so all of it waited until the window had an image to give; it goes first now. Vulkan: a multisampled target rests as the
+  attachment it is (it turned into something to read around every pass and was never read), and two renderings into one
+  depth buffer have a barrier between them (nothing ordered them). Metal: the main loop has no autorelease pool, so ~25
+  objects a frame, render encoders among them, stayed until the game ended (`Pool`).
+  Checked on the Mac: the same random calls through the old and the new Metal backend give the same pixels, and through the
+  old and the new D3D11 backend, over a context that only records, the same state at every draw. **The D3D11 and Vulkan
+  changes have been compiled but not run on Windows or Linux yet**, and their gain isn't measured.
+
 **The picture is the same**: `tools/render_check.py` draws every frame twice from the same input, with this renderer and
 with the one before, and compares every render target pixel by pixel: 0 of them differ (city, night, beach, rain, fog,
 west, pause menu, driving by day and night, the loading screens between; 1x - 4x, Match window, 4:3, 16:9 and 16:10, MSAA

@@ -39,6 +39,10 @@
 #error "rhi_metal.mm is built with ARC (-fobjc-arc)"
 #endif
 
+// the runtime's own (what @autoreleasepool compiles to; clang's ARC specification), in no public header
+extern "C" void *objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void *pool);
+
 namespace rhi
 {
     namespace
@@ -153,6 +157,17 @@ namespace rhi
 
         NSString *nsString(const char *s) { return s ? [NSString stringWithUTF8String:s] : nil; }
 
+        // Metal hands many objects over autoreleased, and the main loop (C++) and the worker threads have no pool: without one
+        // they stayed until the thread ended, some 25 a frame. With this in a scope they go at its end.
+        struct Pool
+        {
+            void *const token = objc_autoreleasePoolPush();
+            Pool() = default;
+            Pool(const Pool &) = delete;
+            Pool &operator=(const Pool &) = delete;
+            ~Pool() { objc_autoreleasePoolPop(token); }
+        };
+
         class MetalDevice;
 
         class MtlTexture final : public Texture
@@ -202,7 +217,8 @@ namespace rhi
             struct Chunk
             {
                 id<MTLBuffer> buffer;
-                size_t used = 0;
+                uint8_t *contents = nullptr;
+                size_t length = 0, used = 0;
             };
             std::vector<Chunk> chunks;
             size_t current = 0;
@@ -290,6 +306,8 @@ namespace rhi
                     [m_cmd waitUntilCompleted];
                     m_cmd = nil;
                 }
+                if (m_frameOpen) // begun, never presented: no one else gives its turn back (quitting stood still here)
+                    dispatch_semaphore_signal(m_frameSemaphore);
                 // let the frames in flight finish
                 for (uint32_t i = 0; i < kFrames; ++i)
                     dispatch_semaphore_wait(m_frameSemaphore, DISPATCH_TIME_FOREVER);
@@ -319,6 +337,7 @@ namespace rhi
             // ---- resources ----------------------------------------------------------------------------------------
             std::unique_ptr<Texture> createTexture(const TextureDesc &desc, const void *data, uint32_t rowPitch) override
             {
+                const Pool pool;
                 auto t = std::make_unique<MtlTexture>(this, desc);
                 const uint32_t w = std::max(1u, desc.width), h = std::max(1u, desc.height);
                 const bool msaa = desc.samples > 1u;
@@ -377,6 +396,7 @@ namespace rhi
             void updateTexture(Texture &texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void *data,
                                uint32_t rowPitch) override
             {
+                const Pool pool;
                 auto &t = static_cast<MtlTexture &>(texture);
                 if (!width || !height)
                     return;
@@ -404,6 +424,7 @@ namespace rhi
             bool readTexture(Texture &texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height, void *out,
                              uint32_t rowPitch) override
             {
+                const Pool pool;
                 auto &t = static_cast<MtlTexture &>(texture);
                 if (!width || !height || t.desc().samples > 1u)
                     return false;
@@ -431,6 +452,7 @@ namespace rhi
             void copyTexture(Texture &dst, uint32_t dstX, uint32_t dstY, Texture &src, uint32_t srcX, uint32_t srcY, uint32_t width,
                              uint32_t height) override
             {
+                const Pool pool;
                 if (!width || !height)
                     return;
                 id<MTLBlitCommandEncoder> blit = blitEncoder();
@@ -447,6 +469,7 @@ namespace rhi
 
             void resolveTexture(Texture &dst, Texture &src) override
             {
+                const Pool pool;
                 auto &s = static_cast<MtlTexture &>(src);
                 auto &d = static_cast<MtlTexture &>(dst);
                 if (s.desc().samples <= 1u || [s.texture sampleCount] <= 1u)
@@ -478,6 +501,7 @@ namespace rhi
 
             void generateMips(Texture &texture) override
             {
+                const Pool pool;
                 auto &t = static_cast<MtlTexture &>(texture);
                 if ([t.texture mipmapLevelCount] > 1u)
                     [blitEncoder() generateMipmapsForTexture:t.texture];
@@ -487,6 +511,7 @@ namespace rhi
 
             std::unique_ptr<Texture> createTextureLevels(const TextureDesc &desc, const void *const *levels, uint32_t levelCount) override
             {
+                const Pool pool;
                 TextureDesc sized = desc;
                 sized.width = std::max(1u, desc.width);
                 sized.height = std::max(1u, desc.height);
@@ -514,6 +539,7 @@ namespace rhi
 
             std::unique_ptr<Buffer> createBuffer(const BufferDesc &desc, const void *data) override
             {
+                const Pool pool;
                 auto b = std::make_unique<MtlBuffer>(this, desc);
                 const size_t size = std::max<size_t>(desc.size, 16u);
                 if (desc.dynamic)
@@ -547,6 +573,7 @@ namespace rhi
                     return;
                 }
                 // a static buffer: in command order (D3D's UpdateSubresource)
+                const Pool pool;
                 id<MTLBuffer> src;
                 size_t offset;
                 std::memcpy(ringAlloc(size, src, offset), data, size);
@@ -556,6 +583,7 @@ namespace rhi
 
             std::unique_ptr<Sampler> createSampler(const SamplerDesc &desc) override
             {
+                const Pool pool;
                 auto s = std::make_unique<MtlSampler>();
                 MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
                 const bool linear = desc.filter == Filter::Linear;
@@ -606,6 +634,7 @@ namespace rhi
 
             std::unique_ptr<Pipeline> createPipeline(const PipelineDesc &desc) override
             {
+                const Pool pool;
                 auto p = std::make_unique<MtlPipeline>(this);
                 p->desc = desc;
                 p->vs = function(desc.vertex, desc.name);
@@ -698,6 +727,7 @@ namespace rhi
             // ---- drawing ------------------------------------------------------------------------------------------
             void beginPass(const PassDesc &pass) override
             {
+                const Pool pool;
                 if (m_inPass)
                     endPass();
                 ensureCommandBuffer();
@@ -719,7 +749,12 @@ namespace rhi
                     else if (m_layer)
                     {
                         if (!m_drawable)
+                        {
+                            // the frame so far starts on the GPU now, not when the window has a picture to give: that can take
+                            // until the next refresh, with the GPU idle
+                            sendSoFar();
                             m_drawable = [m_layer nextDrawable];
+                        }
                         if (!m_drawable)
                             m_passSkip = true; // occluded or minimised: nothing to draw into this frame
                         else
@@ -790,13 +825,19 @@ namespace rhi
 
             void setPipeline(Pipeline &pipeline) override
             {
-                m_pipeline = &static_cast<MtlPipeline &>(pipeline);
+                MtlPipeline *p = &static_cast<MtlPipeline &>(pipeline);
+                if (p == m_pipeline) // bound already, or about to be (m_pipelineDirty); the same below
+                    return;
+                m_pipeline = p;
                 m_pipelineDirty = true;
             }
 
             void setVertexBuffer(Buffer &buffer, uint32_t offset) override
             {
-                m_vertexBuffer = &static_cast<MtlBuffer &>(buffer);
+                MtlBuffer *b = &static_cast<MtlBuffer &>(buffer);
+                if (b == m_vertexBuffer && offset == m_vertexOffset)
+                    return;
+                m_vertexBuffer = b;
                 m_vertexOffset = offset;
                 m_vertexDirty = true;
             }
@@ -811,8 +852,13 @@ namespace rhi
             {
                 if (slot >= kTextureSlots)
                     return;
-                m_textures[slot].texture = texture ? static_cast<MtlTexture *>(texture)->texture : nil;
-                m_textures[slot].sampler = sampler ? static_cast<MtlSampler *>(sampler)->state : nil;
+                BoundTexture &bound = m_textures[slot];
+                __unsafe_unretained id<MTLTexture> t = texture ? static_cast<MtlTexture *>(texture)->texture : nil;
+                __unsafe_unretained id<MTLSamplerState> s = sampler ? static_cast<MtlSampler *>(sampler)->state : nil;
+                if (t == bound.texture && s == bound.sampler)
+                    return;
+                bound.texture = t;
+                bound.sampler = s;
                 m_texturesDirty |= 1u << slot;
             }
 
@@ -820,7 +866,10 @@ namespace rhi
             {
                 if (slot >= kUniformSlots)
                     return;
-                m_constants[slot] = &static_cast<MtlBuffer &>(buffer);
+                MtlBuffer *b = &static_cast<MtlBuffer &>(buffer);
+                if (b == m_constants[slot])
+                    return;
+                m_constants[slot] = b;
                 m_constantsDirty |= 1u << slot;
             }
 
@@ -881,6 +930,7 @@ namespace rhi
 
             void resize(uint32_t width, uint32_t height) override
             {
+                const Pool pool;
                 if (!width || !height || (width == m_width && height == m_height))
                     return;
                 m_width = width;
@@ -893,6 +943,7 @@ namespace rhi
 
             void present(PresentMode mode) override
             {
+                const Pool pool;
                 if (m_inPass)
                     endPass();
                 ensureCommandBuffer();
@@ -953,6 +1004,20 @@ namespace rhi
                 id<MTLSamplerState> sampler = nil;
             };
 
+            // What the encoder has (prepareDraw): a message that changes nothing is left out, a buffer bound at another place
+            // only moves. A new encoder has nothing
+            struct Encoded
+            {
+                id<MTLRenderPipelineState> pipeline = nil;
+                id<MTLDepthStencilState> depth = nil;
+                int depthClip = -1;
+                id<MTLBuffer> vertices = nil;
+                std::array<id<MTLBuffer>, kUniformSlots> constants{};
+                size_t verticesAt = 0;
+                std::array<size_t, kUniformSlots> constantsAt{};
+                std::array<BoundTexture, kTextureSlots> textures{};
+            };
+
             void makeOffscreenBack()
             {
                 MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -969,6 +1034,7 @@ namespace rhi
             {
                 if (m_cmd)
                     return;
+                const Pool pool;
                 if (!m_frameOpen)
                 {
                     // at most kFrames frames in flight: the ring of the frame kFrames ago is free once it has passed
@@ -1012,21 +1078,26 @@ namespace rhi
                 return m_blit;
             }
 
-            // everything encoded so far, run to the end (readbacks); the frame goes on in a new command buffer
-            void flushAndWait()
+            // everything encoded so far, to the GPU; the frame goes on in a new command buffer
+            id<MTLCommandBuffer> sendSoFar()
             {
-                if (!m_cmd)
-                    return;
+                id<MTLCommandBuffer> sent = m_cmd;
+                if (!sent)
+                    return nil;
                 endEncoders();
                 noteGpuTime(false);
-                [m_cmd commit];
-                [m_cmd waitUntilCompleted];
+                [sent commit];
                 m_cmd = nil;
                 ensureCommandBuffer();
+                return sent;
             }
+
+            // ... run to the end (readbacks)
+            void flushAndWait() { [sendSoFar() waitUntilCompleted]; }
 
             void clearNew(MtlTexture &t)
             {
+                const Pool pool;
                 ensureCommandBuffer();
                 endEncoders();
                 if (m_inPass && m_passStarted)
@@ -1056,6 +1127,7 @@ namespace rhi
                     return true;
                 if (!m_inPass || m_passSkip || (!m_passColor && !m_passDepth))
                     return false;
+                const Pool pool;
                 ensureCommandBuffer();
                 if (m_blit)
                 {
@@ -1085,6 +1157,7 @@ namespace rhi
                     m_enc.label = nsString(m_pass.name);
                 m_passStarted = true;
                 // a new encoder has no state
+                m_encoded = Encoded();
                 m_pipelineDirty = m_viewportDirty = m_scissorDirty = m_blendDirty = m_vertexDirty = true;
                 m_constantsDirty = (1u << kUniformSlots) - 1u;
                 m_texturesDirty = (1u << kTextureSlots) - 1u;
@@ -1100,10 +1173,23 @@ namespace rhi
                     id<MTLRenderPipelineState> state = variant(*m_pipeline, m_passColorFormat, m_passDepthFormat, m_passSamples);
                     if (!state)
                         return false;
-                    [m_enc setRenderPipelineState:state];
-                    [m_enc setDepthStencilState:depthState(m_pipeline->desc.depth, m_passDepth != nil)];
-                    [m_enc setDepthClipMode:m_pipeline->desc.depthClip ? MTLDepthClipModeClip : MTLDepthClipModeClamp];
-                    [m_enc setCullMode:MTLCullModeNone];
+                    if (state != m_encoded.pipeline)
+                    {
+                        [m_enc setRenderPipelineState:state];
+                        m_encoded.pipeline = state;
+                    }
+                    id<MTLDepthStencilState> depth = depthState(m_pipeline->desc.depth, m_passDepth != nil);
+                    if (depth != m_encoded.depth)
+                    {
+                        [m_enc setDepthStencilState:depth];
+                        m_encoded.depth = depth;
+                    }
+                    const int clip = m_pipeline->desc.depthClip ? 1 : 0;
+                    if (clip != m_encoded.depthClip) // a new encoder culls nothing, as wanted
+                    {
+                        [m_enc setDepthClipMode:clip ? MTLDepthClipModeClip : MTLDepthClipModeClamp];
+                        m_encoded.depthClip = clip;
+                    }
                     m_pipelineDirty = false;
                 }
                 if (m_viewportDirty)
@@ -1128,7 +1214,15 @@ namespace rhi
                         id<MTLBuffer> buf;
                         size_t offset;
                         resolveBuffer(*m_vertexBuffer, buf, offset);
-                        [m_enc setVertexBuffer:buf offset:offset + m_vertexOffset atIndex:kVertexBufferIndex];
+                        offset += m_vertexOffset;
+                        if (buf != m_encoded.vertices)
+                        {
+                            [m_enc setVertexBuffer:buf offset:offset atIndex:kVertexBufferIndex];
+                            m_encoded.vertices = buf;
+                        }
+                        else if (offset != m_encoded.verticesAt)
+                            [m_enc setVertexBufferOffset:offset atIndex:kVertexBufferIndex];
+                        m_encoded.verticesAt = offset;
                     }
                     m_vertexDirty = false;
                 }
@@ -1140,8 +1234,18 @@ namespace rhi
                     size_t offset = 0;
                     if (m_constants[slot])
                         resolveBuffer(*m_constants[slot], buf, offset);
-                    [m_enc setVertexBuffer:buf offset:offset atIndex:slot];
-                    [m_enc setFragmentBuffer:buf offset:offset atIndex:slot];
+                    if (buf != m_encoded.constants[slot])
+                    {
+                        [m_enc setVertexBuffer:buf offset:offset atIndex:slot];
+                        [m_enc setFragmentBuffer:buf offset:offset atIndex:slot];
+                        m_encoded.constants[slot] = buf;
+                    }
+                    else if (offset != m_encoded.constantsAt[slot])
+                    {
+                        [m_enc setVertexBufferOffset:offset atIndex:slot];
+                        [m_enc setFragmentBufferOffset:offset atIndex:slot];
+                    }
+                    m_encoded.constantsAt[slot] = offset;
                 }
                 m_constantsDirty = 0;
                 for (uint32_t slot = 0; m_texturesDirty && slot < kTextureSlots; ++slot)
@@ -1151,8 +1255,17 @@ namespace rhi
                     id<MTLTexture> t = m_textures[slot].texture;
                     if (!t || t == m_passColor || t == m_passDepth) // D3D unbinds a texture that is the target: zeros
                         t = m_dummyTexture;
-                    [m_enc setFragmentTexture:t atIndex:slot];
-                    [m_enc setFragmentSamplerState:m_textures[slot].sampler ? m_textures[slot].sampler : m_defaultSampler atIndex:slot];
+                    if (t != m_encoded.textures[slot].texture)
+                    {
+                        [m_enc setFragmentTexture:t atIndex:slot];
+                        m_encoded.textures[slot].texture = t;
+                    }
+                    id<MTLSamplerState> s = m_textures[slot].sampler ? m_textures[slot].sampler : m_defaultSampler;
+                    if (s != m_encoded.textures[slot].sampler)
+                    {
+                        [m_enc setFragmentSamplerState:s atIndex:slot];
+                        m_encoded.textures[slot].sampler = s;
+                    }
                 }
                 m_texturesDirty = 0;
                 return true;
@@ -1167,24 +1280,26 @@ namespace rhi
                 {
                     Ring::Chunk &c = ring.chunks[ring.current];
                     const size_t at = (c.used + kRingAlign - 1u) & ~(kRingAlign - 1u);
-                    if (at + size <= [c.buffer length])
+                    if (at + size <= c.length)
                     {
                         c.used = at + size;
                         buffer = c.buffer;
                         offset = at;
-                        return static_cast<uint8_t *>([c.buffer contents]) + at;
+                        return c.contents + at;
                     }
                     ++ring.current;
                 }
                 Ring::Chunk c;
-                c.buffer = [m_device newBufferWithLength:std::max(kRingChunk, size) options:MTLResourceStorageModeShared];
+                c.length = std::max(kRingChunk, size);
+                c.buffer = [m_device newBufferWithLength:c.length options:MTLResourceStorageModeShared];
                 c.buffer.label = @"upload ring";
+                c.contents = static_cast<uint8_t *>([c.buffer contents]);
                 c.used = size;
                 ring.chunks.push_back(c);
                 ring.current = ring.chunks.size() - 1u;
                 buffer = c.buffer;
                 offset = 0;
-                return static_cast<uint8_t *>([c.buffer contents]);
+                return c.contents;
             }
 
             void placeBuffer(MtlBuffer &b, size_t size)
@@ -1549,6 +1664,7 @@ namespace rhi
             float m_blendConstant[4] = {};
             bool m_pipelineDirty = true, m_viewportDirty = true, m_scissorDirty = true, m_blendDirty = true, m_vertexDirty = true;
             uint32_t m_constantsDirty = 0, m_texturesDirty = 0;
+            Encoded m_encoded;
 
             // PS2X_RHI_STATS
             uint64_t m_drawsThisFrame = 0, m_suspendsThisFrame = 0, m_passesThisFrame = 0;

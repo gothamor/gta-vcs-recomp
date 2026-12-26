@@ -354,6 +354,7 @@ namespace rhi
             uint32_t mips = 1;
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;  // now (every level)
             VkImageLayout resting = VK_IMAGE_LAYOUT_UNDEFINED; // between operations, outside a pass that targets it
+            bool drawn = false; // by a rendering since its last barrier (startRendering)
         };
 
         class VkBuf final : public Buffer
@@ -628,7 +629,9 @@ namespace rhi
                 const bool depth = desc.format == Format::D32F;
                 t->aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
                 VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-                const bool sampled = (desc.usage & UsageSampled) || t->mips > 1;
+                // a multisampled target is resolved, never sampled (prepareDraw): it rests as the attachment it is, instead of
+                // turning into something to read and back around every pass (AMD decompresses it for that)
+                const bool sampled = ((desc.usage & UsageSampled) && !msaa) || t->mips > 1;
                 if (sampled)
                     usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
                 if (desc.usage & UsageRenderTarget)
@@ -1792,6 +1795,7 @@ namespace rhi
                     return true;
                 if (m_imageIndex != kNoImage)
                     return true;
+                bool sent = false; // the frame so far, to the GPU
                 for (int attempt = 0; attempt < 2; ++attempt)
                 {
                     if (m_swapchainDirty || !m_swapchain)
@@ -1800,6 +1804,7 @@ namespace rhi
                         submit(false, VK_NULL_HANDLE);
                         vkDeviceWaitIdle(m_core->device);
                         beginCommands();
+                        sent = true;
                         std::string error;
                         m_swapchainDirty = false;
                         if (!createSwapchain(error))
@@ -1809,6 +1814,14 @@ namespace rhi
                         }
                         if (!m_swapchain)
                             return false; // minimised
+                    }
+                    // the frame so far starts on the GPU now, not when the presentation engine has an image to give: in one
+                    // submit with the window's pass all its drawing waited for that image (submit's semaphore)
+                    if (!sent)
+                    {
+                        submit(false, VK_NULL_HANDLE);
+                        beginCommands();
+                        sent = true;
                     }
                     const auto t0 = std::chrono::steady_clock::now();
                     const VkResult r = vkAcquireNextImageKHR(m_core->device, m_swapchain, UINT64_MAX, frame().acquired, VK_NULL_HANDLE,
@@ -2067,11 +2080,21 @@ namespace rhi
                     depth.clearValue.depthStencil = {m_pass.clearDepthValue, 0};
                     ri.pDepthAttachment = &depth;
                 }
-                // targets an operation inside the pass moved: back into their attachment layouts
-                if (m_passColor)
-                    barrier(m_cmd, *m_passColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-                if (m_passDepth)
-                    barrier(m_cmd, *m_passDepth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+                // targets an operation inside the pass moved: back into their attachment layouts. Ones that stayed (a depth
+                // buffer rests in its): after what the last rendering wrote - nothing else orders one rendering after another
+                auto attach = [this](VkTexture *t, VkImageLayout layout) {
+                    if (!t)
+                        return;
+                    if (t->layout == layout && t->drawn)
+                    {
+                        imageBarrier(m_cmd, t->image, t->aspect, 0, t->mips, layout, layout);
+                        t->drawn = false;
+                    }
+                    barrier(m_cmd, *t, layout);
+                    t->drawn = true;
+                };
+                attach(m_passColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                attach(m_passDepth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
                 vkCmdBeginRendering(m_cmd, &ri);
                 m_rendering = true;
                 m_passStarted = true;
@@ -2721,6 +2744,7 @@ namespace rhi
                     return;
                 imageBarrier(cmd, t.image, t.aspect, 0, t.mips, t.layout, to);
                 t.layout = to;
+                t.drawn = false;
             }
 
             void levelBarrier(VkCommandBuffer cmd, VkTexture &t, uint32_t level, VkImageLayout from, VkImageLayout to)

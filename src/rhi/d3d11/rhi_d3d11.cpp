@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -711,8 +712,9 @@ namespace rhi
                 }
                 ID3D11DepthStencilView *dsv = pass.depth ? static_cast<D3DTexture &>(*pass.depth).dsv.Get() : nullptr;
                 // a target may still be bound as a shader input from an earlier pass
-                ID3D11ShaderResourceView *none[8] = {};
-                m_context->PSSetShaderResources(0, 8, none);
+                ID3D11ShaderResourceView *none[kSlots] = {};
+                m_context->PSSetShaderResources(0, kSlots, none);
+                std::fill(std::begin(m_bound.textures), std::end(m_bound.textures), nullptr);
                 m_context->OMSetRenderTargets(rtv ? 1u : 0u, rtv ? &rtv : nullptr, dsv);
                 if (pass.clearColor && rtv)
                     m_context->ClearRenderTargetView(rtv, pass.clearRgba);
@@ -741,12 +743,16 @@ namespace rhi
             void setScissor(int x, int y, int width, int height) override
             {
                 const D3D11_RECT r{x, y, x + width, y + height};
+                if (std::memcmp(&m_bound.scissor, &r, sizeof(r)) == 0)
+                    return;
+                m_bound.scissor = r;
                 m_context->RSSetScissorRects(1, &r);
             }
 
             void setBlendConstant(const float rgba[4]) override
             {
                 std::memcpy(m_blendConstant, rgba, sizeof(m_blendConstant));
+                m_bound.blend = unknown(); // the factor goes with the blend state
                 if (m_pipeline)
                     m_context->OMSetBlendState(m_pipeline->blend.Get(), m_blendConstant, 0xFFFFFFFFu);
             }
@@ -755,20 +761,36 @@ namespace rhi
             {
                 auto &p = static_cast<D3DPipeline &>(pipeline);
                 m_pipeline = &p;
-                m_context->IASetInputLayout(p.layout.Get());
-                m_context->IASetPrimitiveTopology(p.topology);
-                m_context->VSSetShader(p.vs.Get(), nullptr, 0);
-                m_context->PSSetShader(p.ps.Get(), nullptr, 0);
-                m_context->GSSetShader(nullptr, nullptr, 0);
-                m_context->OMSetBlendState(p.blend.Get(), m_blendConstant, 0xFFFFFFFFu);
-                m_context->OMSetDepthStencilState(p.depth.Get(), 0);
-                m_context->RSSetState(p.raster.Get());
+                if (m_bound.vs == unknown())
+                    m_context->GSSetShader(nullptr, nullptr, 0); // nothing here ever sets one
+                if (changed(m_bound.layout, p.layout.Get()))
+                    m_context->IASetInputLayout(p.layout.Get());
+                if (m_bound.topology != static_cast<int>(p.topology))
+                {
+                    m_bound.topology = static_cast<int>(p.topology);
+                    m_context->IASetPrimitiveTopology(p.topology);
+                }
+                if (changed(m_bound.vs, p.vs.Get()))
+                    m_context->VSSetShader(p.vs.Get(), nullptr, 0);
+                if (changed(m_bound.ps, p.ps.Get()))
+                    m_context->PSSetShader(p.ps.Get(), nullptr, 0);
+                if (changed(m_bound.blend, p.blend.Get()))
+                    m_context->OMSetBlendState(p.blend.Get(), m_blendConstant, 0xFFFFFFFFu);
+                if (changed(m_bound.depth, p.depth.Get()))
+                    m_context->OMSetDepthStencilState(p.depth.Get(), 0);
+                if (changed(m_bound.raster, p.raster.Get()))
+                    m_context->RSSetState(p.raster.Get());
             }
 
             void setVertexBuffer(Buffer &buffer, uint32_t offset) override
             {
                 ID3D11Buffer *b = static_cast<D3DBuffer &>(buffer).buffer.Get();
                 const UINT stride = m_pipeline ? m_pipeline->stride : 0u;
+                if (b == m_bound.vertices && stride == m_bound.stride && offset == m_bound.offset)
+                    return;
+                m_bound.vertices = b;
+                m_bound.stride = stride;
+                m_bound.offset = offset;
                 m_context->IASetVertexBuffers(0, 1, &b, &stride, &offset);
             }
 
@@ -782,13 +804,17 @@ namespace rhi
             {
                 ID3D11ShaderResourceView *srv = texture ? static_cast<D3DTexture *>(texture)->srv.Get() : nullptr;
                 ID3D11SamplerState *s = sampler ? static_cast<D3DSampler *>(sampler)->state.Get() : nullptr;
-                m_context->PSSetShaderResources(slot, 1, &srv);
-                m_context->PSSetSamplers(slot, 1, &s);
+                if (slot >= kSlots || changed(m_bound.textures[slot], srv))
+                    m_context->PSSetShaderResources(slot, 1, &srv);
+                if (slot >= kSlots || changed(m_bound.samplers[slot], s))
+                    m_context->PSSetSamplers(slot, 1, &s);
             }
 
             void setConstants(uint32_t slot, Buffer &buffer) override
             {
                 ID3D11Buffer *b = static_cast<D3DBuffer &>(buffer).buffer.Get();
+                if (slot < kSlots && !changed(m_bound.constants[slot], b))
+                    return;
                 m_context->VSSetConstantBuffers(slot, 1, &b);
                 m_context->PSSetConstantBuffers(slot, 1, &b);
             }
@@ -851,7 +877,7 @@ namespace rhi
                     std::fprintf(stderr, "[rhi] graphics device lost (0x%08X, reason 0x%08X)\n", static_cast<unsigned>(hr),
                                  static_cast<unsigned>(m_device->GetDeviceRemovedReason()));
                 }
-                m_pipeline = nullptr; // flip model unbinds the back buffer; state is set again next frame
+                forget(); // flip model unbinds the back buffer; state is set again next frame
                 if (gpuTiming())
                     m_timer.endFrame(*this);
                 drainDebugMessages();
@@ -901,7 +927,7 @@ namespace rhi
             {
                 if (m_ui && imDrawData)
                     ImGui_ImplDX11_RenderDrawData(static_cast<ImDrawData *>(imDrawData));
-                m_pipeline = nullptr; // the backend changed the state
+                forget(); // the backend changed the state
             }
 
             void uiShutdown() override
@@ -912,6 +938,40 @@ namespace rhi
             }
 
         private:
+            // What the context has. Every call costs time in the runtime and the driver, also one that changes nothing, and a
+            // frame's ~1,400 draws set all of it each, mostly to what it was. The context holds what is bound to it, so an
+            // address here can't be another object's by now. A texture bound while it is the pass's target is refused (null):
+            // the same again until the next pass, which unbinds all
+            static constexpr uint32_t kSlots = 8;
+            static const void *unknown() { return reinterpret_cast<const void *>(~uintptr_t(0)); }
+            struct Bound
+            {
+                const void *layout = unknown(), *vs = unknown(), *ps = unknown(), *blend = unknown(), *depth = unknown(), *raster = unknown();
+                const void *vertices = unknown();
+                const void *textures[kSlots], *samplers[kSlots], *constants[kSlots];
+                D3D11_RECT scissor{LONG_MIN, LONG_MIN, LONG_MIN, LONG_MIN};
+                UINT stride = 0, offset = 0;
+                int topology = -1;
+                Bound()
+                {
+                    for (uint32_t i = 0; i < kSlots; ++i)
+                        textures[i] = samplers[i] = constants[i] = unknown();
+                }
+            };
+            Bound m_bound;
+            static bool changed(const void *&bound, const void *now)
+            {
+                if (bound == now)
+                    return false;
+                bound = now;
+                return true;
+            }
+            void forget()
+            {
+                m_pipeline = nullptr;
+                m_bound = Bound();
+            }
+
             // PS2X_GPU_TIMING=1: GPU time between each pushMarker / popMarker pair (timestamp queries), summed per marker
             // name and reported every 5 s as ms per frame - which passes a frame's GPU time goes to. A marker's time
             // includes the markers inside it.
