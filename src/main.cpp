@@ -338,20 +338,39 @@ namespace
         return packResolution(w, h);
     }
 
-    // The sizes to choose from, smallest first: the PS2's, the ones the monitor reports and the usual ones (some systems
-    // report only the monitor's own), none larger than the monitor, whose own is the last.
+    // macOS: half the monitor's width and height, marked as recommended in the list (the user's choice: a Mac's screen has
+    // more pixels than its GPU draws well; each of the picture's then covers 2x2 of them). None (0 x 0) elsewhere, or
+    // where half is under 720 lines (a 1080p monitor on a Mac).
+    platform::Resolution recommendedResolution()
+    {
+#if defined(__APPLE__)
+        const platform::Resolution own = platform::displayResolution();
+        if (own.height / 2 >= 720)
+            return {own.width / 2, own.height / 2};
+#endif
+        return {};
+    }
+
+    // The sizes to choose from, smallest first: the PS2's, then the ones the monitor reports and the usual ones (some
+    // systems report only the monitor's own) of the monitor's shape (within 3%: 1366x768 is 16:9), none larger than the
+    // monitor, whose own is the last.
     std::vector<platform::Resolution> resolutions()
     {
         static constexpr platform::Resolution kUsual[] = {
-            {800, 600},   {1024, 768},  {1280, 720},  {1280, 800},  {1366, 768},  {1440, 900},  {1600, 900},
-            {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {2560, 1600}, {3440, 1440},
-            {3840, 1080}, {3840, 1600}, {3840, 2160}, {5120, 1440}, {5120, 2160}, {5120, 2880}, {7680, 4320}};
+            {1280, 720},  {1366, 768},  {1600, 900},  {1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}, {5120, 2880}, {7680, 4320}, // 16:9
+            {1280, 800},  {1440, 900},  {1680, 1050}, {1920, 1200}, {2560, 1600}, {2880, 1800}, {3840, 2400},                             // 16:10
+            {1720, 720},  {2560, 1080}, {3440, 1440}, {3840, 1600}, {5120, 2160},                                                         // 21:9
+            {2560, 720},  {3840, 1080}, {5120, 1440},                                                                                     // 32:9
+            {1080, 720},  {1440, 960},  {1920, 1280}, {2160, 1440}, {2256, 1504}, {3000, 2000},                                           // 3:2
+            {800, 600},   {1024, 768},  {1280, 960},  {1600, 1200}, {2048, 1536}, {1280, 1024}};                                          // 4:3, 5:4
         const platform::Resolution own = platform::displayResolution();
         std::vector<platform::Resolution> out = platform::displayModes();
         out.insert(out.end(), std::begin(kUsual), std::end(kUsual));
         out.push_back(own);
+        out.push_back(recommendedResolution());
         std::erase_if(out, [&](const platform::Resolution &r) {
             return r.width < 640 || r.height < 448 || (own.width > 0 && (r.width > own.width || r.height > own.height)) ||
+                   (own.width > 0 && std::fabs(static_cast<float>(r.width) * own.height / (static_cast<float>(r.height) * own.width) - 1.0f) >= 0.03f) ||
                    parseResolution(printResolution(packResolution(r.width, r.height))) < 0;
         });
         out.push_back({640, 448});
@@ -365,30 +384,29 @@ namespace
     {
         const platform::Resolution own = platform::displayResolution();
         const int monitor = packResolution(own.width, own.height), current = settings::value("display.resolution");
+        const platform::Resolution half = recommendedResolution();
+        const int recommended = packResolution(half.width, half.height);
         std::vector<settings::Choice> out;
         for (const platform::Resolution &r : resolutions())
         {
             const int v = packResolution(r.width, r.height);
-            out.push_back({printResolution(v) + (v == kOriginalResolution ? " (original)" : v == monitor ? " (monitor)" : ""), v});
+            const char *note = v == kOriginalResolution ? " (original)" : v == monitor ? " (monitor)" : v == recommended ? " (recommended)" : "";
+            out.push_back({printResolution(v) + note, v});
         }
-        // one chosen on a larger monitor, or typed into vcs.ini: listed too
+        // one chosen on another monitor, or typed into vcs.ini: listed too
         if (std::none_of(out.begin(), out.end(), [&](const settings::Choice &c) { return c.value == current; }))
             out.push_back({printResolution(current), current});
         return out;
     }
 
-    // The resolution of the monitor's shape whose picture, at the aspect ratio in use, has the number of lines closest to
+    // The listed resolution whose picture, at the aspect ratio in use, has the number of lines closest to
     // `lines`: the monitor's own when that is as many as it has or more.
     int resolutionForLines(int lines)
     {
-        const platform::Resolution own = platform::displayResolution();
         const float aspect = aspectFor(settings::value("display.aspect"));
         int best = kOriginalResolution, bestOff = std::abs(448 - lines); // (the original has its 448 lines at any aspect)
         for (const platform::Resolution &r : resolutions())
         {
-            const float shape = static_cast<float>(r.width) / r.height;
-            if (own.height > 0 && std::fabs(shape * own.height / own.width - 1.0f) >= 0.03f)
-                continue;
             const int off = std::abs(static_cast<int>(std::lround(std::min<float>(r.height, r.width / aspect))) - lines);
             if (off < bestOff)
             {

@@ -95,6 +95,14 @@ class Check:
             self.ok("the list goes from the original to the monitor's own", labels[0] == ORIGINAL + " (original)" and
                     labels[-1].endswith("(monitor)") and sizes == sorted(set(sizes)) and
                     all(w <= own[0] and h <= own[1] for w, h in sizes), ", ".join(labels))
+            self.ok("only the monitor's shape, but for the original",
+                    all(abs(w * own[1] / (h * own[0]) - 1) < 0.03 for w, h in sizes[1:]))
+            self.setting(g, "700x700")
+            self.ok("a size typed by hand is listed while it is chosen", "700x700" in g.cmd("choices display.resolution").split("|"))
+            half = (own[0] // 2, own[1] // 2)
+            want = ["%dx%d (recommended)" % half] if sys.platform == "darwin" and half[1] >= 720 else []
+            marked = [label for label in labels if "recommended" in label]
+            self.ok("macOS: half the monitor's is recommended (elsewhere none)", marked == want, str(marked))
             for value, aspect, want in (("1280x720", 169, (1280, 720)), ("1920x1080", 43, (1440, 1080)),
                                         ("2560x1600", 169, (2560, 1440)), ("800x600", 169, (800, 450))):
                 g.cmd("setting display.aspect %d" % aspect)
@@ -109,7 +117,7 @@ class Check:
             for bad in ("0x0", "99999x99999", "2", "wide"):
                 r = self.setting(g, bad)
                 self.ok("%s refused" % bad, r.startswith("error") and self.setting(g) == ORIGINAL, r)
-            self.setting(g, "1920x1080")
+            self.setting(g, (marked or ["1920x1080"])[0].split(" ")[0])
             g.cmd("menu Graphics")
             time.sleep(1.0)
             g.cmd("screenshot " + os.path.join(self.out, "menu.png"))

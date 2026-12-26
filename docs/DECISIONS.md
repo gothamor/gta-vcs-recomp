@@ -1590,6 +1590,9 @@ their monitor's own. Graphics > Internal resolution became **Resolution** (`disp
 - It sets the size the picture is drawn at, not the monitor's mode (borderless full screen: 2026-10-27) nor the
   window's size: the window keeps the place and size the player gave it, and the picture is scaled to it.
 - It applies live; the multiple needed a restart.
+- Only sizes of the monitor's own shape are listed, plus 640x448, on every system (the user's decision).
+- On macOS half the monitor's resolution is marked "(recommended)" (the user's request): Macs' screens have more pixels
+  than their GPUs draw well.
 - Players' old settings are converted with the monitor's resolution as the ceiling (the user's decision: many had chosen
   far more than their screen shows, or their PC can draw): above it comes down to it, below it goes to the closest
   resolution, never up to the monitor's. Once, for this update only: `settings.version` in vcs.ini records it.

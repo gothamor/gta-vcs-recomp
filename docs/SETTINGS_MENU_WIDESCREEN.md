@@ -243,8 +243,13 @@ Graphics > Image quality > **Resolution** (`display.resolution=1920x1080`, `VCS_
 list like other games': 640x448 (the original, the default) up to the monitor's own, marked "(monitor)". It replaced
 Internal resolution (1x-8x, Match window) at the user's request (DECISIONS.md). It applies at once.
 - **The list** (`resolutions()` in main.cpp) is made when the menu shows it, for the monitor the window is on: the modes
-  it reports plus the usual sizes (some systems report only their own), none larger than the monitor. On a Mac the
+  it reports plus the usual sizes (some systems report only their own), only those of the monitor's shape (within 3%; the
+  user's choice: 1920x1080 on a 16:10 screen draws 1728x1080, not what it says), none larger than the monitor. A size
+  outside the list (typed into vcs.ini, or from another monitor) is listed while it is the chosen one. On a Mac the
   monitor's own is the panel's, not the desktop's: 1440x900 at Retina 2x is a 2880x1800 desktop on a 2560x1600 screen.
+- **Recommended** (macOS only, the user's choice): half the monitor's width and height is always in the list, marked
+  "(recommended)" - 1280x800 on a 2560x1600 screen. Only a label: the default stays 640x448. None where half is under 720
+  lines (a 1080p monitor).
 - **The size drawn**: the largest picture of the game's aspect ratio that fits in the resolution (`gsHwSetResolution`,
   the native frame's per-target scales), so nothing is stretched: 1920x1080 with 4:3 is 1440x1080, and with Match
   window on a 16:10 monitor 1728x1080. It is then scaled to the window or the full screen; the HUD layer is drawn at
