@@ -285,7 +285,8 @@ public:
     // [gta-recomp] Guest work charged at 1/2^shift of the estimated cycles (EeFastClock::chargeShift). Frame-rate
     // independent timing tops the clock up to real time at each frame end, so a lower charge only keeps the clock
     // from running ahead of real time - which held the EE at every due event (VBlank) above ~100 fps.
-    void setGuestChargeShift(uint32_t shift) noexcept { m_clock.chargeShift = shift; }
+    void setGuestChargeShift(uint32_t shift) noexcept;
+    void setFastClock(bool on) noexcept; // [gta-recomp] off: every call and back edge asks checkpointDue (PS2X_FAST_DISPATCH=0)
     // [gta-recomp] EE executor: bring the EE clock up to where real time is on the VBlank chain (the last VBlank's
     // cycle + the host time since it), at most maxCycles; for a game that paces itself on the host clock (VCS
     // independent timing), whose idle time would otherwise not advance emulated time. Never moves the clock past
@@ -406,6 +407,8 @@ private:
     void updateNextDeadline();
     [[nodiscard]] bool hasReadyAtOrAbovePriority(int priority) const;
     void renewTimeSlice();
+    void refreshClock() noexcept;          // [gta-recomp] EeFastClock::room, after anything it depends on changed
+    void setCheckpointPending() noexcept; // [gta-recomp] any thread
     void copyMainContextToRuntime();
     void publishDebugContext(const R5900Context &context);
     void publishIdleDebugContext();
@@ -440,7 +443,8 @@ private:
     uint64_t m_lastVBlankCycle = 0; // [gta-recomp] the last VBlank start on the chain (syncToRealTime)
     std::chrono::steady_clock::time_point m_lastVBlankHost{};
     // [gta-recomp] EE cycle clock and time slice end, shared with the inline fast paths (runtime/ee_fast_clock.h)
-    EeFastClock m_clock{0u, kDefaultTimeSliceCycles, 0u, &m_checkpointPending, &m_nextDeadlineCycle};
+    EeFastClock &m_clock; // PS2Runtime's first member
+    bool m_fastClock = true;
     std::thread::id m_executorThread{};
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_guestExecuting{false};

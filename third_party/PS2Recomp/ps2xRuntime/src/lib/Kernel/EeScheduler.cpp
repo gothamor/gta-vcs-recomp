@@ -87,7 +87,7 @@ namespace
 }
 
 EeScheduler::EeScheduler(PS2Runtime &runtime)
-    : m_runtime(runtime)
+    : m_runtime(runtime), m_clock(runtime.m_eeClock)
 {
 }
 
@@ -95,8 +95,6 @@ EeScheduler::~EeScheduler()
 {
     requestStop();
 }
-
-void ps2ClearCheckpointUnwind(); // [gta-recomp] ps2_runtime.cpp
 
 void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
 {
@@ -127,6 +125,8 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_timeSliceExpired = false;
     m_insideInterrupt = false;
     m_pendingEeTimerInterrupts = 0u;
+    m_clock.raw = 0u;
+    m_clock.unwinding = false;
     m_clock.cycle = 0u;
     m_clock.sliceEnd = kDefaultTimeSliceCycles;
     m_clock.fedCycle = 0u;
@@ -313,7 +313,7 @@ void EeScheduler::run()
         {
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
-            ps2ClearCheckpointUnwind(); // [gta-recomp]
+            m_clock.unwinding = false; // [gta-recomp]
             function(m_rdram, &context, &m_runtime);
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
@@ -352,7 +352,7 @@ void EeScheduler::run()
 void EeScheduler::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_release);
-    m_checkpointPending.store(true, std::memory_order_release);
+    setCheckpointPending();
     m_eventCv.notify_all();
 }
 
@@ -367,7 +367,7 @@ void EeScheduler::postEvent(EeEvent event)
     {
         std::lock_guard lock(m_eventMutex);
         m_events.push_back(event);
-        m_checkpointPending.store(true, std::memory_order_release);
+        setCheckpointPending();
     }
     m_eventCv.notify_one();
 }
@@ -385,7 +385,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
     if (nextEventCycle != 0u && m_clock.cycle >= nextEventCycle)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
+        setCheckpointPending();
         return true;
     }
 
@@ -410,6 +410,7 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {
     static_assert(EeFastClock::kDispatchCycles == kGuestDispatchCycles);
     const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
+    m_clock.settle(); // [gta-recomp] with what the inline paths counted
     m_clock.cycle += elapsed;
     // [gta-recomp] Batch timer and IOP updates (map lookup + per-timer divisions ran at every guest dispatch, ~6% of
     // the frame): they get the cycles since the last batch once there are kFeedCycles (512) of them - timer interrupts
@@ -424,8 +425,45 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
     }
     if (m_pendingEeTimerInterrupts != 0u)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
+        setCheckpointPending();
     }
+    refreshClock();
+}
+
+// [gta-recomp] How far guest code may run before a checkpoint has something to decide: the fast paths' one compare
+// (EeFastClock::tryAdvance). EE executor thread; called whenever the clock, the slice, the next event, the last feed or the
+// pending flag changed.
+void EeScheduler::refreshClock() noexcept
+{
+    uint64_t end = std::min(m_clock.sliceEnd, m_clock.fedCycle + EeFastClock::kFeedCycles);
+    if (const uint64_t due = m_nextDeadlineCycle.load(std::memory_order_acquire); due != 0u)
+        end = std::min(end, due);
+    const bool fast = m_fastClock && m_clock.chargeShift <= EeFastClock::kMaxFastShift && end > m_clock.cycle;
+    m_clock.room.store(fast ? static_cast<uint32_t>((end - m_clock.cycle) << m_clock.chargeShift) : 0u,
+                       std::memory_order_seq_cst);
+    // setCheckpointPending from another thread while this ran: seen here, or its own store of 0 comes after the one above
+    if (m_checkpointPending.load(std::memory_order_seq_cst))
+        m_clock.room.store(0u, std::memory_order_seq_cst);
+}
+
+// [gta-recomp] The next guest call or back edge goes to checkpointDue. Any thread.
+void EeScheduler::setCheckpointPending() noexcept
+{
+    m_checkpointPending.store(true, std::memory_order_seq_cst);
+    m_clock.room.store(0u, std::memory_order_seq_cst);
+}
+
+void EeScheduler::setGuestChargeShift(uint32_t shift) noexcept
+{
+    m_clock.settle();
+    m_clock.chargeShift = shift;
+    refreshClock();
+}
+
+void EeScheduler::setFastClock(bool on) noexcept
+{
+    m_fastClock = on;
+    refreshClock();
 }
 
 void EeScheduler::syncToRealTime(uint64_t maxCycles) noexcept
@@ -437,9 +475,9 @@ void EeScheduler::syncToRealTime(uint64_t maxCycles) noexcept
         return;
     const uint64_t target =
         m_lastVBlankCycle + static_cast<uint64_t>(std::chrono::duration<double>(since).count() * static_cast<double>(kEeClockHz));
-    if (target <= m_clock.cycle)
+    if (target <= m_clock.now())
         return;
-    uint64_t behind = std::min<uint64_t>(target - m_clock.cycle, maxCycles);
+    uint64_t behind = std::min<uint64_t>(target - m_clock.now(), maxCycles);
     while (behind)
     {
         const uint32_t step = static_cast<uint32_t>(std::min<uint64_t>(behind, 0x7FFFFFFFu));
@@ -1123,7 +1161,7 @@ int EeScheduler::setAlarm(uint16_t ticks,
     }
     m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
     const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
-    scheduleEvent(m_clock.cycle + tickCount * kAlarmTickCycles,
+    scheduleEvent(m_clock.now() + tickCount * kAlarmTickCycles,
                   ps2x::hostNow() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
                   EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
     return id;
@@ -1151,7 +1189,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     assertExecutor();
     invocation.sequence = ++m_invocationSequence;
     m_pendingInvocations.push_back(std::move(invocation));
-    m_checkpointPending.store(true, std::memory_order_release);
+    setCheckpointPending();
 }
 
 [[noreturn]] void EeScheduler::invokeCurrent(GuestInvocation invocation)
@@ -1534,7 +1572,7 @@ void EeScheduler::publishSnapshot()
 {
     EeKernelSnapshot next{};
     next.sequence = ++m_snapshotSequence;
-    next.eeCycle = m_clock.cycle;
+    next.eeCycle = m_clock.now();
     next.sliceEndCycle = m_clock.sliceEnd;
     next.nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
     next.runningThreadId = m_currentThreadId;
@@ -1770,7 +1808,7 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
     m_rescheduleRequested = true;
     if (interruptSafe || m_insideInterrupt)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
+        setCheckpointPending();
     }
 }
 
@@ -1797,6 +1835,17 @@ void EeScheduler::applyPendingPreemption()
 void EeScheduler::processPendingEvents()
 {
     assertExecutor();
+    m_clock.settle(); // [gta-recomp]
+    // [gta-recomp] Nothing posted (postEvent sets the flag with the event) and nothing due: all of the below would find that
+    // out again. A guest function that returns to the scheduler comes through here twice, some thousand times a frame - the
+    // locks and the host clock were 3% of the game thread.
+    if (const uint64_t next = m_nextDeadlineCycle.load(std::memory_order_acquire);
+        !m_checkpointPending.load(std::memory_order_acquire) && m_pendingEeTimerInterrupts == 0u && (next == 0u || m_clock.cycle < next))
+    {
+        refreshClock();
+        applyPendingPreemption();
+        return;
+    }
     processDueDeadlines();
     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
     m_pendingEeTimerInterrupts = 0u;
@@ -1826,6 +1875,7 @@ void EeScheduler::processPendingEvents()
         const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
         m_checkpointPending.store(pendingWork, std::memory_order_release);
     }
+    refreshClock(); // [gta-recomp]
     applyPendingPreemption();
 }
 
@@ -2156,7 +2206,7 @@ void EeScheduler::waitForEvent()
         const auto timerHostDeadline = ps2x::hostNow() + eeCyclesToHostDuration(timerCycles);
         if (timerHostDeadline < hostDeadline)
         {
-            deadlineCycle = m_clock.cycle + timerCycles;
+            deadlineCycle = m_clock.now() + timerCycles;
             hostDeadline = timerHostDeadline;
         }
     }
@@ -2166,7 +2216,7 @@ void EeScheduler::waitForEvent()
                                                         m_stopRequested.load(std::memory_order_acquire); });
     if (!signaled)
     {
-        const uint64_t elapsed = deadlineCycle > m_clock.cycle ? deadlineCycle - m_clock.cycle : 0u;
+        const uint64_t elapsed = deadlineCycle > m_clock.now() ? deadlineCycle - m_clock.now() : 0u;
         lock.unlock();
         uint64_t remaining = elapsed;
         while (remaining > 0u)
@@ -2175,7 +2225,7 @@ void EeScheduler::waitForEvent()
             accountCycles(step);
             remaining -= step;
         }
-        m_checkpointPending.store(true, std::memory_order_release);
+        setCheckpointPending();
     }
 }
 
@@ -2196,6 +2246,7 @@ void EeScheduler::updateNextDeadline()
     if (m_deadlines.empty())
     {
         m_nextDeadlineCycle.store(0u, std::memory_order_release);
+        refreshClock(); // [gta-recomp]
         return;
     }
     const auto it = std::min_element(m_deadlines.begin(), m_deadlines.end(),
@@ -2208,6 +2259,7 @@ void EeScheduler::updateNextDeadline()
                                          return left.sequence < right.sequence;
                                      });
     m_nextDeadlineCycle.store(it->deadlineCycle, std::memory_order_release);
+    refreshClock(); // [gta-recomp]
 }
 
 bool EeScheduler::hasReadyAtOrAbovePriority(int priority) const
@@ -2225,8 +2277,9 @@ bool EeScheduler::hasReadyAtOrAbovePriority(int priority) const
 
 void EeScheduler::renewTimeSlice()
 {
-    m_clock.sliceEnd = m_clock.cycle + kDefaultTimeSliceCycles;
+    m_clock.sliceEnd = m_clock.now() + kDefaultTimeSliceCycles;
     m_timeSliceExpired = false;
+    refreshClock(); // [gta-recomp]
 }
 
 void EeScheduler::copyMainContextToRuntime()

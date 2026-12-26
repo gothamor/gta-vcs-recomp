@@ -263,10 +263,17 @@ namespace ps2recomp
         return VuTranslator(*this).translate(inst);
     }
 
+    void CodeGenerator::setReferencedCode(std::unordered_set<uint32_t> addresses)
+    {
+        m_referencedCode = std::move(addresses);
+        m_referencedCodeKnown = true;
+    }
+
     CodeGenerator::AnalysisResult CodeGenerator::collectInternalBranchTargets(
         const Function &function, const std::vector<Instruction> &instructions, const std::vector<Function> *allFunctions)
     {
-        ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter);
+        ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter,
+                                     m_referencedCodeKnown ? &m_referencedCode : nullptr);
         return analyzer.analyze(function, instructions, allFunctions);
     }
 

@@ -260,11 +260,11 @@ namespace vcs
                         frames = 0;
                         toppedCycles = 0;
                     }
-                    toppedCycles += lastNs ? scheduler.fastClock().cycle - lastCycle : 0u;
+                    toppedCycles += lastNs ? scheduler.fastClock().now() - lastCycle : 0u;
                 }
             }
             lastNs = now;
-            lastCycle = scheduler.fastClock().cycle;
+            lastCycle = scheduler.fastClock().now();
 
             write32(rdram, GPR_U32(ctx, 18) + 4u, 2u); // the limiter's VBlank count ($s2 = the graphics object): done
             ctx->pc = GPR_U32(ctx, 31);

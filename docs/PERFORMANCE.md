@@ -1028,6 +1028,61 @@ west, pause menu, driving by day and night, the loading screens between; 1x - 4x
   much: the new one like the old ones in the city, the west, at the beach and driving at night, 2 pixels a picture more in
   the rain, ~30 driving by day, by no more than theirs. No other filter setting does this.
 
+### 34. The game thread: the same functions written as faster C++ (2026-12-26)
+
+With the GPU's share down (section 33) the game thread is the limit nearly everywhere, on a fast desktop GPU at every
+resolution: two thirds of it is the recompiled game itself, spread so evenly that no function is worth replacing. So this
+changes how all of it is written. CPU only (`VCS_RHI=null`, uncapped, 4:3, ThinLTO, Apple M1, both builds in one session):
+frames per second, and per frame the game thread's milliseconds, million instructions and million cycles:
+
+| spot | before: fps / ms / instructions / cycles | now | |
+|---|---|---|---|
+| city -675,1425 | 224 / 4.2 / 37.1 / 13.2 | **414 / 2.2 / 18.4 / 7.1** | 1.8 times |
+| west | 392 / 2.5 / 27.3 / 7.6 | **725 / 1.3 / 14.2 / 4.1** | 1.9 times |
+| south | 328 / 2.6 / 25.5 / 8.8 | **507 / 1.5 / 13.3 / 5.7** | 1.5 times |
+| beach | 678 / 1.4 / 17.7 / 4.4 | **975 / 0.8 / 8.7 / 2.4** | 1.4 times |
+
+(The picture isn't in it: with one, the slowest of the GPU, the game thread and the workers counts.)
+
+- **Labels nobody jumps to** (`control_flow_analyzer.cpp`, `collectReferencedCode`): a function that calls through a
+  register had a label at every instruction, in case the call came back into it. 161,931 of them in 576 functions, only
+  because these call a virtual method, and each one keeps the compiler from carrying a value past it. A call can only go to
+  an address something holds: a word of the executable's data, or a constant its code builds. Those stay (they decide which
+  labels do), the others go. `PS2X_RECOMP_JALR_LABELS=1` (when recompiling): as before.
+- **`tools/ee_opt.py`**, a pass over the recompiler's output. The recompiler writes one PS2 instruction at a time: every
+  register read and written in the context in memory, every load and store with its address tested. The pass writes the same
+  function with
+  - its registers in locals, brought up to date wherever something can look: calls, the runtime, exits, the slow path;
+  - one address test for all accesses through the same register, and a copy of the block behind it that tests every access,
+    for when that fails. Accesses reach up to 68 KB past the tested address: guest RAM has that much plain memory behind it
+    now (`ps2writewatch::kGuardBytes`), because a stack sits at the very end of RAM and nearly every function touches it;
+  - direct calls through a table of 7,194 slots instead of the 1 M-entry table of all addresses;
+  - 1,260 small functions (up to 24 instructions that call nothing) copied into their callers - unless a hook replaced them,
+    which each copy asks first.
+  10,148 functions are rewritten; 62 it doesn't fully understand stay as they were. `VCS_EE_OPT=0` when recompiling leaves
+  the pass out. It takes ~10 s; the code is 193 MB instead of 222.
+- **The scheduler's fast path** (`ee_fast_clock.h`): each call and each loop's back edge (130,000 a city frame) compared the
+  clock with the time slice, the next event and two more limits. The scheduler works out the nearest of them, and the code
+  adds and compares once. Every decision falls on the same guest cycle as before. `PS2X_FAST_DISPATCH=0` as before.
+- **PS2 float rules**: a result of exactly zero took the slow path (15% of the additions); now only what the rules change.
+- **VU0 natives** (section 22): with every input zero or between 2^-40 and 2^60 the VU's rules can't change a result, so
+  the programs look at their inputs once and then use the host's operations: the 3x matrix product 126 -> 16 ns a call, the
+  sphere test 75 -> 14, the box test 116 -> 21. 99.7% of the game's calls qualify.
+- **Compiled VU1 code on arm64** has NEON helpers next to the AVX ones (Mac only).
+
+**The same game**: `tools/ee_opt_check.py` runs every rewritten function against the original on made-up memory and
+registers, 300 times each, and compares every access, call and register: 3.0 M runs, 96.8 M events, 0 differ with
+`--intel`, the code Windows and Linux run, through Rosetta. On arm64 one function differs, on purpose (FUN_0043cb10: the
+plain code's `std::max` makes another NaN of a bit pattern that is a huge number on the PS2; now it is what x86 gives).
+`tools/vu0_check.py` does the same for the VU0 programs (`--runs 4000000`: 0 of 32 M runs differ, on both processors).
+
+What the lean code costs: a debug watch (`VCS_WATCH`) or a crash report shows the registers as they were last written back,
+not as of the instruction; `PS2X_STRICT_RETURN_DIAGNOSTICS` needs the plain code. A PGO profile trained before this says
+nothing about the new functions: `--opt pgo --train`.
+
+Measured and left out: ordering the functions in the executable by when they run (no difference within the noise, 1%);
+leaving out saves of registers nobody reads (hooks do read their caller's).
+
 ## Next
 
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker

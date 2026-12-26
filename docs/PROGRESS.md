@@ -1197,6 +1197,8 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `PS2X_RENDER_THREAD_LOG=1`, `PS2X_RENDER_THREAD_AHEAD=n` | worker items / fences every 5 s; frames the game may run ahead (1) |
 | `VCS_PROFILE_THREAD=RenderWorker` | `VCS_PROFILE` samples the render worker instead of the game thread |
 | `PS2X_FAST_DISPATCH=0` | guest calls / loop checkpoints always through the scheduler (no inline fast path) |
+| `VCS_EE_OPT=0` (recompiling) | generated code as the recompiler wrote it, without `tools/ee_opt.py` (PERFORMANCE.md 34); for `VCS_WATCH` with exact registers, `PS2X_STRICT_RETURN_DIAGNOSTICS`, comparisons |
+| `PS2X_RECOMP_JALR_LABELS=1` (recompiling) | a label at every instruction of a function that calls through a register, as before 2026-12-26 |
 | `VCS_EXE=path` | tools/run.py (and the rig, bench, scenes on top of it) run that build |
 | `VCS_WATCHDOG=s` | EE + IOP thread states |
 | `VCS_WATCH=lo,hi[,val[,mask]]` | guest write watchpoint (rig `watch lo,hi[,val[,mask]]` arms it mid-run) |

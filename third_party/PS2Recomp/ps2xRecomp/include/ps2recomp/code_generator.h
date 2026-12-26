@@ -55,6 +55,7 @@ namespace ps2recomp
         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
         void setEmitInstructionComments(bool emitInstructionComments);
         void setReporter(RecompilerReporter *reporter);
+        void setReferencedCode(std::unordered_set<uint32_t> addresses); // [gta-recomp] collectReferencedCode
 
         AnalysisResult collectInternalBranchTargets(const Function &function,
                                                   const std::vector<Instruction> &instructions,
@@ -70,6 +71,8 @@ namespace ps2recomp
         BootstrapInfo m_bootstrapInfo;
         bool m_emitInstructionComments = true;
         RecompilerReporter *m_reporter = nullptr;
+        std::unordered_set<uint32_t> m_referencedCode; // [gta-recomp]
+        bool m_referencedCodeKnown = false;
         std::string m_currentFunctionName;
 
         std::string translateInstruction(const Instruction &inst);

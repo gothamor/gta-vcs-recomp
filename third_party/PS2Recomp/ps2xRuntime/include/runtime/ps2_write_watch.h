@@ -17,7 +17,11 @@ namespace ps2writewatch
     constexpr uint32_t kPageShift = 12u;
     constexpr uint32_t kPageSize = 1u << kPageShift;
 
-    uint8_t *allocate(size_t bytes); // guest RAM (zeroed); new[] when write watch is off or unavailable
+    // plain host memory behind guest RAM: code written by tools/ee_opt.py tests an address once and then reaches up to this
+    // far behind it (REACH there); not watched, nothing of the guest's
+    constexpr size_t kGuardBytes = 0x11000u;
+
+    uint8_t *allocate(size_t bytes); // guest RAM and its guard (zeroed); new[] when write watch is off or unavailable
     void release(uint8_t *ram);
 
     bool enabled();

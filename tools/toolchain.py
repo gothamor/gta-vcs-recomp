@@ -1693,6 +1693,38 @@ def cmake_build(env, target, log_name, verbose=False, build_dir=BUILD_DIR, link=
     return ok
 
 
+def compile_flags(env, ending, build_dir=BUILD_DIR, intel=False):
+    """[compiler, flags...] the build in `build_dir` compiles the source whose path ends in `ending` with, for a checker that
+    compiles a file of its own against the same headers (ee_opt_check.py, vu0_check.py; macOS and Linux, run in build_dir):
+    without the source, the output, the precompiled header, LTO and debug info. intel: on a Mac, x86-64 instead - the
+    code Windows and Linux run, which Rosetta can run here (its environment: ROSETTA_ADVERTISE_AVX=1)."""
+    import shlex
+    result = subprocess.run([build_tools(env)["ninja"], "-t", "compdb"], cwd=build_dir, env=env, capture_output=True, text=True)
+    for entry in json.loads(result.stdout or "[]"):
+        if entry["file"].replace(os.sep, "/").endswith(ending):
+            words = shlex.split(entry["command"])
+            break
+    else:
+        fail("no compile command for %s in %s: build the game first" % (ending, build_dir))
+    flags, i = [], 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w in ("-c", "-MD", "-Winvalid-pch") or w == entry["file"] or w.startswith(("-flto", "-g", "-fprofile", "-W")):
+            continue
+        if w in ("-o", "-MF", "-MT", "-include"):
+            i += 1
+            continue
+        if w == "-Xclang":  # (-Xclang -include-pch -Xclang FILE)
+            i += 3 if words[i] == "-include-pch" else 1
+            continue
+        flags.append(w)
+    if intel:
+        swap = {"arm64": "x86_64", "-mcpu=apple-m1": "-march=x86-64-v3"}
+        flags = [swap.get(w, w) for w in flags if "SSE2NEON" not in w]
+    return flags
+
+
 def build_failure(log):
     """The launcher's name for why a build failed, read from its log."""
     text = tail(log, 400).lower()

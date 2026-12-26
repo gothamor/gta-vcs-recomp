@@ -105,6 +105,7 @@ namespace vcs
                 g_ps2ReadWatch.lo = static_cast<uint32_t>(lo);
                 g_ps2ReadWatch.span = static_cast<uint32_t>(hi - lo);
                 g_ps2FastReadLimit = 0u; // every read through the checked path
+                ps2RefreshGuestLimits();
                 std::fprintf(stderr, "[rwatch] armed 0x%08llx..0x%08llx\n", lo, hi);
             }
         }
@@ -126,6 +127,7 @@ namespace vcs
         g_ps2WriteWatch.laneMask = n >= 4 ? static_cast<uint32_t>(mask) : 0u;
         g_ps2WriteWatch.span = static_cast<uint32_t>(hi - lo);
         g_ps2FastWriteLimit = 0u; // every write through the checked path
+        ps2RefreshGuestLimits();
         std::fprintf(stderr, "[watch] armed 0x%08llx..0x%08llx%s\n", lo, hi, n >= 3 ? " (value match)" : "");
         return true;
     }

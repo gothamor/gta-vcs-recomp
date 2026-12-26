@@ -1,4 +1,5 @@
 #include "ps2recomp/ps2_recompiler.h"
+#include "ps2recomp/control_flow_analyzer.h"
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/types.h"
 #include "ps2recomp/elf_parser.h"
@@ -11,6 +12,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <cctype>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <exception>
@@ -1022,6 +1024,8 @@ namespace ps2recomp
             m_codeGenerator->setRelocationCallNames(relocationCallNames);
             m_codeGenerator->setBootstrapInfo(m_bootstrapInfo);
             m_codeGenerator->setConfiguredJumpTables(m_config.jumpTables);
+            if (const char *all = std::getenv("PS2X_RECOMP_JALR_LABELS"); !(all && *all && *all != '0')) // [gta-recomp] 1: as before
+                m_codeGenerator->setReferencedCode(collectReferencedCode(m_sections));
             m_codeGenerator->setEmitInstructionComments(true);
 
             fs::create_directories(m_config.outputPath);

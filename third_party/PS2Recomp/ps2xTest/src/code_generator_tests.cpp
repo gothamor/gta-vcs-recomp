@@ -1,5 +1,6 @@
 #include "MiniTest.h"
 #include "ps2recomp/code_generator.h"
+#include "ps2recomp/control_flow_analyzer.h"
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/ps2_recompiler.h"
 #include "ps2recomp/types.h"
@@ -653,6 +654,59 @@ void register_code_generator_tests()
                  "unresolved JALR fallback targets should still emit labels in the owner");
         t.IsFalse(analysis.jumpTableTargets.contains(0x3204u),
                   "unresolved JALR should not pretend it has a resolved local jump table");
+    });
+
+    // [gta-recomp]
+    tc.Run("unresolved JALR keeps only referenced addresses as entries when they are known", [](TestCase &t) {
+        Function func;
+        func.name = "virtual_call";
+        func.start = 0x3300;
+        func.end = 0x3320;
+        func.isRecompiled = true;
+        func.isStub = false;
+
+        std::vector<Instruction> instructions;
+        for (uint32_t address = func.start; address < func.end; address += 4u)
+            instructions.push_back(address == 0x3304u ? makeJalr(address, 25, 31) : makeNop(address));
+
+        CodeGenerator gen({}, {});
+        gen.setReferencedCode({0x3300u, 0x3314u, 0x4000u}); // the function itself, a word inside it, another function
+        CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, instructions);
+
+        t.IsTrue(analysis.indirectFallbackEntryPoints.size() == 1u && analysis.indirectFallbackEntryPoints.contains(0x3314u),
+                 "only the address something refers to can be the target of another call through a register");
+        t.IsTrue(analysis.resumeEntryPoints.contains(0x330Cu), "the call's return address stays an entry");
+        t.IsFalse(analysis.entryPoints.contains(0x3310u), "nothing refers to the other instructions: no labels");
+
+        instructions[1] = makeJr(0x3304, 8);
+        analysis = gen.collectInternalBranchTargets(func, instructions);
+        t.IsTrue(analysis.indirectFallbackEntryPoints.contains(0x3310u),
+                 "a JR without a table (a switch the analysis missed) still may go to any instruction");
+    });
+
+    // [gta-recomp]
+    tc.Run("referenced code is found in data words and in constants built by LUI + ADDIU / ORI", [](TestCase &t) {
+        const auto raw = [](const Instruction &inst) { return inst.raw; };
+        std::vector<uint32_t> code{
+            raw(makeLui(0x100000, 4, 0x0010)),       // 0x100000 + 0x24
+            raw(makeAddiu(0x100004, 4, 4, 0x0024)),
+            raw(makeLui(0x100008, 5, 0x0011)),       // 0x110030: no code there
+            raw(makeAddiu(0x10000C, 5, 5, 0x0030)),
+            raw(makeLui(0x100010, 6, 0x0010)),
+            raw(makeOri(0x100014, 6, 6, 0x0028)),
+            raw(makeAddiu(0x100018, 7, 8, 0x002C)),  // no LUI before it
+            0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        std::vector<uint32_t> data{0x0010003Cu, 0x0010003Du, 0x3F800000u}; // a pointer, not aligned, a float
+        std::vector<Section> sections = {
+            {".text", 0x100000u, static_cast<uint32_t>(code.size() * 4u), 0u, true, false, false, true, reinterpret_cast<uint8_t *>(code.data())},
+            {".data", 0x200000u, static_cast<uint32_t>(data.size() * 4u), 0u, false, true, false, false, reinterpret_cast<uint8_t *>(data.data())},
+            {".bss", 0x300000u, 0x100u, 0u, false, false, true, false, nullptr}};
+
+        const std::unordered_set<uint32_t> found = collectReferencedCode(sections);
+        t.IsTrue(found.contains(0x100024u), "LUI + ADDIU");
+        t.IsTrue(found.contains(0x100028u), "LUI + ORI");
+        t.IsTrue(found.contains(0x10003Cu), "a word of a data section");
+        t.IsTrue(found.size() == 3u, "nothing outside the code, nothing unaligned, no half constants");
     });
 
     tc.Run("syscall marks the following instruction as a resume entry", [](TestCase &t) {

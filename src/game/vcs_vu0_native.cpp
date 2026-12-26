@@ -96,11 +96,203 @@ namespace
         r.vi[vi] = static_cast<int16_t>(r.vi[vi] + 1);
     }
 
+    // [perf] The quick paths of the three programs below. The VU's rules (denormals are zero, results saturate, a sum is
+    // decided on its exact value near zero) need work after every operation - but they can't change anything when every
+    // input is zero or of ordinary size: with 2^-40 <= |x| < 2^60 a product is a multiple of 2^-126 and below 2^120, so no
+    // sum or product here is a denormal, overflows, or is non-zero yet smaller than the smallest normal number (2^-126).
+    // Tame looks at the inputs once; then the maths is the bare host operations (the same results, bit for bit:
+    // PS2X_VU0_VERIFY=1, tools/vu0_check.py). Anything else takes the exact paths below (city: 1 box test in 2,300, 1 matrix
+    // product in 400).
+#if defined(VCS_VU0_EXACT) // tools/vu0_check.py: the reference
+    constexpr bool kQuick = false;
+#else
+    constexpr bool kQuick = true;
+#endif
+    struct Tame
+    {
+        __m128i most = _mm_setzero_si128(), least = _mm_set1_epi32(-1);
+        void see(__m128 v)
+        {
+            const __m128i size = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7FFFFFFF));
+            most = _mm_max_epi32(most, size);
+            least = _mm_min_epu32(least, _mm_sub_epi32(size, _mm_set1_epi32(1))); // (zero wraps to the largest)
+        }
+        bool all() const
+        {
+            const __m128i low = _mm_set1_epi32(0x2B7FFFFF); // 2^-40, less one
+            const __m128i ok = _mm_andnot_si128(_mm_cmpgt_epi32(most, _mm_set1_epi32(0x5D7FFFFF)), _mm_cmpeq_epi32(_mm_min_epu32(least, low), low));
+            return _mm_movemask_ps(_mm_castsi128_ps(ok)) == 0xF;
+        }
+    };
+    template <int C>
+    __m128 all4(__m128 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(C, C, C, C)); }
+    __m128 xyz0(__m128 v) { return _mm_and_ps(v, _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0))); }
+    __m128 row(const uint8_t *data, uint32_t at) { return _mm_loadu_ps(reinterpret_cast<const float *>(data + at * 16u)); }
+    // MINI / MAX against zero: the smaller (larger) one, else the zero - so -0 gives +0, like MINPS and MAXPS do. The
+    // zero is hidden from arm64 compilers, which otherwise pick FMINNM (-0 below +0).
+    __m128 plainZero()
+    {
+        __m128 zero = _mm_setzero_ps();
+#if defined(__aarch64__) && defined(__GNUC__)
+        __asm__("" : "+w"(zero));
+#endif
+        return zero;
+    }
+    // the sign flags of a result as FMAND sees them: x 0x80 ... w 0x10
+    uint16_t signs4(__m128 v)
+    {
+        static constexpr uint8_t kFlags[16] = {0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0, 0x30, 0xB0, 0x70, 0xF0};
+        return kFlags[_mm_movemask_ps(v)];
+    }
+
+    // boxClip: the box's most negative and most positive corner on each side of three sets of four planes
+    bool boxClipQuick(R5900Context *ctx, const uint8_t *data, uint32_t size)
+    {
+        const uint32_t at = static_cast<uint16_t>(ctx->vi[15] + 24u);
+        if ((at + 12u) * 16u > size)
+            return false; // the rows wrap round
+        const __m128 low = ctx->vu0_vf[1], extent = _mm_sub_ps(ctx->vu0_vf[2], low);
+        Tame tame;
+        tame.see(xyz0(low));
+        tame.see(xyz0(ctx->vu0_vf[2]));
+        tame.see(xyz0(extent));
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, at + i));
+        if (!tame.all())
+            return false;
+        const __m128 zero = plainZero();
+        const __m128 lx = all4<0>(low), ly = all4<1>(low), lz = all4<2>(low), ex = all4<0>(extent), ey = all4<1>(extent), ez = all4<2>(extent);
+        uint32_t negative = 0u, positive = 0u;
+        __m128 corner, vx, vy, vz, nx, ny, nz, px, py, pz, lowest, highest, acc;
+        uint16_t lowFlags = 0u, highFlags = 0u;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = at + set * 4u;
+            const __m128 m0 = row(data, r), m1 = row(data, r + 1u), m2 = row(data, r + 2u);
+            corner = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, lx), _mm_mul_ps(m1, ly)), _mm_mul_ps(m2, lz)), row(data, r + 3u));
+            vx = _mm_mul_ps(m0, ex);
+            vy = _mm_mul_ps(m1, ey);
+            vz = _mm_mul_ps(m2, ez);
+            nx = _mm_min_ps(vx, zero), ny = _mm_min_ps(vy, zero), nz = _mm_min_ps(vz, zero);
+            px = _mm_max_ps(vx, zero), py = _mm_max_ps(vy, zero), pz = _mm_max_ps(vz, zero);
+            lowest = _mm_add_ps(_mm_add_ps(_mm_add_ps(corner, nx), ny), nz);
+            acc = _mm_add_ps(_mm_add_ps(corner, px), py);
+            highest = _mm_add_ps(acc, pz);
+            lowFlags = signs4(lowest);
+            highFlags = signs4(highest);
+            negative = negative << 4 | lowFlags;
+            positive = positive << 4 | highFlags;
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        vf[2] = _mm_blend_ps(extent, vf[2], 0x8);
+        for (uint32_t i = 0; i < 4u; ++i)
+            vf[3u + i] = row(data, (at + 12u + i) & (size / 16u - 1u)); // (read ahead for a fourth set: past the end at 220)
+        vf[7] = corner, vf[8] = vx, vf[9] = vy, vf[10] = vz;
+        vf[11] = nx, vf[12] = ny, vf[13] = nz, vf[14] = px, vf[15] = py, vf[16] = pz;
+        vf[17] = lowest, vf[18] = highest, vf[31] = zero;
+        ctx->vu0_acc = acc;
+        ctx->vi[1] = static_cast<uint16_t>(negative);
+        ctx->vi[2] = static_cast<uint16_t>(positive);
+        ctx->vi[3] = 0u;
+        ctx->vi[4] = static_cast<uint16_t>(at + 16u);
+        ctx->vi[5] = 240u;
+        ctx->vi[6] = lowFlags;
+        ctx->vi[7] = highFlags;
+        return true;
+    }
+
+    // sphereClip: a sphere against the same three sets
+    bool sphereClipQuick(R5900Context *ctx, const uint8_t *data, uint32_t size)
+    {
+        const uint32_t at = static_cast<uint16_t>(ctx->vi[15] + 24u);
+        if ((at + 12u) * 16u > size)
+            return false;
+        const __m128 sphere = ctx->vu0_vf[1];
+        Tame tame;
+        tame.see(sphere);
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, at + i));
+        if (!tame.all())
+            return false;
+        const __m128 x = all4<0>(sphere), y = all4<1>(sphere), z = all4<2>(sphere), radius = all4<3>(sphere);
+        uint32_t inside = 0u, outside = 0u;
+        __m128 distance, minus, plus;
+        uint16_t flags = 0u;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = at + set * 4u;
+            distance = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(row(data, r), x), _mm_mul_ps(row(data, r + 1u), y)), _mm_mul_ps(row(data, r + 2u), z)), row(data, r + 3u));
+            minus = _mm_sub_ps(radius, distance);
+            plus = _mm_add_ps(distance, radius);
+            flags = signs4(plus);
+            inside = inside << 4 | signs4(minus);
+            outside = outside << 4 | flags;
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        for (uint32_t i = 0; i < 4u; ++i)
+            vf[2u + i] = row(data, at + 8u + i);
+        vf[6] = distance, vf[7] = minus, vf[8] = plus, vf[31] = _mm_set1_ps(1.0f);
+        ctx->vu0_acc = distance;
+        ctx->vi[1] = static_cast<uint16_t>(inside);
+        ctx->vi[2] = static_cast<uint16_t>(outside);
+        ctx->vi[3] = 0u;
+        ctx->vi[4] = static_cast<uint16_t>(at + 12u);
+        ctx->vi[5] = 240u;
+        ctx->vi[6] = flags;
+        return true;
+    }
+
+    // matrixTimes3From: three 4x4 matrix products
+    bool matrixTimes3Quick(R5900Context *ctx, uint8_t *data, uint32_t size, uint32_t from, uint32_t to)
+    {
+        const uint32_t base = ctx->vi[15];
+        if ((base + to + 12u) * 16u > size) // (`to` is the higher range)
+            return false;
+        Tame tame;
+        for (uint32_t i = 0; i < 4u; ++i)
+            tame.see(ctx->vu0_vf[1u + i]);
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, base + from + i));
+        if (!tame.all())
+            return false;
+        __m128 in[4][4];
+        for (int v = 0; v < 4; ++v)
+        {
+            const __m128 vector = ctx->vu0_vf[1 + v];
+            in[v][0] = all4<0>(vector), in[v][1] = all4<1>(vector), in[v][2] = all4<2>(vector), in[v][3] = all4<3>(vector);
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = base + from + set * 4u, w = base + to + set * 4u;
+            const __m128 m0 = row(data, r), m1 = row(data, r + 1u), m2 = row(data, r + 2u), m3 = row(data, r + 3u);
+            for (uint32_t v = 0; v < 4u; ++v)
+            {
+                const __m128 acc = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, in[v][0]), _mm_mul_ps(m1, in[v][1])), _mm_mul_ps(m2, in[v][2]));
+                const __m128 out = _mm_add_ps(acc, _mm_mul_ps(m3, in[v][3]));
+                _mm_storeu_ps(reinterpret_cast<float *>(data + (w + v) * 16u), out);
+                if (set == 2u)
+                {
+                    vf[13u + v] = out;
+                    ctx->vu0_acc = acc;
+                }
+            }
+            if (set == 2u)
+                vf[5] = m0, vf[6] = m1, vf[7] = m2, vf[8] = m3;
+        }
+        ctx->vi[1] = static_cast<uint16_t>(base + from + 12u);
+        ctx->vi[2] = static_cast<uint16_t>(base + to + 12u);
+        ctx->vi[3] = 0u;
+        return true;
+    }
+
     // VU0 0x0CF8: sector box vs three plane sets (FUN_002F7528 via FUN_0030C8D4). In: vf1 = box min, vf2 = box max,
     // vi15 = VU address of the matrices. Out: vi1 / vi2 = per set the sign flags of the box's most negative /
     // most positive transformed corner (4 bits each, shifted in by 4 per set).
     void boxClip(R5900Context *ctx, uint8_t *data, uint32_t size)
     {
+        if (kQuick && boxClipQuick(ctx, data, size))
+            return;
         Vu0Regs r;
         loadRegs(ctx, r);
         r.vi[4] = static_cast<int16_t>(r.vi[15] + 24);                     // 0cf8 IADDIU vi4, vi15, 24
@@ -168,6 +360,8 @@ namespace
     // radius - distance / distance + radius (4 bits each, shifted in by 4 per set). 18.8k calls / 5 s while driving.
     void sphereClip(R5900Context *ctx, uint8_t *data, uint32_t size)
     {
+        if (kQuick && sphereClipQuick(ctx, data, size))
+            return;
         Vu0Regs r;
         loadRegs(ctx, r);
         r.vi[4] = static_cast<int16_t>(r.vi[15] + 24);                     // 0c10 IADDIU vi4, vi15, 24
@@ -218,6 +412,8 @@ namespace
     // results to vi15+24 (12 quadwords). 0x0E98 runs the same loop on the matrices at vi15 into vi15+12.
     void matrixTimes3From(R5900Context *ctx, uint8_t *data, uint32_t size, int16_t from, int16_t to)
     {
+        if (kQuick && matrixTimes3Quick(ctx, data, size, static_cast<uint32_t>(from), static_cast<uint32_t>(to)))
+            return;
         Vu0Regs r;
         loadRegs(ctx, r);
         r.vi[1] = static_cast<int16_t>(r.vi[15] + from);                    // 0eb8 / 0e98

@@ -73,6 +73,11 @@ python tools/gpu_bench.py [OUT] [--scales 1,2,3,4] [--passes]   # GPU ms and unc
 python tools/render_check.py [OUT] [--scenes city,drive] [--scales 1,3] [--targets]   # after a renderer change: every frame
                                              # drawn by the old renderer too, compared pixel by pixel (PERFORMANCE.md 33)
 python tools/shader_exact.py                 # the arithmetic ps_fast rests on, against the divisions it replaces (2 s)
+python tools/ee_opt.py IN OUT                # generated C++ -> the same functions, faster (recompile.py runs it; PERFORMANCE.md 34)
+python tools/ee_opt_check.py [--intel]       # after a change to ee_opt.py or the recompiler's output: every rewritten function
+                                             # against the original, access by access (macOS, Linux; ~5 min; --intel: a Mac's
+                                             # Rosetta runs the x86-64 code)
+python tools/vu0_check.py [--intel]          # after a change to vcs_vu0_native.cpp: its quick paths against the exact ones
 python tools/cruise.py run [OUT] [ENV=VAL]   # stutter rig: the car along a fixed route at 144 km/h, every frame timed;
                                              # hitches with their texture / main-thread / game-thread cause (PERFORMANCE.md 21)
 python tools/clean.py [--apply] [--keep-days 7]   # delete test output in build/ (lists first; builds, saves, baselines kept)

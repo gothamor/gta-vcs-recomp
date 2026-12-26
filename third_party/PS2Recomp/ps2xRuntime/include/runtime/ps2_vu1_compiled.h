@@ -21,6 +21,8 @@
 #include <limits>
 #if defined(__AVX__)
 #include <immintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
 #endif
 
 enum class Vu1CompiledResult : uint8_t // (declared in ps2_vu1.h, with Vu1CompiledFn)
@@ -337,6 +339,101 @@ namespace vu1v
             _mm_storeu_ps(p, value);
         else
             _mm_storeu_ps(p, _mm_blend_ps(_mm_loadu_ps(p), value, static_cast<int>(Dest)));
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    // [gta-recomp] The same on arm64 (NEON): the operations of the AVX path above, in the same order; what its double
+    // lanes decide goes through the scalar rule here (rare). `>` / `<` and a select, not FMAX / FMIN: those order +0
+    // and -0, MAXPS / MINPS and vu1fast return the second operand. No multiply-add contraction (-ffp-contract=off).
+    using V = float32x4_t;
+    using VI = int32x4_t;
+
+    VU1_FORCEINLINE V load(const float *p) { return vld1q_f32(p); }
+    VU1_FORCEINLINE V loadBytes(const uint8_t *p) { return vreinterpretq_f32_u8(vld1q_u8(p)); }
+    VU1_FORCEINLINE V splat(float value) { return vdupq_n_f32(value); }
+    VU1_FORCEINLINE V add(V a, V b) { return vaddq_f32(a, b); }
+    VU1_FORCEINLINE V sub(V a, V b) { return vsubq_f32(a, b); }
+    VU1_FORCEINLINE V mul(V a, V b) { return vmulq_f32(a, b); }
+    VU1_FORCEINLINE V max(V a, V b) { return vbslq_f32(vcgtq_f32(a, b), a, b); }
+    VU1_FORCEINLINE V min(V a, V b) { return vbslq_f32(vcltq_f32(a, b), a, b); }
+
+    VU1_FORCEINLINE V operand(V value)
+    {
+        const uint32x4_t bits = vreinterpretq_u32_f32(value);
+        const uint32x4_t exponentMask = vdupq_n_u32(0x7F800000u);
+        const uint32x4_t exponent = vandq_u32(bits, exponentMask);
+        const uint32x4_t sign = vandq_u32(bits, vdupq_n_u32(0x80000000u));
+        uint32x4_t out = vbslq_u32(vceqzq_u32(exponent), sign, bits);
+        out = vbslq_u32(vceqq_u32(exponent, exponentMask), vorrq_u32(sign, vdupq_n_u32(0x7F7FFFFFu)), out);
+        return vreinterpretq_f32_u32(out);
+    }
+
+    VU1_FORCEINLINE V abs(V value) { return vabsq_f32(value); }
+
+    template <bool Subtract>
+    [[gnu::noinline, gnu::cold]] inline V fusedExact(V c, V a, V b, V value)
+    {
+        float cs[4], as[4], bs[4], values[4];
+        vst1q_f32(cs, c);
+        vst1q_f32(as, a);
+        vst1q_f32(bs, b);
+        vst1q_f32(values, value);
+        for (unsigned k = 0; k < 4u; ++k)
+        {
+            const double product = static_cast<double>(as[k]) * static_cast<double>(bs[k]);
+            values[k] = vu1fast::exactResult(values[k], Subtract ? static_cast<double>(cs[k]) - product : static_cast<double>(cs[k]) + product);
+        }
+        return vld1q_f32(values);
+    }
+
+    template <unsigned Dest, bool Subtract>
+    VU1_FORCEINLINE V fused(V c, V a, V b)
+    {
+        const V product = vmulq_f32(a, b);
+        const V value = Subtract ? vsubq_f32(c, product) : vaddq_f32(c, product);
+        const V magnitude = vabsq_f32(value), size = vabsq_f32(product);
+        uint32x4_t sure = vandq_u32(vandq_u32(vcgeq_f32(magnitude, vdupq_n_f32(0x1p-100f)), vcleq_f32(vmaxq_f32(magnitude, size), vdupq_n_f32(0x1p126f))),
+                                    vcleq_f32(size, vmulq_f32(magnitude, vdupq_n_f32(0x1p20f))));
+        sure = vorrq_u32(sure, vorrq_u32(vceqzq_f32(a), vceqzq_f32(b)));
+        if constexpr (Dest != 0xFu)
+        {
+            static constexpr uint32_t kUnwritten[4] = {Dest & 1u ? 0u : ~0u, Dest & 2u ? 0u : ~0u, Dest & 4u ? 0u : ~0u, Dest & 8u ? 0u : ~0u};
+            sure = vorrq_u32(sure, vld1q_u32(kUnwritten));
+        }
+        if (vminvq_u32(sure) != 0u) [[likely]] // each lane is all ones or 0
+            return value;
+        return fusedExact<Subtract>(c, a, b, value);
+    }
+
+    VU1_FORCEINLINE V floatToInt(V value, float scale)
+    {
+        const float64x2_t by = vdupq_n_f64(static_cast<double>(scale));
+        const int64x2_t lo = vcvtq_s64_f64(vmulq_f64(vcvt_f64_f32(vget_low_f32(value)), by));
+        const int64x2_t hi = vcvtq_s64_f64(vmulq_f64(vcvt_high_f64_f32(value), by));
+        return vreinterpretq_f32_s32(vqmovn_high_s64(vqmovn_s64(lo), hi));
+    }
+
+    VU1_FORCEINLINE V intToFloat(V bits) { return vcvtq_f32_s32(vreinterpretq_s32_f32(bits)); }
+    VU1_FORCEINLINE V intToFloat(V bits, float divisor) { return vdivq_f32(vcvtq_f32_s32(vreinterpretq_s32_f32(bits)), vdupq_n_f32(divisor)); }
+
+    VU1_FORCEINLINE V rotate(V v) { return vextq_f32(v, v, 1); }
+    VU1_FORCEINLINE V yzx(V v) { return vsetq_lane_f32(vgetq_lane_f32(v, 0), vsetq_lane_f32(vgetq_lane_f32(v, 3), vextq_f32(v, v, 1), 3), 2); }
+    VU1_FORCEINLINE V zxy(V v)
+    {
+        static constexpr uint8_t kZxy[16] = {8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15};
+        return vreinterpretq_f32_u8(vqtbl1q_u8(vreinterpretq_u8_f32(v), vld1q_u8(kZxy)));
+    }
+    VU1_FORCEINLINE V splatBits(int32_t bits) { return vreinterpretq_f32_s32(vdupq_n_s32(bits)); }
+
+    template <unsigned Dest>
+    VU1_FORCEINLINE void store(float *p, V value)
+    {
+        if constexpr (Dest == 0xFu)
+            vst1q_f32(p, value);
+        else
+        {
+            static constexpr uint32_t kWritten[4] = {Dest & 1u ? ~0u : 0u, Dest & 2u ? ~0u : 0u, Dest & 4u ? ~0u : 0u, Dest & 8u ? ~0u : 0u};
+            vst1q_f32(p, vbslq_f32(vld1q_u32(kWritten), value, vld1q_f32(p)));
+        }
     }
 #else
     struct V

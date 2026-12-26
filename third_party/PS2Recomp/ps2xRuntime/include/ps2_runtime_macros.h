@@ -153,7 +153,7 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 #if defined(_MSC_VER)
 #define PS2_FLOAT_NOINLINE __declspec(noinline)
 #else
-#define PS2_FLOAT_NOINLINE __attribute__((noinline))
+#define PS2_FLOAT_NOINLINE __attribute__((noinline, cold))
 #endif
 
 constexpr uint32_t PS2_FLOAT_MAX_BITS = 0x7FFFFFFFu;
@@ -272,19 +272,21 @@ inline bool ps2_fall_normal(float a, float b, float r)
 // of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
 inline bool ps2_fnormal(float r)
 {
-    return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
+    // [gta-recomp] one exponent step up leaves 0 or 1 in the exponent field for exponents 255 and 0 alone
+    return ((std::bit_cast<uint32_t>(r) + 0x00800000u) & 0x7F000000u) != 0u;
 }
 
 inline float ps2_fadd(float a, float b)
 {
     const float r = a + b;
-    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
+    // [gta-recomp] an exact zero is the PS2's too (x - x, or two zeros): 15% of the game's additions
+    return ps2_fnormal(r) || r == 0.0f ? r : ps2_fadd_slow(a, b);
 }
 
 inline float ps2_fsub(float a, float b)
 {
     const float r = a - b;
-    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
+    return ps2_fnormal(r) || r == 0.0f ? r : ps2_fsub_slow(a, b); // [gta-recomp] as in ps2_fadd
 }
 
 inline float ps2_fmul(float a, float b)

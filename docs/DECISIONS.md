@@ -1603,3 +1603,16 @@ did with the old renderer.
   them), hardware bilinear for the GS's (8 bits of weight instead of its own), half-size effect buffers.
 - MSAA keeps its half-pixel-off copy of the finished picture. It looks like an old mistake, but it is the picture.
 - The one exception is the chip's: anisotropic filtering on an M1 (PERFORMANCE.md 33).
+
+## 2026-12-26 - The generated code goes through a pass of our own (Claude's decision)
+
+The game thread is the limit once the GPU isn't, and it is two thirds recompiled code with no hot spot (PERFORMANCE.md 34).
+- A pass over the recompiler's output (`tools/ee_opt.py`) rather than a new code generator: the recompiler's emitters stay as
+  they are and stay the reference; the pass knows the ~90 forms of line they write and leaves a function alone when it meets
+  another. Python like the rest of the pipeline (~10 s).
+- The game must not change, so the proof is a tool, not a play-through: `tools/ee_opt_check.py` compares each function before
+  and after on random state, on both processors.
+- Registers are written back at every call, not only where a callee reads them: hooks read their callers' registers.
+- 68 KB of plain memory behind guest RAM instead of a second address test per access: the PS2 has nothing there, and only an
+  address within 68 KB of the end of RAM reaches it.
+- Not done: ordering functions in the executable by a profile (no gain measured), and dropping register saves.

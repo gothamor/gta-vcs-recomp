@@ -400,8 +400,7 @@ namespace
 // that came back with pc == its own entry as "returned normally"; when a *recursive* call is
 // the one preempted, pc == entry too, and the outer frame carried on with the inner frames
 // still on the stack (sp off by their sizes -> $ra loaded from someone's locals).
-bool g_checkpointUnwind = false; // [gta-recomp] extern in ps2_runtime.h (the inline dispatch)
-void ps2ClearCheckpointUnwind() { g_checkpointUnwind = false; }
+// EeFastClock::unwinding is that mark; the scheduler's run loop clears it.
 
 // [gta-recomp] PS2X_TRACE_VU1=1: per VU1 program start address, runs / XGKICKs / where it stopped, every 5 s.
 extern uint64_t g_vu1XgkickCount;
@@ -839,15 +838,54 @@ static void UploadFrame(present::Picture &tex, present::Picture &shown, PS2Runti
     s_hasUploadedFrame = true;
 }
 
+namespace
+{
+    // [gta-recomp] The tables of code written by tools/ee_opt.py (register_functions.cpp); none in code it hasn't touched.
+    struct CallTargets
+    {
+        PS2Runtime::RecompiledFunction *targets = nullptr; // what direct calls load, by slot
+        const uint32_t *addresses = nullptr;               // the function each slot stands for, ascending
+        uint32_t count = 0u;
+        const uint32_t *inlined = nullptr; // the functions copied into their callers, by slot
+        uint32_t inlinedCount = 0u;
+    };
+    CallTargets &callTargets()
+    {
+        static CallTargets tables;
+        return tables;
+    }
+    PS2Runtime *g_guestLimitsRuntime = nullptr;
+}
+
+void ps2SetCallTargets(PS2Runtime::RecompiledFunction *targets, const uint32_t *addresses, uint32_t count, const uint32_t *inlined, uint32_t inlinedCount)
+{
+    callTargets() = {targets, addresses, count, inlined, inlinedCount};
+}
+
+void PS2Runtime::refreshGuestLimits() noexcept
+{
+    m_guest.limit = g_ps2FastReadLimit != 0u && g_ps2FastWriteLimit != 0u ? PS2_RAM_SIZE : 0u;
+}
+
+void ps2RefreshGuestLimits()
+{
+    if (g_guestLimitsRuntime)
+        g_guestLimitsRuntime->refreshGuestLimits();
+}
+
 PS2Runtime::PS2Runtime()
 {
+    refreshGuestLimits();
+    g_guestLimitsRuntime = this;
+    std::fill_n(m_guest.inlineOk, std::min(callTargets().inlinedCount, GuestHot::kInlineSlots), uint8_t{1});
+
     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
 
     m_eeScheduler = std::make_unique<EeScheduler>(*this);
     { // [gta-recomp] inline dispatch / checkpoint fast paths (ps2_runtime.h); PS2X_FAST_DISPATCH=0 turns them off
         const char *fast = std::getenv("PS2X_FAST_DISPATCH");
-        m_eeClock = (fast && fast[0] == '0') ? nullptr : &m_eeScheduler->fastClock();
+        m_eeScheduler->setFastClock(!(fast && fast[0] == '0'));
     }
 
     // Assign rather than memset: R5900Context's constructor zeroes itself and
@@ -895,6 +933,8 @@ void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
 
 PS2Runtime::~PS2Runtime()
 {
+    if (g_guestLimitsRuntime == this)
+        g_guestLimitsRuntime = nullptr;
     try
     {
         requestStop();
@@ -1675,6 +1715,14 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
     }
 
     g_ps2RecompiledFunctionTable[slot] = func;
+    // [gta-recomp] direct calls have a table of their own, and small functions may be in their callers already
+    const CallTargets &calls = callTargets();
+    const uint32_t *const end = calls.addresses + calls.count;
+    if (const uint32_t *at = std::lower_bound(calls.addresses, end, address); at != end && *at == address)
+        calls.targets[at - calls.addresses] = func ? func : lookupFunction(address);
+    for (uint32_t i = 0u; i < std::min(calls.inlinedCount, GuestHot::kInlineSlots); ++i)
+        if (calls.inlined[i] == address)
+            m_guest.inlineOk[i] = 0u;
     return true;
 }
 
@@ -1946,7 +1994,7 @@ bool PS2Runtime::dispatchGuestBranchSlow(uint8_t *rdram,
     // this charge bounds straight-line call chains that have no local loop.
     if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
     {
-        g_checkpointUnwind = true;
+        m_eeClock.unwinding = true;
         return false;
     }
 
@@ -1987,12 +2035,17 @@ bool PS2Runtime::dispatchGuestBranchSlow(uint8_t *rdram,
     const uint32_t entryPc = ctx->pc;
     targetFn(rdram, ctx, this);
 
-    if (isStopRequested() || ctx->pc == 0u || g_checkpointUnwind)
+    return guestCallEnded(ctx, entryPc, fallthroughPc);
+}
+
+bool PS2Runtime::guestCallEnded(R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc)
+{
+    if (isStopRequested() || ctx->pc == 0u || m_eeClock.unwinding)
     {
         return false;
     }
 
-    if (ctx->pc == entryPc)
+    if (ctx->pc == targetPc)
     {
         ctx->pc = fallthroughPc;
     }
@@ -3012,7 +3065,7 @@ bool PS2Runtime::eeCheckpointDueSlow(uint32_t cycles) noexcept
 {
     const bool due = m_eeScheduler->checkpointDue(cycles);
     if (due)
-        g_checkpointUnwind = true; // [gta-recomp] see g_checkpointUnwind
+        m_eeClock.unwinding = true; // [gta-recomp] see EeFastClock::unwinding
     return due;
 }
 

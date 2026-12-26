@@ -258,6 +258,7 @@ inline Ps2WriteWatch g_ps2WriteWatch{};
 inline constexpr uint32_t PS2_FAST_RAM_LIMIT = 0x01FFFFF0u; // main RAM, room for a 16-byte access
 inline uint32_t g_ps2FastReadLimit = PS2_FAST_RAM_LIMIT;
 inline uint32_t g_ps2FastWriteLimit = PS2_FAST_RAM_LIMIT;
+void ps2RefreshGuestLimits(); // after a change to them: code written by tools/ee_opt.py has limits of its own (GuestHot)
 void ps2WriteWatchHit(uint32_t guestAddr, uint32_t size, uint64_t value, const char *op, const R5900Context *ctx);
 // [gta-recomp] generated code entered mid-body at a pc with no resume label
 void ps2ReportUnlistedResume(const R5900Context *ctx, uint32_t functionStart);
@@ -333,6 +334,18 @@ class GSHwBackendHandle;
 class PS2Runtime
 {
 public:
+    // [gta-recomp] The EE clock's fast side: generated code reads it at every guest call and loop, so it comes first.
+    EeFastClock m_eeClock;
+    // [gta-recomp] What code written by tools/ee_opt.py reads (ps2_guest_code.h).
+    struct GuestHot
+    {
+        static constexpr uint32_t kInlineSlots = 3072u; // INLINE_SLOTS in tools/ee_opt.py
+        uint32_t limit = 0u; // an address below it is plain RAM: PS2_RAM_SIZE, 0 while a debug watch is armed
+        uint8_t inlineOk[kInlineSlots] = {}; // the small function with this slot may run in place: no hook replaced it
+    };
+    GuestHot m_guest;
+    void refreshGuestLimits() noexcept; // after g_ps2FastReadLimit / g_ps2FastWriteLimit changed
+
     // [gta-recomp] GPU GS renderer (paraLLEl-GS), or null when the CPU renderer draws.
     GSGpuRenderer *gpuRenderer() const { return m_gpu.get(); }
     // [gta-recomp] Hardware GS renderer (PS2X_GS=hw), owned by the GS front end; null otherwise.
@@ -415,7 +428,9 @@ public:
                                     uint32_t fallthroughPc,
                                     GuestBranchKind kind,
                                     const char *debugName);
-    bool dispatchGuestBranchSlow(uint8_t *rdram,
+    // [gta-recomp] A call that didn't simply come back to its fallthrough: a callee that left pc alone, a stop, an unwind.
+    [[gnu::cold]] bool guestCallEnded(R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc);
+    [[gnu::cold]] bool dispatchGuestBranchSlow(uint8_t *rdram,
                                  R5900Context *ctx,
                                  uint32_t targetPc,
                                  uint32_t sourcePc,
@@ -471,7 +486,7 @@ public:
     const EeScheduler &eeScheduler() const;
     void postEeEvent(EeEvent event);
     inline bool eeCheckpointDue(uint32_t cycles = 32u) noexcept; // [gta-recomp] inline when nothing is due
-    bool eeCheckpointDueSlow(uint32_t cycles) noexcept;
+    [[gnu::cold]] bool eeCheckpointDueSlow(uint32_t cycles) noexcept;
     [[noreturn]] void eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc);
 
     struct EeExitHandlerRegistration
@@ -598,7 +613,6 @@ private:
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
-    EeFastClock *m_eeClock = nullptr; // [gta-recomp] the scheduler's clock for the inline fast paths (null: off)
     std::unique_ptr<GSGpuRenderer> m_gpu; // [gta-recomp]
     GSHwBackendHandle *m_hw = nullptr; // [gta-recomp]
     uint64_t m_iopPendingEeCycles = 0u;   // [gta-recomp] see advanceIopEeCycles
@@ -655,29 +669,25 @@ extern const uint32_t g_ps2RecompiledFunctionTableEnd;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
 extern PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[];
 
-// [gta-recomp] a checkpoint asked the guest call chain to unwind to the scheduler (ps2_runtime.cpp)
-extern bool g_checkpointUnwind;
-
 inline bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc,
                                             uint32_t fallthroughPc, GuestBranchKind kind, const char *debugName)
 {
     // [gta-recomp] The slow path's call case without its out-of-line steps: charge the dispatch cycles (when nothing
     // is due - else the scheduler's checkpoint runs there), look the target up in the table, call it.
-    if ((kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall) && m_eeClock)
+    if (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall)
     {
         const uint32_t slot = (targetPc - g_ps2RecompiledFunctionTableBase) >> 2;
-        if ((targetPc & 3u) == 0u && targetPc >= g_ps2RecompiledFunctionTableBase && slot < g_ps2RecompiledFunctionTableSlotCount)
+        if ((targetPc & 3u) == 0u && slot < g_ps2RecompiledFunctionTableSlotCount) // (below the base: slot wraps, far too large)
         {
             const RecompiledFunction fn = g_ps2RecompiledFunctionTable[slot];
-            if (fn && m_eeClock->tryAdvance(EeFastClock::kDispatchCycles))
+            if (fn && m_eeClock.tryAdvance(EeFastClock::kDispatchCycles))
             {
                 ctx->pc = targetPc;
                 fn(rdram, ctx, this);
-                if (m_stopRequested.load(std::memory_order_relaxed) || ctx->pc == 0u || g_checkpointUnwind)
-                    return false;
-                if (ctx->pc == targetPc)
-                    ctx->pc = fallthroughPc;
-                return ctx->pc == fallthroughPc;
+                // (a stop request shows at the next call or back edge: requestStop leaves no room)
+                if (ctx->pc == fallthroughPc && !m_eeClock.unwinding) [[likely]]
+                    return true;
+                return guestCallEnded(ctx, targetPc, fallthroughPc);
             }
         }
     }
@@ -686,7 +696,7 @@ inline bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram, R5900Context *ctx, u
 
 inline bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
 {
-    if (m_eeClock && m_eeClock->tryAdvance(cycles))
+    if (cycles != 0u && (cycles & 7u) == 0u && m_eeClock.tryAdvance(cycles)) [[likely]]
         return false;
     return eeCheckpointDueSlow(cycles);
 }

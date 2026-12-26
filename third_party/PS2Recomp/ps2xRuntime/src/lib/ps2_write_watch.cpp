@@ -63,7 +63,7 @@ namespace ps2writewatch
         // guest RAM watched: mmap'd, registered for asynchronous write-protect and protected; null when the kernel can't
         uint8_t *allocateLinux(size_t bytes, std::string &why)
         {
-            void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void *p = mmap(nullptr, bytes + kGuardBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (p == MAP_FAILED)
             {
                 why = "mmap";
@@ -72,7 +72,7 @@ namespace ps2writewatch
             auto fail = [&](const char *what) -> uint8_t * {
                 why = std::string(what) + " (" + std::strerror(errno) + ")";
                 closeLinux();
-                munmap(p, bytes);
+                munmap(p, bytes + kGuardBytes);
                 return nullptr;
             };
             g_uffd = static_cast<int>(syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY));
@@ -181,7 +181,7 @@ namespace ps2writewatch
 #if defined(_WIN32)
         if (wanted() && !g_base)
         {
-            void *p = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+            void *p = VirtualAlloc(nullptr, bytes + kGuardBytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
             if (p)
             {
                 g_base = static_cast<uint8_t *>(p);
@@ -201,7 +201,8 @@ namespace ps2writewatch
             if (uint8_t *ram = allocateLinux(bytes, why))
             {
                 g_base = g_mapped = ram;
-                g_bytes = g_mappedBytes = bytes;
+                g_bytes = bytes;
+                g_mappedBytes = bytes + kGuardBytes;
                 g_generation.assign((bytes + kPageSize - 1u) >> kPageShift, 1u);
                 publishGenerations();
                 std::fprintf(stderr, "[write-watch] guest RAM watched (userfaultfd write-protect, PAGEMAP_SCAN)\n");
@@ -210,8 +211,8 @@ namespace ps2writewatch
             std::fprintf(stderr, "[write-watch] %s failed: not watched\n", why.c_str());
         }
 #endif
-        uint8_t *ram = new uint8_t[bytes];
-        std::memset(ram, 0, bytes);
+        uint8_t *ram = new uint8_t[bytes + kGuardBytes];
+        std::memset(ram, 0, bytes + kGuardBytes);
         return ram;
     }
 

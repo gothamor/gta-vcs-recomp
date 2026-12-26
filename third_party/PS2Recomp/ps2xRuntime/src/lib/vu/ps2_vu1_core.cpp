@@ -2286,7 +2286,7 @@ void VU1Interpreter::runVerified(uint8_t *vuCode, uint32_t codeSize,
                                  uint8_t *vuData, uint32_t dataSize,
                                  GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {
-    static uint32_t programs = 0u, mismatches = 0u;
+    static uint32_t programs = 0u, mismatches = 0u, cyclesOnly = 0u;
     const uint32_t startPc = m_state.pc;
     auto reference = std::make_unique<VU1Interpreter>(*this);
     reference->m_fastMode = false;
@@ -2338,13 +2338,15 @@ void VU1Interpreter::runVerified(uint8_t *vuCode, uint32_t codeSize,
     }
     if (what.empty() && referenceKicks != kicks)
         what = "xgkick packets (" + std::to_string(referenceKicks.size()) + " vs " + std::to_string(kicks.size()) + ")";
-    // [gta-recomp] cycles last: the compiled throughput variant legitimately finishes a few cycles early
+    // [gta-recomp] cycles last, and counted on their own (~89% of the programs, which hid anything else): the compiled
+    // throughput variant legitimately finishes a few cycles early
     if (what.empty() && reference->m_cycle != m_cycle)
-        what = "cycles " + std::to_string(reference->m_cycle) + " vs " + std::to_string(m_cycle);
+        ++cyclesOnly;
     if (!what.empty() && ++mismatches <= 40u)
         std::fprintf(stderr, "[vu1verify] program %u (start pc 0x%x): differs in %s%c", programs, startPc, what.c_str(), 10);
     if ((programs & 0xFFFu) == 0u)
-        std::fprintf(stderr, "[vu1verify] %u programs checked, %u differed%c", programs, mismatches, 10);
+        std::fprintf(stderr, "[vu1verify] %u programs checked, %u differed, %u more only in cycles%c", programs, mismatches,
+                     cyclesOnly, 10);
 }
 
 // PS2X_VU1_STAT=1: every 10 s, VU1 pairs run compiled vs interpreted and why (chain worker only)

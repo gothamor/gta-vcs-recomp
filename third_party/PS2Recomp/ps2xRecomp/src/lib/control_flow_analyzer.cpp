@@ -9,13 +9,60 @@
 
 namespace ps2recomp
 {
+    std::unordered_set<uint32_t> collectReferencedCode(const std::vector<Section> &sections)
+    {
+        std::unordered_set<uint32_t> found;
+        const auto add = [&](uint32_t address)
+        {
+            if ((address & 3u) != 0u)
+                return;
+            for (const auto &section : sections)
+            {
+                if (section.isCode && address >= section.address && address - section.address < section.size)
+                {
+                    found.insert(address);
+                    return;
+                }
+            }
+        };
+        for (const auto &section : sections)
+        {
+            if (!section.data || section.isBSS)
+                continue;
+            struct High
+            {
+                uint32_t value = 0u, at = 0u;
+                bool valid = false;
+            } high[32];
+            for (uint32_t offset = 0u; offset + 4u <= section.size; offset += 4u)
+            {
+                uint32_t word = 0u;
+                std::memcpy(&word, section.data + offset, 4);
+                if (!section.isCode)
+                {
+                    add(word);
+                    continue;
+                }
+                const uint32_t opcode = word >> 26, rs = (word >> 21) & 31u, rt = (word >> 16) & 31u;
+                if (opcode == OPCODE_LUI)
+                    high[rt] = {word << 16, offset, true};
+                else if ((opcode == OPCODE_ADDIU || opcode == OPCODE_ORI) && high[rs].valid && offset - high[rs].at <= 1024u)
+                    add(high[rs].value + (opcode == OPCODE_ORI ? word & 0xFFFFu
+                                                               : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(word & 0xFFFFu)))));
+            }
+        }
+        return found;
+    }
+
     ControlFlowAnalyzer::ControlFlowAnalyzer(
         const std::vector<Section> &sections,
         const std::unordered_map<uint32_t, std::vector<uint32_t>> &configuredJumpTableTargetsByAddress,
-        RecompilerReporter *reporter)
+        RecompilerReporter *reporter,
+        const std::unordered_set<uint32_t> *referencedCode)
         : m_sections(sections),
           m_configJumpTableTargetsByAddress(configuredJumpTableTargetsByAddress),
-          m_reporter(reporter)
+          m_reporter(reporter),
+          m_referencedCode(referencedCode)
     {
     }
 
@@ -190,6 +237,7 @@ namespace ps2recomp
         if (hasIndirectRegisterJump)
         {
             bool needsIndirectFallback = false;
+            bool hasIndirectCall = false; // [gta-recomp]
             for (const Instruction *jrInst : indirectJumps)
             {
                 if (jrInst->function == SPECIAL_JALR)
@@ -395,7 +443,27 @@ namespace ps2recomp
                 }
                 if (!foundTable)
                 {
-                    needsIndirectFallback = true;
+                    // [gta-recomp] A call (JALR) goes to a function; only an address held somewhere in the executable
+                    // can be another target. With those known, they alone stay possible entries of this function. A
+                    // label at every instruction (as for a JR without a table, a switch the analysis missed) kept
+                    // the compiler from carrying anything from one instruction to the next: 161,931 of them in 576
+                    // functions of VCS, only because these call a virtual method. (docs/PERFORMANCE.md 34)
+                    if (jrInst->function == SPECIAL_JALR && m_referencedCode)
+                        hasIndirectCall = true;
+                    else
+                        needsIndirectFallback = true;
+                }
+            }
+
+            if (hasIndirectCall && !needsIndirectFallback)
+            {
+                for (uint32_t addr : instructionAddresses)
+                {
+                    if (addr > function.start && addr < function.end && m_referencedCode->contains(addr))
+                    {
+                        result.entryPoints.insert(addr);
+                        result.indirectFallbackEntryPoints.insert(addr);
+                    }
                 }
             }
 

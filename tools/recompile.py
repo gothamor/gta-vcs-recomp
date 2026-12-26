@@ -7,6 +7,9 @@ Without an argument the disc is taken from VCS_ISO, iso=... in build/vcs.ini or 
 Stories*.iso' in the repository root. `--check` says whether generated/ is current (generated/recompile_stamp.json: a
 hash of the recompiler, its config and the function map). Uses the committed function map (game/vcs); Ghidra is only needed to redo the analysis
 (tools/ghidra_analyze.py). To recompile and build in one go: python tools/build.py --recompile
+
+The recompiler's output then goes through tools/ee_opt.py, which writes the same functions as faster C++. VCS_EE_OPT=0
+leaves it out: the code as the recompiler wrote it, one instruction at a time (slower; for debugging and comparisons).
 """
 import argparse
 import filecmp
@@ -37,6 +40,7 @@ STAMP_INPUTS = [
     "third_party/PS2Recomp/ps2xRuntime/include/runtime/ps2_address.h",
     "third_party/PS2Recomp/ps2xRuntime/include/runtime/ps2_memory.h",
     "tools/recompile.py",
+    "tools/ee_opt.py",
     "tools/vu1_recomp.py",
     "tools/sync_generated.py",
     "tools/make_config.py",
@@ -83,13 +87,21 @@ def why_recompile():
         return "the generated code has no stamp (made before stamps existed)"
     if stamp.get("inputs") != inputs_hash():
         return "the recompiler, its config or the function map changed"
+    if stamp.get("plain", False) != plain_wanted():
+        return "the generated code is the plain one (VCS_EE_OPT=0)" if stamp.get("plain") else "VCS_EE_OPT=0: the plain code is wanted"
     return None
+
+
+def plain_wanted():
+    """VCS_EE_OPT=0: the recompiler's output as it is, without tools/ee_opt.py."""
+    return os.environ.get("VCS_EE_OPT", "").strip() == "0"
 
 
 def write_stamp():
     os.makedirs(GENERATED, exist_ok=True)
     with open(STAMP, "w", encoding="utf-8") as f:
-        json.dump({"inputs": inputs_hash(), "source": tc.source_version(), "time": int(time.time())}, f, indent=1)
+        json.dump({"inputs": inputs_hash(), "source": tc.source_version(), "plain": plain_wanted(), "time": int(time.time())},
+                  f, indent=1)
 
 
 def run_logged(cmd, log, what):
@@ -98,6 +110,22 @@ def run_logged(cmd, log, what):
         print(tc.tail(log))
         tc.fail(f"{what} failed, {tc.describe_exit(code)} (full log: {tc.show(log)})",
                 tc.exit_failure(code) or "recompiler_failed", log)
+
+
+def translate(out):
+    """The recompiler (built, and the executable extracted) over the committed config: the plain generated C++ into the new
+    folder `out`. Returns its log."""
+    shutil.rmtree(out, ignore_errors=True)
+    with open(os.path.join(tc.ROOT, "game", "vcs", "vcs.toml"), encoding="utf-8") as f:
+        config = f.read()
+    config = re.sub(r'(?m)^output = .*$', lambda _: 'output = "%s"' % out.replace(os.sep, "/"), config)
+    config = re.sub(r'(?m)^input = .*$', lambda _: 'input = "%s"' % ELF.replace(os.sep, "/"), config)
+    fresh_toml = os.path.join(tc.BUILD, "vcs_fresh.toml")
+    with open(fresh_toml, "w", encoding="utf-8") as f:
+        f.write(config)
+    log = os.path.join(tc.BUILD, "recomp.log")
+    run_logged([tc.RECOMP_EXE, fresh_toml], log, "recompiler")
+    return log
 
 
 def recompile(iso, env=None, verbose=False):
@@ -127,20 +155,18 @@ def recompile(iso, env=None, verbose=False):
     # Generate into a scratch dir, then copy only changed files so rebuilds stay incremental.
     step("translating MIPS to C++", "translate")
     fresh = os.path.join(tc.BUILD, "generated_fresh")
-    shutil.rmtree(fresh, ignore_errors=True)
-    with open(os.path.join(tc.ROOT, "game", "vcs", "vcs.toml"), encoding="utf-8") as f:
-        config = f.read()
-    config = re.sub(r'(?m)^output = .*$', lambda _: 'output = "%s"' % fresh.replace(os.sep, "/"), config)
-    config = re.sub(r'(?m)^input = .*$', lambda _: 'input = "%s"' % ELF.replace(os.sep, "/"), config)
-    fresh_toml = os.path.join(tc.BUILD, "vcs_fresh.toml")
-    with open(fresh_toml, "w", encoding="utf-8") as f:
-        f.write(config)
-    log = os.path.join(tc.BUILD, "recomp.log")
-    run_logged([tc.RECOMP_EXE, fresh_toml], log, "recompiler")
-    with open(log, encoding="utf-8", errors="replace") as f:
+    with open(translate(fresh), encoding="utf-8", errors="replace") as f:
         for line in f:
             if "Warnings:" in line:
                 print("  " + line.strip())
+    if not plain_wanted():
+        step("making the generated C++ faster (tools/ee_opt.py)")
+        lean = os.path.join(tc.BUILD, "generated_lean")
+        shutil.rmtree(lean, ignore_errors=True)
+        if subprocess.run(tc.PY + [tc.tool("ee_opt.py"), fresh, lean], cwd=tc.ROOT).returncode != 0:
+            tc.fail("ee_opt.py failed", "recompiler_failed")
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh = lean
     subprocess.run(tc.PY + [tc.tool("sync_generated.py"), fresh, os.path.join(tc.ROOT, "generated", "ee")], cwd=tc.ROOT, check=True)
 
     # VU1 microcode -> C++ (runs instead of the VU1 interpreter while VU1 memory holds exactly that code)
