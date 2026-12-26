@@ -1033,6 +1033,11 @@ int main(int argc, char *argv[])
                 return reply("error refused");
             reply("ok " + std::to_string(settings::value(key)));
         });
+        // devicelost -> ok: as if the graphics card had been reset - the game ends with exit code 6
+        ps2control::addCommand("devicelost", [](const std::string &, ps2control::Reply reply) {
+            present::simulateDeviceLost();
+            reply("ok");
+        });
         // rendersize -> ok 1707x896: the size the picture is drawn at (the Graphics page shows it)
         ps2control::addCommand("rendersize", [](const std::string &, ps2control::Reply reply) { reply("ok " + renderSizeText()); });
         // choices <key> -> ok <label>|<label>...: what the menu's list of a Choice setting offers
@@ -1067,7 +1072,7 @@ int main(int argc, char *argv[])
 #endif
         std::cout.flush();
         std::cerr.flush();
-        std::_Exit(0);
+        std::_Exit(present::deviceLost() ? 6 : 0); // 6: the launcher says what happened (App::gameExitText)
     }
     catch (const std::exception &e)
     {

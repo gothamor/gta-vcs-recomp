@@ -368,7 +368,13 @@ second. Then it sends a `link` stage ("Linking and optimising the game (ThinLTO)
 time so far against the last link of the same kind (`link_times.json` in the build folder, per `thin` / `full` /
 `pgo`), held at 99% until it ends, `"note": "linking"`; with no earlier link, `total` 0 (an endless bar and "one long
 step"). Past the last time's length the eta is null ("longer than the last time"). Quick builds (no LTO) link in
-seconds and get no stage.
+seconds and get no stage. Nor does a Windows build folder with `&` or `^` in its path: the PRE_LINK command would break the
+link there (GitHub issues 196, 247), so it is left out.
+
+**A compiler that crashes** (2026-12-27, issue 245): `toolchain.cmake_build` starts the build once more from where it stopped;
+a second crash is the error `compiler_crashed`. **Downloads** go through `toolchain.urlopen`: on Windows, when Python can't
+check a site's certificate, Windows' own curl.exe, which can (issue 116). **Read-only Linux systems** build in a Distrobox
+container (docs/LINUX.md): doctor's codes `missing_container` and `no_distrobox`, the install's `container_failed`.
 
 **State files**: `generated/recompile_stamp.json` (a hash of what the generated code depends on: game/vcs, the
 recompiler, the runtime headers it compiles in, the translate / sync scripts; `recompile.py --check`),

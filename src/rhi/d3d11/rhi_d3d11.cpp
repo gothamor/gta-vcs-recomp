@@ -867,6 +867,8 @@ namespace rhi
                 makeBackbufferView();
             }
 
+            bool lost() const override { return m_lostReported; }
+
             void present(PresentMode mode) override
             {
                 const bool tearing = mode == PresentMode::Tearing && (m_swapFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);

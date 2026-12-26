@@ -99,7 +99,7 @@ def download(url, out):
     print("[setup] downloading " + url)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     try:
-        with urllib.request.urlopen(url, timeout=60) as r, open(out + ".part", "wb") as f:
+        with tc.urlopen(url, timeout=60) as r, open(out + ".part", "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             done = 0
             while True:

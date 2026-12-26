@@ -1616,3 +1616,20 @@ The game thread is the limit once the GPU isn't, and it is two thirds recompiled
 - 68 KB of plain memory behind guest RAM instead of a second address test per access: the PS2 has nothing there, and only an
   address within 68 KB of the end of RAM reaches it.
 - Not done: ordering functions in the executable by a profile (no gain measured), and dropping register saves.
+
+## 2026-12-27 - Crashes and broken installs from the GitHub issues (the user's scope; details Claude's)
+
+- **A lost graphics device ends the game** (exit code 6, explained by the launcher; issue 240). It used to log the reset
+  and go on: a frozen picture with the game running behind it. Making the device again with every texture, target and
+  pipeline while playing would be better, but is a large job, and the reset itself is the driver's or the hardware's.
+- **Read-only Linux systems build in a Distrobox container** (SteamOS, Bazzite, Silverblue; issues 57, 99, 111, 145, 187, 242).
+  Unlocking SteamOS or layering packages on an ostree image changes the player's system and is undone by its updates; the
+  container needs no password and both kinds of system bring Distrobox. Fedora 43 as the image: the game runs on the host,
+  so what it is linked with must not be newer than the host's. `build.py` starts itself again in the container, so the
+  launcher and every other tool stay as they were.
+- **curl.exe when Python can't check a certificate** (Windows; issue 116), not an unchecked download: Windows fetches missing
+  root certificates only for its own programs. Pinned SHA-256s are checked as before.
+- **A crashed compiler is started once more** (issue 245). Not more often: a PC that crashes it twice has a problem the
+  player should hear about.
+- **No separate link step in the progress in Windows folders with & or ^** (issues 196, 247): the marker's PRE_LINK command
+  is what broke the link there, and progress is worth less than a build.

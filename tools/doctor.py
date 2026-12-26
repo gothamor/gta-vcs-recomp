@@ -16,6 +16,7 @@ import argparse
 import ctypes
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -75,6 +76,9 @@ def place_warnings(path, what):
     if tc.IS_WINDOWS and len(path) > 60:
         warn("long_path", "%s's path is long (%d characters); some build files go deep below it and Windows limits "
                           "paths to 260. A short one like D:\\VCS is safest" % (what, len(path)))
+    if tc.IS_WINDOWS and any(c in path for c in "&^%!"):
+        warn("special_letters", "%s's path has a &, ^, %% or ! in it, which Windows' command line gives a meaning of its "
+                                "own: if the build fails, move it to a folder without" % what)
     try:
         path.encode("ascii")
     except UnicodeEncodeError:
@@ -192,6 +196,15 @@ def check_compiler():
         missing = tc.linux_missing(tc.build_env(), quiet=True)
         if not missing:
             return {"ok": True, "code": "ok", "message": "clang and every package the build needs"}
+        if tc.linux_read_only():
+            if tc.container_ready():
+                return {"ok": True, "code": "ok", "message": "clang and every package, in the container " + tc.CONTAINER}
+            found = bool(shutil.which("distrobox"))
+            return {"ok": False, "code": "missing_container" if found else "no_distrobox",
+                    "missing": [label for label, _ in missing], "packages": tc.container_packages(),
+                    "command": "/usr/bin/python3 -I %s --install-deps" % shlex.quote(tc.tool("build.py")),
+                    "message": "This system's own files are read-only, so the build tools go into a container" if found else
+                    "This system's own files are read-only and Distrobox isn't installed"}
         packages = [p for _, p in missing]
         return {"ok": False, "code": "missing_packages", "missing": [label for label, _ in missing],
                 "packages": packages, "command": " ".join(tc.linux_packages_command(missing)),

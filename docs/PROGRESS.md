@@ -1140,6 +1140,18 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       Not checked here: the Linux SPIR-V (now the pinned glslang's, not the distribution's) on Linux, and a macOS game
       build - CI and the user's Mac.
 
+### Crashes and broken installs (2026-12-27, from the GitHub issues)
+- [x] Random crash after minutes of play (241): a read past the end of a packet. The packet flush against unreadable memory:
+      the old code dies (SIGBUS), the new one refuses it.
+- [~] AMD on Linux, crash on the first frame (210, 237): written, compiles; to run on such a card.
+- [x] A lost graphics card ends the game with a message (240, 34); tried with `gamectl.py devicelost` on the Mac.
+- [~] SteamOS / Bazzite / Silverblue: the build in a Distrobox container (57, 99, 111, 145, 187, 242); checked with a
+      stand-in, to do on a real one.
+- [~] Windows: folders with & (196, 247), missing root certificates (116), a crashing compiler (245): the Python parts
+      checked on the Mac; the & fix to run on Windows.
+- [~] SDL's stale answer after a glibc update (225): to run on Linux.
+- [x] Compile steps of files called error no longer show as errors (149).
+
 ## Useful switches
 | Env var | Effect |
 |---|---|
@@ -1347,6 +1359,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_RWATCH=lo,hi` | which code reads a guest range |
 | `PS2X_HW_DUMP=<frame>` | dump HW render targets + display as PPM |
 | `PS2X_HW_DUMP_KEY=1` | F12 does the same for the next frame with draws (the draw log on stderr). Off by default since 2026-11-10: F12 is the screenshot / record key of Steam, Bandicam and others (GitHub issue 89) |
+| `python tools/gamectl.py devicelost` | the game ends as if the graphics card had been reset (exit code 6) |
 | `python tools/run.py N name --hidden` + `python tools/gamectl.py ...` | hidden test run driven over the control channel |
 | `python tools/gamectl.py gameinfo` | the F3 game-state panel's lines: player (position, heading, state, health), vehicle, camera, clock / area / pauses, pools, scripts |
 | `python tools/scenes.py capture OUT` / `compare REF NEW` | reference scenes (screenshots + perf) from an empty card; diff two captures |

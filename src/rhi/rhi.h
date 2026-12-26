@@ -340,6 +340,8 @@ namespace rhi
             Tearing,
         };
         virtual void present(PresentMode mode) = 0;
+        // The graphics card was reset or removed (seen at the last present / submit): this device draws nothing any more.
+        virtual bool lost() const { return false; }
         // The input snapshot time (steady_clock ns) of the frame about to be presented: a backend that can tell when the
         // GPU finished it reports the input-to-screen delay (Vulkan: PS2X_RHI_STATS). Before present.
         virtual void setFrameInputTime(int64_t) {}

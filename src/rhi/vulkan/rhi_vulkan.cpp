@@ -1511,6 +1511,24 @@ namespace rhi
                 f2.features.shaderClipDistance = VK_TRUE;
                 f2.features.samplerAnisotropy = supported.samplerAnisotropy;
                 std::vector<const char *> extensions{VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+                // dynamicDepth()'s commands are core Vulkan 1.3, but RADV (Mesa 26.3.1) makes the cache of pixel shader
+                // epilogs only when this older feature is on, and looks a shader that writes depth up in it all the same:
+                // the HUD's depth fill crashed in vkCmdDraw on the first frame (GitHub issues 210, 237). On wherever the
+                // driver has it; not required, as 1.3 doesn't promise the extension's name.
+                VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamicState{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+                if (dynamicDepth() && deviceHas(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME))
+                {
+                    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    query.pNext = &dynamicState;
+                    vkGetPhysicalDeviceFeatures2(m_core->physical, &query);
+                    if (dynamicState.extendedDynamicState)
+                    {
+                        dynamicState.pNext = nullptr;
+                        f12.pNext = &dynamicState;
+                        extensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+                    }
+                }
                 if (!m_offscreen)
                     extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
                 // GPU time on the CPU's clock (the input delay, PS2X_RHI_STATS): CLOCK_MONOTONIC is steady_clock on Linux
@@ -2787,8 +2805,11 @@ namespace rhi
                 vkSetDebugUtilsObjectNameEXT(m_core->device, &ni);
             }
 
+            bool lost() const override { return m_lost; }
+
             void reportLost(VkResult r, const char *what)
             {
+                m_lost = m_lost || r == VK_ERROR_DEVICE_LOST;
                 if (m_lostReported)
                     return;
                 m_lostReported = true;
@@ -3099,6 +3120,7 @@ namespace rhi
             std::unique_ptr<VkBuf> m_zeroBuffer;
 
             bool m_lostReported = false;
+            bool m_lost = false; // VK_ERROR_DEVICE_LOST: nothing more is drawn
             struct Stats
             {
                 uint64_t frames = 0, draws = 0, passes = 0, suspends = 0, barriers = 0, waits = 0, uploaded = 0, pipelines = 0;

@@ -981,13 +981,65 @@ def long_path(path):
     return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
 
 
+class _CurlDownload:
+    """What urlopen returns, as far as the tools use it, read from curl.exe's output."""
+
+    def __init__(self, cmd):
+        self.headers = {}  # (no Content-Length: the progress shows what has come so far)
+        self.process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+
+    def read(self, size=-1):
+        data = self.process.stdout.read(size)
+        if not data or size < 0:  # the end: whole, or did curl stop?
+            error = self.process.stderr.read().decode("utf-8", "replace").strip()
+            if self.process.wait() != 0:
+                raise OSError(error or "curl stopped with exit code %d" % self.process.returncode)
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.stdout.close()
+        self.process.stderr.close()
+        self.process.wait()
+
+
+def _windows_curl():
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    return path if IS_WINDOWS and os.path.isfile(path) else None
+
+
+def urlopen(request, timeout=60):
+    """urllib's urlopen; on Windows, when Python can't check a site's certificate, Windows' own curl.exe instead. Windows
+    fetches root certificates when one of its own programs first needs them, and Python only sees those it already has: on
+    a fresh PC GitHub's was missing ("unable to get local issuer certificate", GitHub issue 116). curl.exe checks the
+    certificate just as strictly, through Windows."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.URLError as e:
+        curl = _windows_curl()
+        if not isinstance(e.reason, ssl.SSLCertVerificationError) or not curl:
+            raise
+    url, headers = (request, {}) if isinstance(request, str) else (request.full_url, request.headers)
+    print("[toolchain] Python can't check %s's certificate: downloading with Windows' curl" % url.split("/")[2])
+    cmd = [curl, "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", str(timeout)]
+    for name, value in headers.items():
+        cmd += ["--header", "%s: %s" % (name, value)]
+    return _CurlDownload(cmd + [url])
+
+
 def _download_tool(title, downloads, probe, minimum, names, hint=CMAKE_HINT, code="no_cmake", need=None):
     """Unpacks this platform's build from `downloads` into TOOLS_DIR (once) and returns its program; fails (`code`,
     with `hint` on what to do instead) when there is none for this machine or it can't be fetched."""
     import hashlib
     import http.client
     import tarfile
-    import urllib.request
     import zipfile
     key = download_platform()
     need = need or "%s %s or newer" % (title, _version_text(minimum))
@@ -1002,7 +1054,7 @@ def _download_tool(title, downloads, probe, minimum, names, hint=CMAKE_HINT, cod
     try:
         os.makedirs(TOOLS_DIR, exist_ok=True)
         digest = hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=120) as r, open(archive + ".part", "wb") as f, \
+        with urlopen(url, timeout=120) as r, open(archive + ".part", "wb") as f, \
                 Progress("[toolchain] " + title) as progress:
             total = int(r.headers.get("Content-Length") or 0)
             done = 0
@@ -1559,6 +1611,60 @@ def launcher_compiler_defines(env):
     return defines
 
 
+# ---- Linux systems whose own files are read-only (SteamOS, Bazzite, Silverblue) ----------------------------------
+# Their package manager refuses, or skips packages that count as installed though their headers were left out (SteamOS;
+# GitHub issues 57, 99, 111, 145, 187, 242). They come with Distrobox instead: a container with a distribution of its own that
+# shares the home folder, so the build runs in there and the game it makes runs on the system itself. Fedora 43: its
+# glibc is no newer than these systems' (a program needs the glibc it was linked with, or a newer one).
+CONTAINER = "vcs-build"
+CONTAINER_IMAGE = "registry.fedoraproject.org/fedora-toolbox:43"
+CONTAINER_MARKER = os.path.join(BUILD, "container.json")  # what was installed in it, written once that worked
+
+
+def in_container():
+    return os.path.exists("/run/.containerenv") or os.path.exists("/.dockerenv")
+
+
+def linux_read_only():
+    """A Linux whose packages can't simply be installed: ostree images (Bazzite, Silverblue...) and SteamOS."""
+    if IS_WINDOWS or IS_MACOS or in_container():
+        return False
+    return os.path.exists("/run/ostree-booted") or _os_release().get("ID", "").lower() == "steamos"
+
+
+def container_packages():
+    """Fedora's packages for the game and the launcher; Mesa's drivers: a PGO build plays the game in there."""
+    names = "python3 cmake ninja-build clang lld llvm mesa-vulkan-drivers " + " ".join(
+        packages[1] for _, _, packages in LINUX_DEPS + LAUNCHER_LINUX_DEPS)
+    return sorted(set(names.split()))
+
+
+def container_command(*command):
+    """`command` run in the build container (no terminal: its output goes where ours does)."""
+    return ["distrobox", "enter", "--no-tty", "--name", CONTAINER, "--"] + list(command)
+
+
+def container_exists():
+    if not shutil.which("distrobox"):
+        return False
+    try:
+        out = subprocess.run(["distrobox", "list", "--no-color"], capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(CONTAINER in [cell.strip() for cell in line.split("|")] for line in out.splitlines())
+
+
+def container_ready():
+    """The container is there with every package this version needs."""
+    try:
+        with open(CONTAINER_MARKER, encoding="utf-8") as f:
+            done = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return done == {"image": CONTAINER_IMAGE, "packages": container_packages()} and container_exists()
+
+
 def linux_install_command(packages, sudo="sudo"):
     """The command that installs these packages on this distro (a list; `sudo` may be "pkexec" or "")."""
     family = _linux_family()
@@ -1588,6 +1694,10 @@ def check_linux_deps(env, deps=None):
         return True
     for label, _ in missing:
         print("[deps] missing: " + label)
+    if linux_read_only():
+        print("[deps] this system's own files are read-only, so they go into a container (Distrobox); set it up with:\n"
+              "    python3 tools/build.py --install-deps")
+        return False
     if apt_llvm_repo(missing):
         print("[deps] this release's clang is too old for the game: LLVM's repository (apt.llvm.org) comes first")
         print("[deps] install them with:\n    " + " ".join(linux_packages_command(missing)))
@@ -1658,6 +1768,18 @@ class _GameLink:
 
 
 def cmake_build(env, target, log_name, verbose=False, build_dir=BUILD_DIR, link=None):
+    """_cmake_build, once more when the compiler itself crashed: that is rarely the code's fault (the same file compiles
+    everywhere else) but a processor or memory error of the moment, and the build goes on where it stopped (GitHub issue
+    245). A second crash is reported as one."""
+    if _cmake_build(env, target, log_name, verbose, build_dir, link, last=False):
+        return True
+    if build_failure(os.path.join(BUILD, log_name)) != "compiler_crashed":
+        return False
+    print("[build] the compiler crashed: trying once more from there")
+    return _cmake_build(env, target, log_name, verbose, build_dir, link)
+
+
+def _cmake_build(env, target, log_name, verbose=False, build_dir=BUILD_DIR, link=None, last=True):
     """Builds `target` under a progress line (Ninja's [done/total]); prints errors and link steps (everything with
     verbose). link=(kind, title): the game's link becomes a stage of its own (_GameLink). False on failure."""
     log = os.path.join(BUILD, log_name)
@@ -1675,7 +1797,8 @@ def cmake_build(env, target, log_name, verbose=False, build_dir=BUILD_DIR, link=
                 verb = step.group(3)
                 progress.update(int(step.group(1)), int(step.group(2)),
                                 "linking" if verb == "Linking" else "compiling" if verb == "Building" else "")
-            if verbose or (_INTERESTING.search(line) and "Wdeprecated" not in line):
+            # (a compile step isn't news, whatever its file is called: SDL_error.c looked like an error, GitHub issue 149)
+            if verbose or (_INTERESTING.search(line) and "Wdeprecated" not in line and not (step and step.group(3) == "Building")):
                 progress.message(line)
         ok = proc.wait() == 0
         progress.poll = None
@@ -1689,7 +1812,8 @@ def cmake_build(env, target, log_name, verbose=False, build_dir=BUILD_DIR, link=
         if code == "file_dates":
             print("[build] Ninja kept finding files newer than its own: some are dated after the PC's clock. Check the "
                   "clock and time zone, then build again (files in the folder dated in the future are set to now)")
-        event(error=code, message=f"building {target} failed", log=show(log).replace(os.sep, "/"))
+        if last or code != "compiler_crashed":
+            event(error=code, message=f"building {target} failed", log=show(log).replace(os.sep, "/"))
     return ok
 
 
@@ -1736,6 +1860,8 @@ def build_failure(log):
         return "file_locked"
     if "out of memory" in text or "bad_alloc" in text or "not enough memory" in text:
         return "out_of_memory"
+    if "frontend command failed due to signal" in text or "please submit a bug report to https://github.com/llvm" in text:
+        return "compiler_crashed"
     if "still dirty after" in text:
         return "file_dates"  # Ninja re-running CMake for ever: files dated in the future (fix_future_files)
     return "build_failed"

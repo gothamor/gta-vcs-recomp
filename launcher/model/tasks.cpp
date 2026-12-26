@@ -106,6 +106,10 @@ namespace launcher
             {"file_dates", {"Files are dated in the future",
                             "Some files in the folder are newer than the PC's clock, so the build keeps starting over. "
                             "Check that Windows' clock and time zone are right, then build again."}},
+            {"compiler_crashed", {"The compiler crashed, twice",
+                                  "That is rarely the game's fault: often an overclock, faulty memory, or an Intel 13th / "
+                                  "14th generation processor that needs its BIOS update. Build again; it continues where "
+                                  "it stopped."}},
             {"build_failed", {"The build failed", "Open the log for the details, or copy a report for help."}},
             {"recompiler_failed", {"Recompiling the game failed", "Open the log for the details, or copy a report for help."}},
             {"cpu_unsupported", {"This processor is too old for the game",
@@ -139,6 +143,14 @@ namespace launcher
             {"missing_packages", {"Packages the build needs are missing",
                                   "Use \"Install packages\" on the Build tools step (it asks for your password), or "
                                   "\"Install in a terminal\"."}},
+            {"missing_container", {"The build tools go into a container",
+                                   "Use \"Set up the container\" on the Build tools step."}},
+            {"no_distrobox", {"Distrobox isn't installed",
+                              "This system's own files are read-only, so the game is built in a container that Distrobox "
+                              "makes. Install Distrobox (distrobox.it), then choose Check again."}},
+            {"container_failed", {"The container couldn't be set up",
+                                  "Open the log for the message. It downloads about 1 GB: check the internet connection "
+                                  "and the free space, then try again - it goes on from what is there."}},
             {"no_polkit", {"No password prompt could be shown",
                            "Use \"Install in a terminal\" on the Build tools step: the command runs there and asks "
                            "for your password."}},
@@ -665,8 +677,10 @@ namespace launcher
         // Apple's Command Line Tools: build.py --install-deps runs xcode-select --install (macOS' own installer)
         runTool("tools", "Installing Apple's Command Line Tools", {toolPath(root, "build.py"), "--install-deps", "--progress", "json"});
 #else
-        // the distribution's packages, through pkexec (the desktop's password prompt): build.py --install-deps
-        runTool("tools", "Installing the packages the build needs",
+        // the distribution's packages, through pkexec (the desktop's password prompt), or on a read-only system a
+        // Distrobox container with them: build.py --install-deps
+        runTool("tools", doctor["compiler"]["code"].str() == "missing_container" ? "Setting up the build container"
+                                                                               : "Installing the packages the build needs",
                 {toolPath(root, "build.py"), "--install-deps", "--progress", "json"});
 #endif
     }
@@ -844,6 +858,8 @@ namespace launcher
         case 4: return "The game says this is not the supported disc (GTA: Vice City Stories USA, SLUS-21590).";
         case 5: return "The game could not start its window, graphics or sound. Update the graphics driver; "
                        "the log has the details.";
+        case 6: return "The graphics card stopped responding, so the game had to close. Update the graphics driver; if "
+                       "it keeps happening, lower the internal resolution or undo any overclock.";
         default: break;
         }
 #ifndef _WIN32

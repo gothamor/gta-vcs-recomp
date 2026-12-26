@@ -527,10 +527,15 @@ ps2x_stage_ffmpeg_runtime_dlls(ps2EntryRunner)
 
 # [gta-recomp] marks the start of the game's link for tools/build.py's progress: Ninja prints a step when it ends, and
 # with ThinLTO the link is the longest step of a build (the whole game is optimised and compiled to machine code there)
-add_custom_command(TARGET ps2EntryRunner PRE_LINK
-    COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/game_link.started"
-    VERBATIM
-)
+# Not in a Windows folder with & or ^ in its path: a link with a command before it is one cmd.exe inside another there,
+# whose quotes no longer cover the folder's name - "'Recomps' is not recognized..." (GitHub issues 196, 247). Without
+# one CMake writes a single cmd.exe, as for every other step. The build then shows no separate link step.
+if(NOT (CMAKE_HOST_WIN32 AND "${CMAKE_COMMAND}|${CMAKE_BINARY_DIR}" MATCHES "[&^]"))
+    add_custom_command(TARGET ps2EntryRunner PRE_LINK
+        COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/game_link.started"
+        VERBATIM
+    )
+endif()
 
 if(PS2X_IS_VITA)
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1") 

@@ -3455,6 +3455,12 @@ void PS2Runtime::run()
         ps2control::pump(capturePng, shootPng, [this] { requestStop(); });
         present::setFrameInputTime(gsHwShownInputNs()); // [gta-recomp] input-to-screen delay (PS2X_RHI_STATS)
         present::present();
+        if (present::deviceLost()) // [gta-recomp] a reset graphics card: end (main.cpp: exit code 6) instead of a frozen
+        {                          // picture with the game running on behind it (GitHub issue 240)
+            std::fprintf(stderr, "[run] the graphics card stopped responding: closing the game\n");
+            requestStop();
+            break;
+        }
         spikeT[5] = SpikeClock::now();
         if (spikeMs > 0.0)
         {

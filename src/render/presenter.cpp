@@ -250,7 +250,16 @@ namespace present
 
     void setPresentMode(int mode) { g_presentMode = static_cast<rhi::Device::PresentMode>(mode); }
 
-    void present() { g_device->present(g_presentMode); }
+    bool g_deviceLost = false;
+
+    void present()
+    {
+        g_device->present(g_presentMode);
+        g_deviceLost = g_deviceLost || g_device->lost();
+    }
+
+    bool deviceLost() { return g_deviceLost; }
+    void simulateDeviceLost() { g_deviceLost = true; }
 
     void setFrameInputTime(int64_t steadyNs) { g_device->setFrameInputTime(steadyNs); }
 

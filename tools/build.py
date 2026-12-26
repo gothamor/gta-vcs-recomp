@@ -6,7 +6,9 @@
     python tools/build.py --recompile-if-needed [ISO]   the same, recompiling only when generated/ is not current
                                                 (generated/recompile_stamp.json; what the launcher runs)
     python tools/build.py --launcher            build the launcher (VCSLauncher(.exe) in the repository root; no disc)
-    python tools/build.py --install-deps        Linux: install the missing packages (the desktop's password prompt)
+    python tools/build.py --install-deps        Linux: install the missing packages (the desktop's password prompt); on
+                                                SteamOS / Bazzite / Silverblue in a Distrobox container, where the
+                                                builds then run by themselves
     python tools/build.py --progress json       also print `@vcs {...}` events for the launcher (toolchain.py)
     python tools/build.py --quick               no link-time optimisation: fast rebuilds while changing code
     python tools/build.py --iop-tests           build and run the IOP / SPU2 unit tests (build/iop_tests, no disc)
@@ -46,8 +48,10 @@ import filecmp
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -82,6 +86,9 @@ def main():
     if a.recompile is not None and a.recompile_if_needed is not None:
         ap.error("--recompile and --recompile-if-needed: one or the other")
 
+    stop_with_the_host()
+    if not a.check_deps and not a.install_deps and tc.linux_read_only() and tc.container_ready():
+        sys.exit(build_in_container(sys.argv[1:]))
     env = tc.build_env()
     if a.check_deps:
         if tc.IS_WINDOWS:
@@ -203,6 +210,8 @@ def install_deps(env):
     packages = [p for _, p in missing]
     for label, pkgs in missing:
         print("[deps] missing: %s (%s)" % (label, pkgs))
+    if tc.linux_read_only():
+        return install_container()
     terminal = " ".join(tc.linux_packages_command(missing))
     if not shutil.which("pkexec"):
         tc.fail("pkexec isn't installed: run this in a terminal, then check again:\n    " + terminal, "no_polkit")
@@ -224,6 +233,77 @@ def install_deps(env):
     print("[deps] installed: " + " ".join(packages))
     tc.event(result="ok", installed=packages)
     return 0
+
+
+def install_container():
+    """A read-only Linux (tc.linux_read_only): the build container made and filled, as this user - no password. Safe to
+    run again: what is there stays. Fails with no_distrobox where Distrobox isn't installed."""
+    if not shutil.which("distrobox"):
+        tc.fail("this system's own files are read-only and Distrobox isn't installed: install it (distrobox.it), then "
+                "check again", "no_distrobox")
+    if tc.container_ready():
+        print("[deps] nothing to install: the build container (%s) is ready" % tc.CONTAINER)
+        tc.event(result="ok", installed=[])
+        return 0
+
+    def run(cmd, what):
+        print("[container] " + " ".join(cmd), flush=True)
+        code = subprocess.call(cmd, stdin=subprocess.DEVNULL)
+        if code != 0:
+            tc.fail("%s stopped with exit code %d (above)" % (what, code), "container_failed")
+
+    if not tc.container_exists():
+        tc.stage("container", "Making the build container")
+        run(["distrobox", "create", "--yes", "--no-entry", "--name", tc.CONTAINER, "--image", tc.CONTAINER_IMAGE],
+            "making the container")
+    tc.stage("packages", "Installing the packages in the container")
+    packages = tc.container_packages()
+    run(tc.container_command("sudo", "dnf", "install", "-y", *packages), "installing the packages")
+    run(tc.container_command("python3", "-I", tc.tool("build.py"), "--check-deps"), "checking the packages")
+    os.makedirs(tc.BUILD, exist_ok=True)
+    with open(tc.CONTAINER_MARKER, "w", encoding="utf-8") as f:
+        json.dump({"image": tc.CONTAINER_IMAGE, "packages": packages}, f)
+    print("[deps] the build container (%s) is ready" % tc.CONTAINER)
+    tc.event(result="ok", installed=packages)
+    return 0
+
+
+def build_in_container(args):
+    """This build.py with the same arguments in the build container; its output and events pass through. The pipe is how
+    the container notices that this end was stopped (the launcher's Cancel): stop_with_the_host."""
+    print("[build] building in the container " + tc.CONTAINER, flush=True)
+    cmd = tc.container_command("env", "VCS_CONTAINER_BUILD=1", "python3", "-u", "-I", tc.tool("build.py"), *args)
+    process = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    try:
+        process.stdin.write(b"go\n")
+        process.stdin.flush()
+    except OSError:
+        pass  # it ended already: its exit code says why
+    return process.wait()
+
+
+def stop_with_the_host():
+    """In the container: end this build when the build.py outside is gone. Stopping that one doesn't stop what it started
+    in here, and a second build would then run beside the first in the same folder. Only once "go" has come through: the
+    pipe works then, and its end means what it should."""
+    if os.environ.pop("VCS_CONTAINER_BUILD", "") != "1":
+        return
+    pipe = os.fdopen(os.dup(0), "rb", buffering=0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)  # nothing the build starts reads the pipe
+    os.close(null)
+    try:
+        os.setpgid(0, 0)  # the compilers too, and nothing of the container's
+    except OSError:
+        pass  # leads its session already
+
+    def watch():
+        if pipe.read(3) == b"go\n":
+            while pipe.read(1):
+                pass
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def install_clt():

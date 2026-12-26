@@ -276,13 +276,19 @@ namespace screens
                 if (needCompiler)
                 {
                     const char *label = launcher::os::kMac        ? "Install the Command Line Tools"
+                                        : code == "missing_container" ? "Set up the container"
                                         : !launcher::os::kWindows ? "Install packages"
                                         : code == "no_clang"   ? "Add the Clang tools"
                                         : code == "old_clang"  ? "Update Visual Studio"
                                                                : "Install build tools";
-                    if (footerButton(footer, label, ButtonStyle::Primary, theme::icon::kDownload, !app.busy()))
+                    if (footerButton(footer, label, ButtonStyle::Primary, theme::icon::kDownload, !app.busy() && code != "no_distrobox"))
                         app.startInstallTools();
-                    if (!launcher::os::kWindows && !launcher::os::kMac)
+                    if (code == "no_distrobox")
+                    {
+                        if (footerButton(footer, "Get Distrobox", ButtonStyle::Ghost, theme::icon::kOpen, true, false))
+                            launcher::openUrl("https://distrobox.it/#installation");
+                    }
+                    else if (!launcher::os::kWindows && !launcher::os::kMac)
                     {
                         // the same command in a terminal: where there is no password prompt for pkexec to show
                         if (footerButton(footer, "Install in a terminal", ButtonStyle::Ghost, theme::icon::kCode, !app.busy(), false))
@@ -331,6 +337,12 @@ namespace screens
                 callout(body, y, theme::kAmber, launcher::errorHelp(code).title,
                         c["message"].str() + ". macOS opens Apple's installer for them (about 1 GB); when it has "
                         "finished, choose Check again.");
+            else if (needCompiler && code == "missing_container")
+                callout(body, y, theme::kAmber, launcher::errorHelp(code).title,
+                        c["message"].str() + " (Distrobox, which this system has). It downloads about 1 GB, asks for no "
+                        "password and changes nothing of the system. The game is then built in there and played as usual.");
+            else if (needCompiler && code == "no_distrobox")
+                callout(body, y, theme::kAmber, launcher::errorHelp(code).title, launcher::errorHelp(code).fix);
             else if (needCompiler)
                 callout(body, y, theme::kAmber, launcher::errorHelp(code).title,
                         c["message"].str() + ". The launcher installs them with your distribution's package manager and "

@@ -44,6 +44,26 @@ build (FetchContent), so no Vulkan SDK is needed.
 - The game is `build/vcs` and its settings are `build/vcs.ini`. Saves and caches go to `$XDG_DATA_HOME/VCSRecomp`
   (`~/.local/share/VCSRecomp`); `VCS_DATA_DIR` works as on Windows.
 
+### SteamOS, Bazzite, Silverblue (read-only systems)
+
+Their own files are read-only: `dnf` refuses, and SteamOS counts packages as installed whose headers it left out. The build
+goes into a Distrobox container instead (both kinds of system bring Distrobox), and the game it makes runs on the system
+itself. `build.py --install-deps`, or *Set up the container* on the launcher's Build tools step, does it (about 1 GB, no
+password); after that `build.py` runs itself in the container and nothing else changes:
+
+```
+python3 tools/build.py --install-deps                  # makes the container vcs-build (Fedora 43) and fills it
+python3 tools/build.py --recompile "<your disc>.iso"   # builds in there
+distrobox rm vcs-build                                 # to be rid of it
+```
+
+- `toolchain.linux_read_only` recognises them (`/run/ostree-booted`, `ID=steamos`), `container_ready` says whether the
+  container has every package this version needs (`build/container.json`), `build.py` `build_in_container` runs the build.
+- The disc and the source must be somewhere the container sees: the home folder, `/run/media`, `/mnt`, `/media`.
+- Stopping the outer `build.py` (the launcher's Cancel) ends the build inside: it notices its input closing
+  (`stop_with_the_host`).
+- Checked on a Mac with a stand-in for Distrobox only (2026-12-27). On a real Steam Deck / Bazzite: to do.
+
 ## The launcher
 
 Players get it as an AppImage with every release (`VCS-Recomp-<v>-x86_64.AppImage`, glibc 2.35+: Ubuntu 22.04,
@@ -141,4 +161,5 @@ prompt) or opens a terminal with the command. `VCS_LAUNCHER_VIDEO=x11|wayland`, 
 | The GitHub issues round of 2026-11-10 (0.2.5's changes: Purple Haze, the radio wheel, rotor damage, F12, the graphics card) | done (2026-11-10; PROGRESS.md milestone 9 has the numbers): first behind a locked desktop on the null renderer, then on the HD 520 with the window shown - all pass (`haze_check.py` with its picture, `controls_check.py` 75 of 75, `shakedown.py`), 57.5 fps at a 60 cap as before; the Vulkan backend got its `[rhi] graphics cards` line. 2026-11-12: merged with the setting's list of cards by name; the list, the "(integrated)" mark and the one log line seen on the HD 520. Not checked: a ThinLTO build, two cards |
 | The changes of 2026-11-10 - 11-14 (RSL memory limit, the on-foot wall fix, the macOS port's shared code, full screen by default, the motion blur's history, the MMI fixes, the radio off the air) | done (2026-11-14, quick build, HD 520, window shown): the recompile changed no generated file (#80: VCS uses none of the seven); `VCS_SELFTEST=1` all ok (the seven MMI macros included); `controls_check.py` 77 of 77; a night drive at 60 fps: `[gs-hw] motion blur` ghost 34-35 ms behind, 4 pictures kept, as on Windows; `[music-timing]` hooked; `[rsl-world] memory` lines; `saves.py`, `shakedown.py`, the launcher's `--self-test` pass. `controls_check`'s wall check now runs in god mode: Vic died in 2 of 10 rounds there and respawned at a hospital, where the mouse's turn measured nothing. Not checked: `memcheck.py`'s full run, a ThinLTO build |
 | The changes of 2026-11-26 / 27 (own MPEG-2 decoder, no FFmpeg, the recompiler's own libraries, own deflate, committed shaders) | done (2026-11-27, quick build, HD 520, window shown): `recompile.py --compare` against the generated/ee of 2026-11-14 (the old recompiler, the same inputs) - identical, 10,386 files, 1196 warnings / 561 errors. The game built without a warning; a fresh build folder fetches only SDL3, Dear ImGui, Vulkan-Headers, volk and VMA, and its recompiler and libraries build. `shaders.py check --rebuild`: the pinned glslang / SPIRV-Cross build here and give the committed bytes. `movie_check.py`: STINGS 321 / 321, INTRO 2527 / 2527, none dropped, at most 0.07 s from the sound. No FFmpeg baseline here, so FFmpeg's pictures came from GStreamer (`avdec_mpeg2video`, I420) through the game's own BT.601 formula: lowest 57.47 dB, median 60.7, largest difference 7 (Mac 57.38, Windows 57.5). Two cautions for that route: GStreamer's demuxer gives 2526 INTRO pictures, so the game's picture n is its n-1, and its `videoconvert` RGB reads ~43 dB against the game, while libmpeg2 and FFmpeg agree at ~60 - a colour conversion difference, not the decoder. Gameplay from the user card copy: three city spots and a 45 s drive draw normally on Vulkan; screenshots (our deflate) inflate through Python's zlib with valid CRCs. Launcher build + `--self-test` on the HD 520; `release.py --platform linux --worktree --allow-new-glibc`: 27 MB AppImage that self-tests, an old deps cache (with zlib, fmt, ELFIO...) fetched again with only the five, the shader inputs inside and current, and the payload configures offline from its deps/. Not checked: a ThinLTO build, the rig suite |
+| The crash and install fixes of 2026-12-27 | written on the Mac, not run on Linux: `VK_EXT_extended_dynamic_state` switched on for RADV (GitHub issues 210, 237: compiled against the pinned headers only), a lost device ends the game with code 6 (tried on Metal with `gamectl.py devicelost`), SDL's `posix_spawn` answers asked again at every configure (issue 225), the build container for read-only systems |
 | Performance on this laptop (i5 Skylake, HD 520: the "modest hardware" target) in PERFORMANCE.md | 30 locked (original timing), 60 locked at a 60 cap, ~83 shown fps uncapped (frame-rate independent; PERFORMANCE.md 16-18) |

@@ -88,7 +88,7 @@ python tools/doctor.py [--json]              # folder, compiler, disc, build sta
 python tools/build_dir.py [check|set P|reset] # the build folder elsewhere (.vcs-build-dir, VCS_BUILD_DIR): tc.BUILD follows;
                                              # the test tools keep writing to build\ in the source folder
 python tools/release.py [--ref vX | --worktree]   # the Windows release zip (build/dist); refuses game files. The number is
-                                             # VERSION (root; 0.3.0): bump it before tagging - the tag must match;
+                                             # VERSION (root; 0.3.1): bump it before tagging - the tag must match;
                                              # the notes: docs/releases/<tag>.md (else GitHub generates them)
 python3 tools/release.py --platform linux [--worktree --allow-new-glibc]   # the Linux AppImage (CI builds it on
                                              # Ubuntu 22.04 for glibc 2.35; a v* tag publishes zip + AppImage together)
@@ -275,6 +275,14 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
   game streams the same model in at another address, so such keys never stop coming. The RSL recordings were one
   (bounded since 2026-11-10, `VCS_RSL_RECORDINGS_MB`); `VCS_RSL_WORLD_LOG=1` prints what they hold, `tools/memcheck.py`
   is the check (PERFORMANCE.md 31).
+- A frozen picture with the sound going on, `device lost` / `removed` in the log: the graphics card was reset. The game ends
+  with exit code 6 now (`present::deviceLost`; `gamectl.py devicelost` pretends one).
+- Vulkan on AMD under Linux crashing in `vkCmdDraw` on the first frame: a dynamic state used without its feature switched on
+  (`createDevice` in rhi_vulkan.cpp; `PS2X_RHI_STATIC_DEPTH=1` avoids it).
+- `'X' is not recognized as an internal or external command` at the game's link, X a part of the folder's name after an `&`:
+  a command before the link (PRE_LINK) on Windows; ps2EntryRunner's is left out there.
+- SDL not compiling after a system update (`posix_spawn_file_actions_addchdir`): a CMake check's old answer in the build
+  folder (`src/platform/CMakeLists.txt` forgets the two).
 - First things to grep in a log: `[ee] thread N -> dormant`, `[guest-branch:unlisted-resume]`.
 
 ## Working style for long autonomous runs

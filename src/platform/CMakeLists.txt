@@ -11,6 +11,13 @@ set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
 # Linux: XTest only serves SDL's global mouse warp (the game captures the mouse through XInput2's relative motion);
 # off, so the build needs one package less (SDL stops at a missing one it was asked for)
 set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
+# CMake keeps the answers of SDL's checks in the build folder. glibc 2.44's snapshots had posix_spawn_file_actions_addchdir
+# for a while, then took it back (2.45 has it): a folder configured in between kept "found" and SDL stopped compiling
+# after an update (GitHub issue 225). Asked again at every configure (0.3 s).
+if(UNIX AND NOT APPLE)
+    unset(HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR CACHE)
+    unset(HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR_NP CACHE)
+endif()
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY "https://github.com/libsdl-org/SDL.git"

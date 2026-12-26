@@ -67,7 +67,7 @@ def latest(repo):
     req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % repo,
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "vcs-recomp-update"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with tc.urlopen(req, timeout=30) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code == 404:
@@ -150,7 +150,7 @@ def remove_set_aside():
 def download(url, out):
     tc.stage("download", "Downloading the new release")
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    with urllib.request.urlopen(url, timeout=60) as r, open(out + ".part", "wb") as f:
+    with tc.urlopen(url, timeout=60) as r, open(out + ".part", "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
         while True:
@@ -166,7 +166,7 @@ def download(url, out):
 def verified_download(found, out):
     download(found["zip"], out)
     if found["sha256"]:
-        with urllib.request.urlopen(found["sha256"], timeout=30) as r:
+        with tc.urlopen(found["sha256"], timeout=30) as r:
             want = r.read().decode().split()[0].lower()
         got = hashlib.sha256(open(out, "rb").read()).hexdigest()
         if got != want:
