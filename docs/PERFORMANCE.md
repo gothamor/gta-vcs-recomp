@@ -1047,6 +1047,11 @@ west, pause menu, driving by day and night, explosions, a cutscene, the loading 
   pixels by up to 119 of 255. There is no "same picture" to compare with, so `--again` draws three and counts how often each
   is the odd one out. Over 1,538 pictures of seven scenes at 3x: the new one for 25 of a picture's 2.9 million pixels, the
   old one for 15 and, drawn again, 19. No other filter setting does this.
+- **Windows, GTX 1080 Ti** (2026-12-27; city, night, beach, rain, pause menu, driving; 1x and 2x; Direct3D 11): the 41 new
+  shaders compile and draw. At 1x every target of the game is the same; at 2x single pixels differ by 1, at most 241 of a
+  target's 1.6 million by up to 2 while driving. The shown picture (1920x1200) differs by 1 of 255 in 0.1 - 0.6% of its
+  pixels: bit 64 of `PS2X_HW_OPT` alone (the picture scaled to the window from the game's target, not from a copy of it - the
+  card's filter rounds the other coordinates differently), so `render_check.py` says DIFFERENT there.
 
 Measured and left out:
 

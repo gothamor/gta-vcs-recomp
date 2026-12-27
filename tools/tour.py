@@ -28,6 +28,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rig  # noqa: E402
+import toolchain as tc  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # World extent: the game clamps teleports to about x -2178..1564, y ..1926 (first tour, 2026-10-22); the south edge
@@ -38,12 +39,15 @@ COLOURS = {"ok": (60, 180, 75), "flicker": (145, 30, 180), "water": (70, 130, 22
 
 
 def picture_stats(path):
-    """(mean luma 0..255, fraction of near-black pixels) of the picture area, HUD margins excluded; None without
-    Pillow."""
+    """(mean luma 0..255, fraction of near-black pixels) of the picture area, HUD margins excluded. Without Pillow: every
+    fourth pixel each way of the same area (no more than a level from Pillow's scaled-down one)."""
     try:
         from PIL import Image
     except ImportError:
-        return None
+        w, h, rows = tc.read_png(path)
+        px = [(r[x] * 299 + r[x + 1] * 587 + r[x + 2] * 114) / 1000 for r in rows[int(h * 0.25):int(h * 0.8):4]
+              for x in range(int(w * 0.2) * 3, int(w * 0.8) * 3, 12)]
+        return sum(px) / len(px), sum(1 for p in px if p < 12) / len(px)
     im = Image.open(path).convert("L")
     w, h = im.size
     box = im.crop((int(w * 0.2), int(h * 0.25), int(w * 0.8), int(h * 0.8))).resize((120, 80))

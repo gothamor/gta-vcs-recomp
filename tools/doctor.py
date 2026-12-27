@@ -79,6 +79,9 @@ def place_warnings(path, what):
     if tc.IS_WINDOWS and any(c in path for c in "&^%!"):
         warn("special_letters", "%s's path has a &, ^, %% or ! in it, which Windows' command line gives a meaning of its "
                                 "own: if the build fails, move it to a folder without" % what)
+    if ";" in path:
+        warn("semicolon", "%s's path has a ; in it, where CMake splits it in two: the build can't work there. Move it to a "
+                          "folder without" % what)
     try:
         path.encode("ascii")
     except UnicodeEncodeError:

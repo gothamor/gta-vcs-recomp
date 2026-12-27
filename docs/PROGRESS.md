@@ -1148,10 +1148,21 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       on Linux.
 - [~] SteamOS / Bazzite / Silverblue: the build in a Distrobox container (57, 99, 111, 145, 187, 242); checked with a
       stand-in, to do on a real one.
-- [~] Windows: folders with & (196, 247), missing root certificates (116), a crashing compiler (245): the Python parts
-      checked on the Mac; the & fix to run on Windows.
+- [x] Windows (checked there 2026-12-27): folders with & or ^ (196, 247) - of 14 awkward names only those two broke the
+      link, and don't now (a `;` stops CMake itself: doctor.py says so); missing root certificates (116), pretended: curl.exe
+      fetches GitHub's answers and files and still refuses an expired certificate; a crashing compiler (245): clang made to
+      crash once and twice.
 - [~] SDL's stale answer after a glibc update (225): to run on Linux.
 - [x] Compile steps of files called error no longer show as errors (149).
+- [x] Found on Windows the same day: `tools/ee_opt.py` left every function as it was there (the recompiler's files have CRLF
+      line ends, which none of its patterns matched), so Windows had none of PERFORMANCE.md 34's speed; `release.py` could
+      not download Python or the AppImage's tools (`deps.download` went on 2026-11-27): a tag would have published nothing;
+      a card lost while the game loads something new or a menu is open was still an access violation (Direct3D 11; real
+      driver resets, caused by a test build, end with exit code 6 too).
+- [x] The checks on Windows with the working `ee_opt.py` (GTX 1080 Ti, quick build): `saves.py`, `menu_check.py` (33),
+      `hud_check.py`, `prompts_check.py`, `haze_check.py`, `shakedown.py`, `trainer_check.py` (41), `finale_check.py`,
+      `controls_check.py` (78), `movie_check.py` (57.47 dB), `resolution_check.py`, `--iop-tests`: pass. `render_check.py`: 1 of
+      255 in the shown picture (PERFORMANCE.md 33).
 
 ## Useful switches
 | Env var | Effect |
