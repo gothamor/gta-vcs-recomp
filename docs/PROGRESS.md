@@ -1144,7 +1144,8 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 - [x] Random crash after minutes of play (241): a read past the end of a packet. The packet flush against unreadable memory:
       the old code dies (SIGBUS), the new one refuses it.
 - [~] AMD on Linux, crash on the first frame (210, 237): written, compiles; to run on such a card.
-- [x] A lost graphics card ends the game with a message (240, 34); tried with `gamectl.py devicelost` on the Mac.
+- [x] A lost graphics card ends the game with a message (240, 34); tried with `gamectl.py devicelost` on the Mac and
+      on Linux.
 - [~] SteamOS / Bazzite / Silverblue: the build in a Distrobox container (57, 99, 111, 145, 187, 242); checked with a
       stand-in, to do on a real one.
 - [~] Windows: folders with & (196, 247), missing root certificates (116), a crashing compiler (245): the Python parts

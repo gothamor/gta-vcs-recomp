@@ -2078,9 +2078,16 @@ keeps its order in a hidden `.ps2x-order` file (PS2RECOMP_PATCHES.md).
   8-slot list ("1 Soldier  22 Oct 2026 23:31:27", "Save File 2 Not Present" ...) with the cursor on **Cancel**;
   an empty slot asks "Are you sure you want to save this game?", an used one "Proceed with overwriting this saved
   game?" (both default to **No**), then "Save Successful. Select OK to continue."
-- Saving advances the clock (12:02 -> 22:00 at Fort Baxter). Loading that save then starts the story's next
-  mission intro (script `ch_jerr`, "Take Sgt. Martinez's bike") - game flow, not a load problem; the original
-  Fort Baxter save loads straight into the barracks.
+- Saving advances the clock (12:02 -> 22:00 at Fort Baxter). A save made with a bare `ACTIVATE_SAVE_MENU` from the rig
+  loads into Soldier's intro again (script `ch_jerr`, "Take Sgt. Martinez's bike"): the main script launches mission 7
+  after a load (0x7A96) unless global 0x4 (`cd 04`) is 1. The game's own save routine (main script, 0xC65A - 0xC74A, found
+  2026-12-27 in MAIN.SCM) sets it and global 0x2AC (`cf ac`) to 1 and copies the save point to globals 0xAE - 0xB0
+  (`cd ae` - `cd b0`, where the player is put) before the menu, and clears the two after it. With the same three writes
+  before 0x0260 a rig save loads into free roam.
+- **A save from an empty card** (a machine without the rig's card copies; Linux, 2026-12-27): start a new game, skip to
+  Vic at the bike, `pause on`, set the mission script's IP to 0x407A9 (Soldier's own GOSUB to its "mission passed" part,
+  0x425E4) and its wake time to 0, `pause off`: "Mission Passed! $50" and the 58 free-roam scripts start. Then save as
+  above. Failing the mission instead (health 0) only starts it again.
 - **Load Game / New Game / Delete Game** are on the pause menu's *Game* tab (Map, Brief, Game, Stats, Controls,
   Audio, Display). Load lists the slots with their dates, asks "All unsaved progress in your current game will be
   lost. Proceed with loading?", and reads the slot file in full (98,300 + 4 bytes). Delete asks "Proceed with

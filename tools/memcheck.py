@@ -75,9 +75,12 @@ def _children_linux(parent):
                 stat = f.read()
         except OSError:
             continue
-        comm = stat[stat.find("(") + 1:stat.rfind(")")]
         if int(stat[stat.rfind(")") + 2:].split()[1]) == parent:
-            found.append((int(name), comm.lower()))
+            try:  # the program's file: the name in stat is the main thread's, and the game gives that one its own
+                exe = os.path.basename(os.readlink("/proc/%s/exe" % name))
+            except OSError:
+                exe = stat[stat.find("(") + 1:stat.rfind(")")]
+            found.append((int(name), exe.lower()))
     return found
 
 
