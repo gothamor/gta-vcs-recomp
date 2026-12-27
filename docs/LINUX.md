@@ -18,7 +18,7 @@ Needed (the `--check-deps` list, Debian / Ubuntu names):
 
 | What | Packages |
 |---|---|
-| Compiler: clang 19+, lld, llvm (`llvm-profdata`, `llvm-symbolizer`) | `clang-20 lld-20 llvm-20` (Ubuntu 24.04 / Mint 22; newer from apt.llvm.org) |
+| Compiler: clang 19+, lld, llvm (`llvm-profdata`, `llvm-symbolizer`) | `clang-20 lld-20 llvm-20` (Ubuntu 24.04 / Mint 22), `clang-19 lld-19 llvm-19` (Debian 13); releases with only an older clang: 20 from apt.llvm.org |
 | Build tools | `pkg-config git`; `cmake ninja-build` optional: without CMake 3.21+ / Ninja 1.10+ (Debian 11's 3.18, say) the build downloads Kitware's / Ninja's own x86-64 or aarch64 builds into `build/build-tools` (`toolchain.build_tools`) |
 | Vulkan shaders (HLSL -> SPIR-V) | none since 2026-11-27: the SPIR-V is committed (`src/render/shaders/compiled`, `tools/shaders.py`); `glslang-tools` can go |
 | SDL3, built from source: window (X11, Wayland), audio, gamepads | `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev` |

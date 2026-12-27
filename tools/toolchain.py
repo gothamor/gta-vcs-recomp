@@ -1375,8 +1375,8 @@ def compiler_defines(env):
         return macos_compiler_defines() + ninja
     clang, clangxx = _which("clang", env), _which("clang++", env)
     if not clang or not clangxx or clang_version(clang) < MIN_CLANG:
-        fail("clang %d or newer not found - install it (docs/LINUX.md; e.g. sudo apt install clang-20 lld-20 llvm-20), "
-             "or run python tools/build.py --check-deps" % MIN_CLANG)
+        fail("clang %d or newer not found - install it (docs/LINUX.md; e.g. sudo apt install %s), "
+             "or run python tools/build.py --check-deps" % (MIN_CLANG, _apt_llvm_packages()))
     if not _which("ld.lld", env):
         fail("ld.lld not found (the LLVM linker, next to clang): e.g. sudo apt install lld-%d" % clang_version(clang))
     defines = ["-DCMAKE_C_COMPILER=" + clang, "-DCMAKE_CXX_COMPILER=" + clangxx] + ninja
@@ -1549,13 +1549,13 @@ def linux_missing(env, deps=None, quiet=False):
             missing.append(("%s %s+" % (title, _version_text(minimum)), packages[family]))
     llvm = _linux_llvm_bin(env)
     if not llvm:
-        missing.append(("clang %d+ / lld / llvm" % MIN_CLANG, ("clang-20 lld-20 llvm-20", "clang lld llvm", "clang lld llvm")[family]))
+        missing.append(("clang %d+ / lld / llvm" % MIN_CLANG, _apt_llvm_packages() if family == 0 else "clang lld llvm"))
     elif not os.path.isfile(os.path.join(llvm, "ld.lld")) and not _which("ld.lld", env):
         missing.append(("lld", ("lld-%d" % clang_version(os.path.join(llvm, "clang")), "lld", "lld")[family]))
     return missing
 
 
-LLVM_PACKAGE_VERSION = 20  # the LLVM the install offers (clang-20 lld-20 llvm-20)
+LLVM_PACKAGE_VERSION = 20  # the LLVM the install offers first, and the one it takes from apt.llvm.org
 
 
 def _os_release():
@@ -1566,19 +1566,31 @@ def _os_release():
         return {}
 
 
-def apt_llvm_repo(missing):
-    """"CODENAME:VERSION" when the missing packages want an LLVM that this Debian / Ubuntu doesn't ship (Ubuntu 22.04,
-    Debian 12: their clang is older than the game needs) - tools/linux_packages.py adds apt.llvm.org then; else None."""
-    if _linux_family() != 0 or not any(p.startswith("clang-%d" % LLVM_PACKAGE_VERSION) for _, p in missing):
-        return None
+def _apt_llvm_version():
+    """The LLVM this Debian / Ubuntu can install: LLVM_PACKAGE_VERSION where it has that one, else its oldest from
+    MIN_CLANG on, the nearest to what the game was built with (Debian 13 has 19 and 22: 19); None when all it has is
+    older (or apt has no package lists yet)."""
+    names = ["clang-%d" % v for v in range(MIN_CLANG, MIN_CLANG + 20)]
     try:
-        out = subprocess.run(["apt-cache", "policy", "clang-%d" % LLVM_PACKAGE_VERSION], capture_output=True,
-                             text=True, timeout=60).stdout
+        out = subprocess.run(["apt-cache", "policy"] + names, capture_output=True, text=True, timeout=60,
+                             env=dict(os.environ, LC_ALL="C")).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    m = re.search(r"Candidate:\s*(\S+)", out)
-    if m and m.group(1) != "(none)":
-        return None  # the distribution (or an apt.llvm.org added earlier) has it
+    found = [int(v) for v, candidate in re.findall(r"^clang-(\d+):\n(?:[ \t]+.*\n)*?[ \t]+Candidate:[ \t]*(\S+)", out, re.M)
+             if candidate != "(none)"]
+    return LLVM_PACKAGE_VERSION if LLVM_PACKAGE_VERSION in found else min(found, default=None)
+
+
+def _apt_llvm_packages():
+    return "clang-{0} lld-{0} llvm-{0}".format(_apt_llvm_version() or LLVM_PACKAGE_VERSION)
+
+
+def apt_llvm_repo(missing):
+    """"CODENAME:VERSION" when the missing packages want an LLVM and this Debian / Ubuntu ships none new enough (Ubuntu
+    22.04, Debian 12: their clang is older than the game needs) - tools/linux_packages.py adds apt.llvm.org then; else
+    None."""
+    if _linux_family() != 0 or not any(p.startswith("clang-") for _, p in missing) or _apt_llvm_version():
+        return None  # (the distribution, or an apt.llvm.org added earlier, has it)
     info = _os_release()
     codename = info.get("UBUNTU_CODENAME") or info.get("VERSION_CODENAME")  # Mint and other derivatives: Ubuntu's
     return "%s:%d" % (codename, LLVM_PACKAGE_VERSION) if codename else None

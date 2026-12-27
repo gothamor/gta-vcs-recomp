@@ -997,7 +997,9 @@ distributions**, and **Linux released at the same time as Windows**.
   (apt.llvm.org, as it documents: its key - fingerprint checked when gpg is there - in /etc/apt/keyrings, a sources
   entry for `llvm-toolchain-<codename>-20`) before installing clang-20 / lld-20 / llvm-20. That root work is
   `tools/linux_packages.py`, standalone and short (it runs as root through pkexec or sudo); build.py and doctor.py
-  only decide what it should do.
+  only decide what it should do. Only where the release has no clang 19 or newer at all (2026-12-27): without a clang-20
+  its oldest from 19 on is offered, the nearest to the tested ones - Debian 13 has 19, which builds the game (and 22, not
+  tried), and was sent to apt.llvm.org.
 - **Shipped together**: on a `v*` tag each platform's job makes its file and uploads it; `publish` needs both and puts
   them on one GitHub release. A failing platform publishes nothing.
 - Tools pinned by version and SHA-256 (no "continuous" builds): appimagetool 1.9.1, the type 2 runtime 20251108,
