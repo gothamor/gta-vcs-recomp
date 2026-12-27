@@ -13,7 +13,7 @@ Dual-source blending: D3D11 takes SV_Target1 as the second source of target 0; V
 glslang ignores [[vk::index(1)]] in HLSL. The output variable `@entryPointOutput.blend` (PSOut.blend in gs_draw.hlsl)
 is moved to Location 0 Index 1 here.
 
-VCS_SPIRV=1 is defined for the HLSL (Vulkan-only parts: the point size).
+VCS_SPIRV=1 is defined for the HLSL (Vulkan-only parts: the point size), and VCS_VERTEX=1 for vertex shaders.
 
 The header holds `static const unsigned char <name>[]` (the words little-endian, as the device reads them).
 """
@@ -112,6 +112,8 @@ def compile_spirv(glslang, stage, entry, defines, source, target_env, workdir):
         cmd = [glslang, "-D", "-V", "--target-env", target_env, "--shift-texture-binding", "16",
                "--shift-sampler-binding", "32"]
         cmd += ["-DVCS_SPIRV=1"] + ["-D" + d for d in defines]
+        if stage == "vert":
+            cmd.append("-DVCS_VERTEX=1")  # the point size: an output of the vertex stage only
         # the entry point is called "main" in every module (the device needs no name per shader)
         cmd += ["-S", stage, "-e", "main", "--source-entrypoint", entry, "-o", spv, source]
         result = subprocess.run(cmd, capture_output=True, text=True)

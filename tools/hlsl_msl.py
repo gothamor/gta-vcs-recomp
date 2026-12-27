@@ -12,7 +12,7 @@ straight to the slots: cbuffer bN -> [[buffer(N)]], texture tN -> [[texture(N)]]
 (--msl-decoration-binding; no binding shifts as for Vulkan). Vertex buffers are bound at buffer 30 by the backend.
 
 Clip space needs no flip: Metal's is D3D's (y up, depth 0..1). VCS_SPIRV=1 is defined as for Vulkan (the point size,
-which Metal needs for points too); VCS_MSL=1 as well, and VCS_MSL_VERTEX=1 for vertex shaders.
+which Metal needs for points too); VCS_MSL=1 as well, and VCS_VERTEX=1 for vertex shaders.
 
 The entry point is `vcs_main` in every module: the device compiles one library per shader at run time
 (newLibraryWithSource - the Command Line Tools have no Metal compiler; the OS has one). The header holds the MSL text as
@@ -40,7 +40,7 @@ def compile_msl(glslang, spirv_cross, stage, entry, defines, source, workdir):
     try:
         cmd = [glslang, "-D", "-V", "--target-env", "vulkan1.3", "-DVCS_SPIRV=1", "-DVCS_MSL=1"]
         if stage == "vert":
-            cmd.append("-DVCS_MSL_VERTEX=1")  # the point size: an output of the vertex stage only
+            cmd.append("-DVCS_VERTEX=1")  # the point size: an output of the vertex stage only
         cmd += ["-D" + d for d in defines]
         cmd += ["-S", stage, "-e", "main", "--source-entrypoint", entry, "-o", spv, source]
         result = subprocess.run(cmd, capture_output=True, text=True)

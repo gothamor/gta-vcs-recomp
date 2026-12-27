@@ -91,7 +91,7 @@ struct VSIn
 };
 
 // The point size output: Vulkan's, and Metal's vertex stage only (tools/hlsl_msl.py)
-#if VCS_SPIRV && (!VCS_MSL || VCS_MSL_VERTEX)
+#if VCS_SPIRV && VCS_VERTEX
 #define VCS_POINT_SIZE 1
 #else
 #define VCS_POINT_SIZE 0
@@ -107,8 +107,9 @@ struct VSOut
     noperspective float depth : TEXCOORD2;
     float2 clip : SV_ClipDistance0; // native draws: the PS2 clip test's near / far planes
 #if VCS_POINT_SIZE
-    // Vulkan and Metal points need one (D3D11's are always 1 pixel). Metal: the vertex stage's output only - a pixel
-    // shader input the vertex shader doesn't write ([[point_size]] is not a varying) fails the pipeline
+    // Vulkan and Metal points need one (D3D11's are always 1 pixel). The vertex stage's output only: it is a built-in
+    // there, but an ordinary input of a pixel shader, which nothing writes - Metal fails the pipeline, and Vulkan
+    // forbids it (VUID-RuntimeSpirv-OpEntryPoint-08743)
     [[vk::builtin("PointSize")]] float psize : PSIZE;
 #endif
 };
