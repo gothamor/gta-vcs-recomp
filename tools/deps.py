@@ -89,6 +89,13 @@ def _move(src, dst):
     _remove_tree(src)
 
 
+def download(url, out):
+    """One file, for tools/release.py (Python for Windows, the AppImage tools): nothing in here downloads one any more."""
+    with tc.urlopen(url, timeout=120) as r, open(out + ".part", "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    os.replace(out + ".part", out)
+
+
 def fetch(out_dir, platform=None):
     platform = platform or this_platform()
     deps = declared(platform)
