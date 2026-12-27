@@ -1112,6 +1112,11 @@ What the lean code costs: a debug watch (`VCS_WATCH`) or a crash report shows th
 not as of the instruction; `PS2X_STRICT_RETURN_DIAGNOSTICS` needs the plain code. A PGO profile trained before this says
 nothing about the new functions: `--opt pgo --train`.
 
+On Windows (2026-12-27, i7-7700K, CPU only as above but quick builds, fresh starts alternating with the build before): the game
+thread's median in the quiet rounds went from 3.1 - 3.5 to 2.5 - 2.7 ms (west), 3.9 - 4.5 to 3.4 - 4.0 (city -675,1425) and
+2.6 - 2.7 to 2.1 - 2.5 (city 1325,-325): 7 - 23% less, not the M1's half. Other programs were running (spikes in both builds);
+a ThinLTO pair on an idle PC is still to measure.
+
 Measured and left out: ordering the functions in the executable by when they run (no difference within the noise, 1%);
 leaving out saves of registers nobody reads (hooks do read their caller's).
 
