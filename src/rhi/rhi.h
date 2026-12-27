@@ -342,6 +342,8 @@ namespace rhi
         virtual void present(PresentMode mode) = 0;
         // The graphics card was reset or removed (seen at the last present / submit): this device draws nothing any more.
         virtual bool lost() const { return false; }
+        // For tests: from the next frame on as if that had happened, seen at its present. False: not supported here.
+        virtual bool simulateLost() { return false; }
         // The input snapshot time (steady_clock ns) of the frame about to be presented: a backend that can tell when the
         // GPU finished it reports the input-to-screen delay (Vulkan: PS2X_RHI_STATS). Before present.
         virtual void setFrameInputTime(int64_t) {}

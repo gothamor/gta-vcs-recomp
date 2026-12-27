@@ -1633,5 +1633,9 @@ The game thread is the limit once the GPU isn't, and it is two thirds recompiled
   root certificates only for its own programs. Pinned SHA-256s are checked as before.
 - **A crashed compiler is started once more** (issue 245). Not more often: a PC that crashes it twice has a problem the
   player should hear about.
+- **What Direct3D 11 creates after the card is lost is empty, not null** (`removed()` in rhi_d3d11.cpp): the loss is only seen at
+  the next present, and the rest of that frame used what it had just failed to create - an access violation instead of exit
+  code 6. Checking every user in the renderer would be many more places. `gamectl.py devicelost` draws one whole frame that
+  way there.
 - **No separate link step in the progress in Windows folders with & or ^** (issues 196, 247): the marker's PRE_LINK command
   is what broke the link there, and progress is worth less than a build.

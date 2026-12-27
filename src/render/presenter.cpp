@@ -259,7 +259,7 @@ namespace present
     }
 
     bool deviceLost() { return g_deviceLost; }
-    void simulateDeviceLost() { g_deviceLost = true; }
+    void simulateDeviceLost() { g_deviceLost = !g_device->simulateLost(); }
 
     void setFrameInputTime(int64_t steadyNs) { g_device->setFrameInputTime(steadyNs); }
 

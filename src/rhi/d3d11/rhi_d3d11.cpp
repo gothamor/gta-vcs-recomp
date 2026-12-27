@@ -16,6 +16,7 @@
 #include "imgui_impl_dx11.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -398,6 +399,14 @@ namespace rhi
             Backend backend() const override { return Backend::D3D11; }
             const std::string &adapterName() const override { return m_adapterName; }
 
+            // The graphics card was reset or removed. That is only acted on after the next present (lost), and until then
+            // the frame goes on: what it creates is empty instead of null, which its users needn't expect - drawing with
+            // it does nothing, as everything on such a device.
+            bool removed() const
+            {
+                return m_simulateLost == Simulate::Now || (m_device && m_device->GetDeviceRemovedReason() != S_OK);
+            }
+
             // ---- resources ----------------------------------------------------------------------------------------
             std::unique_ptr<Texture> createTexture(const TextureDesc &desc, const void *data, uint32_t rowPitch) override
             {
@@ -427,8 +436,10 @@ namespace rhi
                     td.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
                 }
                 D3D11_SUBRESOURCE_DATA init{data, rowPitch ? rowPitch : td.Width * bytesPerPixel(desc.format), 0};
-                if (FAILED(m_device->CreateTexture2D(&td, (data && !mips) ? &init : nullptr, &t->texture)))
+                if (removed() || FAILED(m_device->CreateTexture2D(&td, (data && !mips) ? &init : nullptr, &t->texture)))
                 {
+                    if (removed())
+                        return t;
                     std::fprintf(stderr, "[rhi] CreateTexture2D %ux%u failed\n", td.Width, td.Height);
                     return nullptr;
                 }
@@ -477,6 +488,8 @@ namespace rhi
                                uint32_t rowPitch) override
             {
                 auto &t = static_cast<D3DTexture &>(texture);
+                if (!t.texture) // removed()
+                    return;
                 const uint32_t bpp = bytesPerPixel(t.desc().format);
                 const uint32_t pitch = rowPitch ? rowPitch : width * bpp;
                 if (t.dynamic)
@@ -499,6 +512,8 @@ namespace rhi
                              uint32_t rowPitch) override
             {
                 auto &t = static_cast<D3DTexture &>(texture);
+                if (!t.texture || removed())
+                    return false;
                 D3D11_TEXTURE2D_DESC td{};
                 t.texture->GetDesc(&td);
                 td.Width = width;
@@ -527,15 +542,17 @@ namespace rhi
             void copyTexture(Texture &dst, uint32_t dstX, uint32_t dstY, Texture &src, uint32_t srcX, uint32_t srcY, uint32_t width,
                              uint32_t height) override
             {
+                ID3D11Texture2D *to = static_cast<D3DTexture &>(dst).texture.Get(), *from = static_cast<D3DTexture &>(src).texture.Get();
                 const D3D11_BOX box{srcX, srcY, 0, srcX + width, srcY + height, 1};
-                m_context->CopySubresourceRegion(static_cast<D3DTexture &>(dst).texture.Get(), 0, dstX, dstY, 0,
-                                                 static_cast<D3DTexture &>(src).texture.Get(), 0, &box);
+                if (to && from) // removed()
+                    m_context->CopySubresourceRegion(to, 0, dstX, dstY, 0, from, 0, &box);
             }
 
             void resolveTexture(Texture &dst, Texture &src) override
             {
-                m_context->ResolveSubresource(static_cast<D3DTexture &>(dst).texture.Get(), 0, static_cast<D3DTexture &>(src).texture.Get(),
-                                              0, resourceFormat(src.desc().format));
+                ID3D11Texture2D *to = static_cast<D3DTexture &>(dst).texture.Get(), *from = static_cast<D3DTexture &>(src).texture.Get();
+                if (to && from) // removed()
+                    m_context->ResolveSubresource(to, 0, from, 0, resourceFormat(src.desc().format));
             }
 
             void generateMips(Texture &texture) override
@@ -566,8 +583,10 @@ namespace rhi
                 for (uint32_t i = 0; i < td.MipLevels && i < 16u; ++i)
                     init[i] = {levels[i], std::max(1u, td.Width >> i) * 4u, 0};
                 td.MipLevels = std::min(td.MipLevels, 16u);
-                if (FAILED(m_device->CreateTexture2D(&td, init, &t->texture)))
+                if (removed() || FAILED(m_device->CreateTexture2D(&td, init, &t->texture)))
                 {
+                    if (removed())
+                        return t;
                     std::fprintf(stderr, "[rhi] CreateTexture2D %ux%u (%u levels) failed\n", td.Width, td.Height, td.MipLevels);
                     return nullptr;
                 }
@@ -591,8 +610,10 @@ namespace rhi
                                : desc.usage == BufferUsage::Index ? D3D11_BIND_INDEX_BUFFER
                                                                   : D3D11_BIND_CONSTANT_BUFFER;
                 D3D11_SUBRESOURCE_DATA init{data, 0, 0};
-                if (FAILED(m_device->CreateBuffer(&bd, data ? &init : nullptr, &b->buffer)))
+                if (removed() || FAILED(m_device->CreateBuffer(&bd, data ? &init : nullptr, &b->buffer)))
                 {
+                    if (removed())
+                        return b;
                     std::fprintf(stderr, "[rhi] CreateBuffer %u bytes failed\n", bd.ByteWidth);
                     return nullptr;
                 }
@@ -603,6 +624,8 @@ namespace rhi
             void updateBuffer(Buffer &buffer, const void *data, size_t size) override
             {
                 auto &b = static_cast<D3DBuffer &>(buffer);
+                if (!b.buffer) // removed()
+                    return;
                 if (!b.desc().dynamic)
                 {
                     m_context->UpdateSubresource(b.buffer.Get(), 0, nullptr, data, 0, 0);
@@ -630,7 +653,7 @@ namespace rhi
                 sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
                 sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
                 sd.MaxLOD = D3D11_FLOAT32_MAX;
-                if (FAILED(m_device->CreateSamplerState(&sd, &s->state)))
+                if (FAILED(m_device->CreateSamplerState(&sd, &s->state)) && !removed())
                     return nullptr;
                 return s;
             }
@@ -638,12 +661,16 @@ namespace rhi
             std::unique_ptr<Pipeline> createPipeline(const PipelineDesc &desc) override
             {
                 auto p = std::make_unique<D3DPipeline>();
+                if (removed())
+                    return p;
                 // shader objects are shared by every pipeline made from the same bytecode
                 ComPtr<ID3D11VertexShader> &vs = m_vertexShaders[desc.vertex.data];
                 ComPtr<ID3D11PixelShader> &ps = m_pixelShaders[desc.pixel.data];
                 if ((!vs && FAILED(m_device->CreateVertexShader(desc.vertex.data, desc.vertex.size, nullptr, &vs))) ||
                     (!ps && FAILED(m_device->CreatePixelShader(desc.pixel.data, desc.pixel.size, nullptr, &ps))))
                 {
+                    if (removed())
+                        return p;
                     std::fprintf(stderr, "[rhi] shaders of pipeline '%s' rejected\n", desc.name ? desc.name : "?");
                     return nullptr;
                 }
@@ -658,6 +685,8 @@ namespace rhi
                     if (FAILED(m_device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), desc.vertex.data,
                                                            desc.vertex.size, &p->layout)))
                     {
+                        if (removed())
+                            return p;
                         std::fprintf(stderr, "[rhi] input layout of pipeline '%s' rejected\n", desc.name ? desc.name : "?");
                         return nullptr;
                     }
@@ -683,7 +712,11 @@ namespace rhi
                 rd.ScissorEnable = TRUE; // beginPass sets the scissor to the whole target
                 if (FAILED(m_device->CreateBlendState(&bd, &p->blend)) || FAILED(m_device->CreateDepthStencilState(&dd, &p->depth)) ||
                     FAILED(m_device->CreateRasterizerState(&rd, &p->raster)))
+                {
+                    if (removed())
+                        return p;
                     return nullptr;
+                }
                 p->topology = topology(desc.topology);
                 p->stride = desc.stride;
                 return p;
@@ -819,11 +852,17 @@ namespace rhi
                 m_context->PSSetConstantBuffers(slot, 1, &b);
             }
 
-            void draw(uint32_t vertexCount, uint32_t firstVertex) override { m_context->Draw(vertexCount, firstVertex); }
+            // (nothing while a loss is pretended: the card is there, and draws without shaders hung it - a driver reset)
+            void draw(uint32_t vertexCount, uint32_t firstVertex) override
+            {
+                if (m_simulateLost.load(std::memory_order_relaxed) != Simulate::Now)
+                    m_context->Draw(vertexCount, firstVertex);
+            }
 
             void drawIndexed(uint32_t indexCount, uint32_t firstIndex, int32_t baseVertex) override
             {
-                m_context->DrawIndexed(indexCount, firstIndex, baseVertex);
+                if (m_simulateLost.load(std::memory_order_relaxed) != Simulate::Now)
+                    m_context->DrawIndexed(indexCount, firstIndex, baseVertex);
             }
 
             void pushMarker(const char *name) override
@@ -869,11 +908,21 @@ namespace rhi
 
             bool lost() const override { return m_lostReported; }
 
+            bool simulateLost() override
+            {
+                m_simulateLost = Simulate::AtPresent;
+                return true;
+            }
+
             void present(PresentMode mode) override
             {
                 const bool tearing = mode == PresentMode::Tearing && (m_swapFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
-                const HRESULT hr = m_swapchain->Present(mode == PresentMode::Vsync ? 1u : 0u, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u);
-                if ((hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) && !m_lostReported)
+                HRESULT hr = m_swapchain->Present(mode == PresentMode::Vsync ? 1u : 0u, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u);
+                if (m_simulateLost == Simulate::Now)
+                    hr = DXGI_ERROR_DEVICE_REMOVED;
+                else if (m_simulateLost == Simulate::AtPresent)
+                    m_simulateLost = Simulate::Now; // the whole next frame is drawn without the card
+                if (FAILED(hr) && removed() && !m_lostReported)
                 {
                     m_lostReported = true;
                     std::fprintf(stderr, "[rhi] graphics device lost (0x%08X, reason 0x%08X)\n", static_cast<unsigned>(hr),
@@ -1119,6 +1168,8 @@ namespace rhi
             bool m_passMarker = false;
             bool m_ui = false;
             bool m_lostReported = false;
+            enum class Simulate { No, AtPresent, Now };
+            std::atomic<Simulate> m_simulateLost{Simulate::No}; // simulateLost; textures are created on other threads too
         };
     }
 
