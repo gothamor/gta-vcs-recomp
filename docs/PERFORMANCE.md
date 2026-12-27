@@ -1091,7 +1091,8 @@ frames per second, and per frame the game thread's milliseconds, million instruc
   - 1,260 small functions (up to 24 instructions that call nothing) copied into their callers - unless a hook replaced them,
     which each copy asks first.
   10,148 functions are rewritten; 62 it doesn't fully understand stay as they were. `VCS_EE_OPT=0` when recompiling leaves
-  the pass out. It takes ~10 s; the code is 193 MB instead of 222.
+  the pass out. It takes ~10 s; the code is 193 MB instead of 222. On Windows it did nothing until 2026-12-27 (CRLF line ends:
+  "0 functions made lean"); it makes the same 10,148 there now, and stops the recompile when it understands none.
 - **The scheduler's fast path** (`ee_fast_clock.h`): each call and each loop's back edge (130,000 a city frame) compared the
   clock with the time slice, the next event and two more limits. The scheduler works out the nearest of them, and the code
   adds and compares once. Every decision falls on the same guest cycle as before. `PS2X_FAST_DISPATCH=0` as before.

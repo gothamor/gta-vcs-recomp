@@ -837,14 +837,16 @@ def generate(fn, calls, leaves, inline=True, direct=True):
 # --- the whole program ------------------------------------------------------------------------------------------------------
 
 def read(path):
-    with open(path, encoding='utf-8', errors='surrogateescape', newline='') as f:
+    # any line ending: the recompiler writes CRLF on Windows, where no pattern in here (they end in $) matched a line and
+    # every function was left as it was, without a word (until 2026-12-27)
+    with open(path, encoding='utf-8', errors='surrogateescape') as f:
         return f.read()
 
 
 def write(path, text):
     if os.path.exists(path) and read(path) == text:
         return
-    with open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
+    with open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='\n') as f:
         f.write(text)
 
 
@@ -941,6 +943,9 @@ def main(argv):
     if a.verbose or os.environ.get('VCS_EE_OPT_LOG'):
         for k, v in reasons.most_common():
             print('[ee-opt]   %6d  %s' % (v, k))
+    if not done and targets and not a.only:
+        print('[ee-opt] error: not one function was understood - the recompiler\'s output looks different from what this reads')
+        return 1
     return 0
 
 
