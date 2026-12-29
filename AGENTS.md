@@ -55,6 +55,53 @@ choices).
 | `tools/` | Python 3 tools (standard library only) - see below |
 | `launcher/` | `VCSLauncher.exe` / Linux `VCSLauncher` / macOS `VCSLauncher.app` (a CMake project of its own, no third-party code: its own window - Win32, X11 / Wayland or Cocoa -, renderer - D3D11, Vulkan or Metal, one `ui.hlsl` -, DirectWrite / FreeType / Core Text text, its own icons, animated UI, after uppies): disc, build tools, build, play - a front end over `tools/` (docs/LAUNCHER.md) |
 
+## Headless graphics on ThinkyBox (Linux)
+
+Run from the repository root on the host (`hostname` is `thinky`). The Debian 13 machine has an i5-6400T,
+Intel HD 530 and no attached monitor. Keep it headless. There is no need to start SDDM, enable a desktop,
+change firewall or SSH settings, restart services or touch backups. The sandbox may hide `/dev/dri` and
+block debugging. Use host execution for GPU, VNC and GDB checks.
+
+`tools/headless.py` gives one foreground command its own Xvfb display with a private Xauthority cookie
+and no X11 TCP listener. It prints the display and cookie file path, then removes the display and temporary
+files on exit. Use a fresh output name each run. From the project root, for example,
+
+```sh
+python3 tools/headless_check.py
+python3 tools/headless.py --gpu -- glxinfo -B
+python3 tools/headless.py --gpu -- vulkaninfo --summary
+mkdir -p build/headless
+out=$(mktemp -d "$PWD/build/headless/run.XXXXXXXX")
+python3 tools/headless.py --gpu --size 1280x720 --duration 6 --delay 3 --shot "$out/frame.png" --record "$out/clip.mp4" -- vkcube
+magick identify -format '%wx%h %k colors\n' "$out/frame.png"
+ffprobe -v error -show_streams "$out/clip.mp4"
+python3 tools/headless.py --gpu --gdb "$out/backtrace.log" -- ./VCSLauncher --hidden --quit-after 3
+```
+
+- `headless_check.py` writes to a new `build/headless/<timestamp>/`. It checks the Intel renderer, two PNGs,
+  motion in decoded H.264 frames and an intentional abort of a disposable Python process under GDB.
+  Inspect the PNGs directly as well. The check needs no disc or network listener.
+- `--gpu` uses the Intel Vulkan driver and Zink for OpenGL. Xvfb lacks DRI3, so Mesa copies the finished
+  frames to X (`MESA_VK_WSI_DEBUG=sw`). Verify the renderer says Intel. Plain Xvfb can report llvmpipe.
+  The helper uses `sg render` for this command if the account already belongs to that group but a long-lived
+  session lacks it. On ThinkyBox the prerequisites are Xvfb, xauth, x11-utils, Mesa, mesa-utils,
+  vulkan-tools, ImageMagick 7, FFmpeg and GDB.
+- `--duration` stops a demo at the deadline. Omit it when checking an application's exit status.
+  `--gdb LOG` runs the executable directly under batch GDB and records output and all thread backtraces
+  on a crash. Build with symbols for source lines. Keep logs private as they can contain local variables.
+- Game tests still go through `toolchain.test_window`. Use an absolute isolated data directory, e.g.
+  `VCS_DATA_DIR="$out/data" python3 tools/headless.py --gpu -- python3 tools/run.py 60 headless --hidden`
+  with `out` set as above. In a second shell use `python3 tools/gamectl.py screenshot build/headless/game.png`,
+  `python3 tools/gamectl.py perf` and `python3 tools/gamectl.py quit`.
+  The hidden game draws offscreen, so a desktop capture can be blank. Avoid `PS2X_GS=gpu` as always.
+- For interactive work, run `python3 tools/headless.py --gpu --vnc 5905 -- xterm` or substitute the app.
+  This uses TigerVNC's `X0tigervnc` and `tigervncpasswd` from PATH or `~/.local/opt/thinky-graphics/usr/bin`
+  (user-local Debian packages `tigervnc-scraping-server` and `tigervnc-tools`). The helper binds only
+  IPv4 loopback and prints the path to a temporary password. Read it privately over SSH. Never log it.
+  On the workstation use `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:15905:127.0.0.1:5905 thinky`
+  with the usual SSH destination for this server, then connect TigerVNC Viewer to `127.0.0.1::15905`.
+  Close the app or interrupt the helper to stop VNC. Stop the tunnel separately with Ctrl+C.
+
 ## Build and run
 
 ```
