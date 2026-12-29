@@ -1635,6 +1635,11 @@ through the rig (`peek`, the item lists below dumped page by page) and `tools/ee
   `0x48F9A8` scroll list (Brief, Stats), `0x48F4B0` save slot, `0x4905A0` the screen-position frame, `0x48FE10` a
   page's backdrop (0, 0, 480, 272), `0x491F68` the pad picture, `0x48FDC8` radio icons, `0x48F3D8` / `0x48F420` /
   `0x48F468` animated icons.
+- **Stats scroll speed** (GitHub #211, Linux 0.3.1). From the Fort Baxter save, open the pause menu and click
+  `Stats_t` with `tools/menu_check.py`'s helpers. With `Stats_Scroll_Titles` focused, hold Down for one second
+  starting at "Percentage completed". The first visible row in the screenshot was "Weapon budget" at 30 fps
+  and "Longest face plant" with a 60 fps cap. The rig's `frames` counter advanced by 30 and 49 respectively.
+  At 30 fps "Longest face plant" was still near the bottom of the screen after two seconds.
 - **Input**, once a frame: `FUN_003cdff8(page)` asks `FUN_003b5758` for a direction - the left stick past 16 / 26 or the
   D-pad's press (0 left, 1 right, 2 up, 3 down), **Cross's press 4, Triangle's release 5** - and, if none was given
   the frame before (the latch +0x18), runs the focused item's input with it. So a held D-pad moves once: the pad must
@@ -2673,6 +2678,11 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   at once. The stick could not turn it while held or returning: its term goes through +0x140, zeroed there every
   update and smoothed from 0 (about a fifth of its speed), and steps below `0x487E94` are snapped back (the user's
   report: the gamepad did nothing until the camera was back behind the car).
+- **Rhino turret** (GitHub #259, Linux 0.3.1). In the usual chase view the Rhino (model 246) uses the right
+  stick to turn its gun. With the tank stationary on the airport runway at 30 fps, the rig sent `mouse 32 0`
+  35 times about 32 ms apart. With the hook above, `vcs_input.cpp` sent the motion to the camera, `padstate`
+  stayed at rx=128 and screenshots showed the gun still pointing along the hull. With `VCS_CARCAM=0` the same
+  sweep reached rx=223–225 and the gun turned right and stayed there. The switch affects all vehicles.
 - **On foot: the stick, the camera on its string, walls** (2026-11-11; found for a mouse camera of its own on
   foot, which was built and taken out again the same day - the last point, and DECISIONS.md. By reading the decompile
   of FUN_0029dab0 again - `build/analysis/decomp/followped.c` - and the disassembly listing for the callers of the
