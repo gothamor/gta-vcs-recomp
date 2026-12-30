@@ -30,6 +30,7 @@
 #include "game/vcs_input.h"
 #include "game/vcs_prompts.h"
 #include "game/vcs_volume.h"
+#include "game/vcs_subtitles.h"
 #include "game/vcs_world_detail.h"
 #include "platform/platform.h"
 #include "render/presenter.h"
@@ -614,6 +615,8 @@ namespace
         s.onChange = [](int v) { ps2AudioSetOutputMode(v); };
         settings::add(s);
 
+        vcs::subtitles::registerSettings();
+
         s = {};
         s.key = "display.timing";
         s.page = "Display";
@@ -1016,6 +1019,7 @@ int main(int argc, char *argv[])
         vcs::trainer::install(runtime); // ammo reward and trainer commands (game/vcs_trainer.h)
         vcs::input::install(runtime);   // the player's bindings feed the pad (game/vcs_input.h)
         vcs::volume::install(runtime);  // the game's music / effects levels follow the settings (game/vcs_volume.h)
+        vcs::subtitles::install(runtime, iso);
         vcs::gameinfo::install(runtime); // the F3 overlay's game-state panel, the `gameinfo` command (debug/game_info.h)
         // setting <key> [value] -> ok <value>: a setting read or changed (a hidden run never writes vcs.ini)
         ps2control::addCommand("setting", [](const std::string &args, ps2control::Reply reply) {

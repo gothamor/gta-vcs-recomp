@@ -144,6 +144,9 @@ where your disc is.
   gamepad binding. The defaults match the PS2 except the frame rate (60 fps, frame-rate independent); every other
   improvement is an option you turn on (Display > Presets has quick starting points). Settings are
   saved in `vcs.ini` next to the game.
+- For **Spanish subtitles**, turn on **Subtitles** in the pause menu under **Display**, then choose
+  **F2 → Audio → Language → Subtitle language → Español**. The next line of dialogue uses Spanish from
+  your disc. Menus and mission objectives stay in English.
 - **Alt+Enter** switches between full screen and the window.
 - **F5** opens the trainer ([docs/TRAINER.md](docs/TRAINER.md)).
 - **F8** saves a screenshot to the `screenshots` folder next to the game.

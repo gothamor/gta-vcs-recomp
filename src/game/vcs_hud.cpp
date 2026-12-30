@@ -455,7 +455,11 @@ namespace vcs
                 if (g_textCentred && g_inHud && !g_inMenu && !g_inLoading && g_edges.load(std::memory_order_relaxed) &&
                     std::fabs(shift) >= 0.5f)
                 {
-                    const float moved[2] = {r[0] + shift, r[2] + shift};
+                    // Only reclaim as much room as the radar actually moved. At 4:3 even with Screen edges
+                    // selected it hasn't moved at all, so long subtitles still need the game's left inset.
+                    const float margin = 240.0f / g_squeeze.load(std::memory_order_relaxed) - 240.0f;
+                    const float move = std::max(shift, -margin);
+                    const float moved[2] = {r[0] + move, r[2] + move};
                     std::memcpy(rdram + rect, &moved[0], 4);
                     std::memcpy(rdram + rect + 8u, &moved[1], 4);
                 }

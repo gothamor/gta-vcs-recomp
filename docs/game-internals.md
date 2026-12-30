@@ -1817,6 +1817,37 @@ maths, then checked in the game (`tools/world_check.py`, the free camera).
   it, and cars about 175 m ahead vanished while driving (16:9, Draw distance 300%, even at 100% traffic: 6 in 3 min).
   The module skips that removal for a car in view within 160 m x GenerationDistMultiplier x the draw distance.
 
+### 6p. Dialogue subtitles (2026-12-30)
+
+Traced the callers of the Subtitles getter `0x2AF0F8` (prefs at `*0x48F3D0`, word +0xC) in the SLUS-21590 ELF
+and recompiled code. Matched script handlers against the table at `0x4BEAF0`. Checked the pointers and HUD text
+with the rig during Shakedown's opening, the objective after skipping it and the conversation in the truck.
+
+- `FUN_003FB1A8` looks up a key in CText (`*0x48A2A0`). First it tries MAIN at +0, then the mission at +0x10
+  if bytes +0x21 and +0x22 are set. The mission name starts at +0x23. Each table has a pointer to 12-byte entries,
+  count, UTF-16 data pointer and length in code units. `FUN_003FA2D8` adds the data base to each entry's byte
+  offset at load, so a queued pointer identifies an entry and the eight bytes after the pointer are the key.
+- Compared the ISO's root GXT files with RAM. The English MAIN in this US build has 2,553 entries and 0xFDD6
+  UTF-16 units, matching `ENGLISH.GXT` (2,533 entries in `AMERICAN.GXT`). English and Spanish share all 6,888
+  (table, key) pairs across 87 tables. Each chunk starts with a four-byte tag and a u32 payload size in bytes.
+  TABL records are {name[8], u32 file offset}. MAIN points straight to TKEY, others repeat the name first.
+  TKEY records are {u32 byte offset into the following TDAT payload, key[8]}. For example MAR_A1 / MMRA101
+  is at +0xE9E in English and +0xFE6 in Spanish.
+- The small message setter `0x3AF160` receives the resolved text in a0. Dialogue return addresses are
+  `0x4286A8` (timed cutscene lines), `0x1C6EBC` (speech), `0x3DCC10` and `0x3DCD48` (script commands
+  0x03EA and 0x03EB). The last three check the preference before queuing. Timed cutscene lines are gated at
+  draw time (calls to the getter at 0x321AA0 and 0x31CB8C). Plain 0x0057 uses the same setter at 0x3DAA30
+  for text such as the shop objective. Queue byte +0x2C distinguishes draw passes, not dialogue from objectives.
+- `0x741210` holds the original text pointer, +8 the duration and +0xC the start time from `0x4CD104`.
+  `FUN_003AEE80` and `FUN_003B10C8` prepare a 256-unit UTF-16 stack copy. At `FUN_003AFBE0` with return
+  address `0x3AEFB8` or `0x3B1128`, a0 is this copy, before button expansion and layout. `FUN_0031D8A8`
+  copies it to HUD (`*0x48F374`) +0x1C. In `tools/subtitles_check.py` the same key through 0x03EA and 0x0057
+  checks that only the dialogue copy changes. The Brief page uses a separate pass at 0x1575F8.
+- Long gameplay lines need the radar inset. `FUN_003219E0` measures the text at 0x321BA4 and, above width 292
+  with radar enabled, moves the left edge in at 0x321C5C. The Spanish truck line MAA1_S0 exposed a problem
+  with Screen edges selected at 4:3. Centring this rectangle again put text over the radar. The HUD now limits
+  the leftward shift to the actual extra margin on each side, 240 / HUD squeeze − 240, zero at 4:3.
+
 ## 7. Textures: `.XTX`
 
 Confirmed from `LOADSC*.XTX` (263,372 bytes each, 512x512 8-bit):

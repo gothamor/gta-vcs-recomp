@@ -1651,3 +1651,12 @@ After trying instant aim, the user asked for the original full-stick speed. The 
 The barrel takes the shorter turn at the game's rate. A half turn takes about 3.3 seconds, so the camera waits
 for the barrel to catch up before counting the return delay. Otherwise the default 1.5 s delay would pull the
 view back before the player could fire along it.
+
+## 2026-12-30 - Subtitle language independent of the interface
+
+The user asked for Spanish first and a way to add other languages. Keep English by default and use the existing
+pause menu switch for visibility. Select dialogue by its caller when the game queues it. A screen position or
+the text alone would also match objectives. Translate the HUD's temporary copy so timings, history, menu text
+and save names still come from the game. Resolve one line at a time from the mapped disc. Each new disc
+language gets one stable settings ID, label and GXT filename in `vcs_subtitles.cpp`. Check font coverage and
+wrapping before enabling it. External packs and fonts for other scripts are separate work.
