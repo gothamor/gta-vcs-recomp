@@ -327,23 +327,36 @@ class Check:
 
         # the mouse wheel on the radio (game-internals.md 12a "The radio"): a notch down is the next station, a notch up
         # the one before (the vehicle's +0x2BA: 0..8 the stations, 9 off). The game drops L1 while the radio plays an
-        # announcement (15 - 40 s after getting in, in this save), so a step is waited for.
+        # announcement (15 - 40 s after getting in, in this save). Only retry an ignored press.
         station = lambda: g.peek(car + 0x2BA, 1)[0]
-        s0, t0, took = station(), time.time(), False
-        while time.time() - t0 < 80 and not took:
+        s0, t0 = station(), time.time()
+        while True:
             g.cmd("press wheeldown 100")
             time.sleep(2.0)
-            took = station() == (s0 + 1) % 10
-            if not took:
-                time.sleep(4.0)
+            first = station()
+            if first != s0 or time.time() - t0 >= 80:
+                break
+            time.sleep(4.0)
         g.cmd("press wheelup 100")
         time.sleep(2.0)
         s1 = station()
         g.cmd("press wheelup 100")
         time.sleep(2.0)
         s2 = station()
-        self.ok("wheel: radio stations", took and s1 == s0 and s2 == (s0 + 9) % 10,
-                "from %d: down %s, up %d, up %d" % (s0, "took" if took else "not taken in 80 s", s1, s2))
+        self.ok("wheel: radio stations", first == (s0 + 1) % 10 and s1 == s0 and s2 == (s0 + 9) % 10,
+                "from %d: down %d, up %d, up %d" % (s0, first, s1, s2))
+
+        # Two deliberate notches before the radio retunes must still give two steps (#163).
+        for key, step in (("wheeldown", 2), ("wheelup", -2)):
+            before = station()
+            for _ in range(2):
+                g.cmd("key %s down" % key)
+                g.wait_frames(2)
+                g.cmd("key %s up" % key)
+                g.wait_frames(2)
+            time.sleep(2.0)
+            after = station()
+            self.ok("radio: two " + key, after == (before + step) % 10, "%d -> %d" % (before, after))
 
         # out of the car: the on-foot keys and the mouse look again
         g.cmd("key space down")

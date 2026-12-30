@@ -992,6 +992,12 @@ dropped on uploads (lazy render-target patching).
   Keyboard > **Mouse wheel** (on by default). Checked with a scratch script (`press wheelup / wheeldown`, the vehicle's
   station and `VCS_MUSIC_LOG`'s stream opens): down 1 -> 2 -> 3, up 3 -> 2 -> 1 -> 0, three notches up 0 -> 7, two
   down 7 -> 9 (off), and no change while the announcement plays.
+- **Split wheel notches** (#163). SDL's `integer_y` counts whole ticks across events. In a Linux probe using
+  the bundled SDL's `SDL_SendMouseWheel` and `platform::pumpEvents`, two −0.5 events gave two presses before
+  the fix and one after. +0.25 followed by +0.75 also gave one. Two whole events still gave two presses,
+  a single +3 gave three, and opposite half ticks cancelled. No delay was added to the radio.
+  `tools/controls_check.py` injects keys after SDL. Vehicle +0x2BA went 2 → 3 → 2 → 1 on single presses,
+  then 1 → 3 → 1 on two down and two up before each retune. The reporter's physical mouse wasn't available.
 - **GitHub issues round, 2026-11-10** (DECISIONS.md): the graphics card on a PC with two (issue 112: Graphics >
   **Graphics card**, Fastest by default - D3D11 through DXGI's ranking, Vulkan by device type; `[rhi] graphics cards` in
   the log; only one card here, so the choice between two is not checked; since 2026-11-12 the setting lists the cards

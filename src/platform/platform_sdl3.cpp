@@ -94,6 +94,18 @@ namespace platform
         };
         WheelPulses g_wheel[2]; // up, down
         constexpr uint64_t kWheelHalfNs = 50000000ull;
+        constexpr int kMaxWheelPending = 8;
+
+        // SDL accumulates fractional motion in integer_y. Rounding each y away from zero
+        // turned two half-tick events into two separate presses (radio skips, #163).
+        constexpr int wheelNotches(const SDL_MouseWheelEvent &wheel)
+        {
+            const int ticks = std::clamp<int>(wheel.integer_y, -kMaxWheelPending, kMaxWheelPending);
+            return wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -ticks : ticks;
+        }
+        static_assert(wheelNotches({.y = -0.5f, .integer_y = 0}) == 0);
+        static_assert(wheelNotches({.y = -0.5f, .integer_y = -1}) == -1);
+        static_assert(wheelNotches({.y = 2.0f, .direction = SDL_MOUSEWHEEL_FLIPPED, .integer_y = 2}) == -2);
 
         // vibration (gamepadRumble): wanted motor levels 0..65535, applied by pumpEvents
         std::atomic<uint32_t> g_rumbleWanted{0}; // low << 16 | high
@@ -559,12 +571,11 @@ namespace platform
                 break;
             case SDL_EVENT_MOUSE_WHEEL:
             {
-                const float y = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
-                const int notches = static_cast<int>(y > 0.0f ? std::ceil(y - 0.01f) : std::floor(y + 0.01f));
+                const int notches = wheelNotches(e.wheel);
                 if (notches != 0)
                 {
                     WheelPulses &p = g_wheel[notches > 0 ? 0 : 1];
-                    p.pending = std::min(8, p.pending + std::abs(notches));
+                    p.pending = std::min(kMaxWheelPending, p.pending + std::abs(notches));
                 }
                 break;
             }
