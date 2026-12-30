@@ -170,6 +170,7 @@ python tools/haze_check.py [OUT] [--timing 1 --fps 144]       # mission 94 at 60
 python tools/soundcheck.py all OUT [--mission N]             # native sound vs the emulated IOP: record, replay, compare
 python tools/hose_check.py [OUT] [--step 144]                 # Hose the Hoes at a simulated frame rate: the girls' bar,
                                                               # the parked cars' fuses (the hose: framerate_audit --only hose)
+python tools/taxi_check.py [--step 144]                       # Taxi tip drain on both legs, tailing and damage (#208)
 python tools/trainer_check.py [OUT] [--vehicles all]          # every trainer feature, checked in the game's memory
 python tools/finale_check.py [OUT] [--story] [--full]         # Last Stand's end from the trainer: final cutscene, credits
 python tools/controls_check.py [OUT]                          # bindings, presets, reset, vibration, volume levels; menu screenshots

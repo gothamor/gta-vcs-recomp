@@ -102,6 +102,10 @@ namespace vcs
 
         // Per-frame meter changes in the missions (game-internals.md 11f: how each was found, what it does)
         const Site kSites[] = {
+            // TAXI also deducts a fifth of the starting tip per hit. Only the constant drains are per frame.
+            {19, 0x15B7, 0x000A, G(0x1532), F(0.4f), "TAXI: first leg tip -0.4"},
+            {19, 0x1646, 0x000A, G(0x1532), F(0.4f), "TAXI: second leg tip -0.4"},
+            {19, 0x16EE, 0x000A, G(0x1532), F(2.0f), "TAXI: following too close, tip -2"},
             {47, 0x2026, 0x0008, G(0x15AB), F(0.015f), "PHI_A2 Boomshine Blowout: heat floor +0.015"},
             {47, 0x202F, 0x002A, G(0x15AA), G(0x15AC), "PHI_A2 Boomshine Blowout: heat += rate (+1 in the fire, -1 out)"},
             {59, 0x06E2, 0x000A, G(0x1513), F(0.04f), "LOU_B1 Hose the Hoes: girls -0.04"},

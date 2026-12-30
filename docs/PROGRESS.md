@@ -1204,6 +1204,12 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       A separate shot while the barrel was turning followed the gun. Even the 0.5 s return delay waited
       for the gun to reach the view.
 
+### Taxi tip meter (2026-12-30)
+- [x] Taxi (#208). The tip now drains at the original speed on both legs of a fare and while
+      following too closely. All five checks in `tools/taxi_check.py` passed on Linux at simulated
+      30, 60 and 144 fps. At 144 fps the normal drain went from 57.6 to 12 units/s and the warning
+      penalty from 288 to 60 units/s. A hit still took 200 of a starting 1,000.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|

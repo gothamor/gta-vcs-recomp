@@ -2210,6 +2210,9 @@ bytecode does not come back**: the return IP of code in a slot's locals lies out
 32-bit wrap-around) and does not survive the packing - the subroutine's RETURN went on at 0x17CFFE, garbage, and the
 game loop stopped answering. To run a main-script subroutine the host starts a script at it with a GOSUB stack of one
 entry, a TERMINATE_THIS_SCRIPT of the main script (`vcs::rig::startScriptAt`).
+The same problem appeared when a rig script tried a GOSUB to TAXI +0x156D. The rig logged its slot
+at IP 0x17CFFD after the return and the game stopped answering. The Taxi check uses the mission's own
+dispatch loop to run the tip routines.
 
 `FUN_00255188(id)` returns the index of `id` in that model-id table (count at 0x4CD3CC, table at *0x487420) or -1, by a
 linear scan; `FUN_0025A348` calls it for each entry of a list every 30 s of game time (millions of iterations: a
@@ -2318,6 +2321,18 @@ which REN_C7, SRANGE, MAR_A5, LAN_C5 and DIA_C3 use for their meters. Some missi
   Each hit read in context: who calls the subroutine (a call-graph over CALL / GOSUB labels) and whether that loop
   waits 0, whether the change is per frame or per event (a hit, a pickup), and whether it is gameplay or looks.
 - **Per frame, gameplay** (scaled by `src/game/vcs_script_timing.cpp`, its table has each instruction):
+  - 19 TAXI, tip meter (#208). Tracing the `TAXI_T2` on-screen counter (0311) in MAIN.SCM led from
+    `$G14FD` (integer percentage) through `$G1533` to `$G1532` (remaining tip). States 5, 6 and 8 of
+    `$G14EE` call +0x156D once per frame. It subtracts 0.4 at +0x15B7 on the first leg or +0x1646 on
+    the second (`$G1500` selects the leg). State 10 calls +0x16A4 and subtracts 2 at +0x16EE only while
+    following too closely (`$G1518`). Those three 000A instructions now use the time step. Damage still
+    takes a fifth of the leg's starting amount (`$G1530` or `$G1531`) per hit at +0x15B1, +0x1640 or
+    +0x16DB. The fare counter `$G14FC` is separate.
+    On Linux, with a passenger in a stationary cab, the first leg lost 12, 24 and 57.6 units per game
+    second at simulated 30, 60 and 144 fps before the fix. `tools/taxi_check.py` seats the passenger,
+    sets both starting amounts to 1,000 and switches the leg and warning flags in the running mission.
+    At 144 fps it measured 12 per second on both legs, 60 while too close, zero while clear and 200
+    for one hit.
   - 59 LOU_B1 "Hose the Hoes": the girls' bar `$G1513` -0.04 / -0.03 / -0.01 a frame with 0-1 / 2-4 / 5+ of the nine
     fires out (`$G14F0` counts the fires out; an explosion of type 3 in one of the three rooms - the parked cars -
     lights that room's fires again and takes them off the count) (+0x6E2..). Also (found 2026-11-14, GitHub issue 144)
