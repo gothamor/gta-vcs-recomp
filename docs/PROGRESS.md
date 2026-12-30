@@ -1210,7 +1210,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       30, 60 and 144 fps. At 144 fps the normal drain went from 57.6 to 12 units/s and the warning
       penalty from 288 to 60 units/s. A hit still took 200 of a starting 1,000.
 
-### Spanish subtitles (2026-12-30)
+### Dialogue subtitles (2026-12-30)
 - [x] F2 → Audio → Language selects the dialogue language from the disc (game-internals.md 6p).
       `python3 tools/subtitles_check.py` checks Shakedown's opening and truck dialogue, English objectives,
       switching languages and disabling subtitles. With Screen edges, the two-line truck subtitle spans x 96..551
@@ -1218,6 +1218,10 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       On Linux Vulkan (Intel HD 530), the 30 fps rig before and
       after the change reported 12.6 / 12.5 ms game time at the barracks and 13.4 / 11.9 ms at the first
       cutscene line (single perf samples, within run-to-run variation).
+- [x] Added French, German, Italian and the disc's alternate US English wording. Checked the GXT reader
+      against all six disc files. Burning Bridges (MEN_C6 / MMNC611) distinguishes the two English choices.
+      The expanded Shakedown check passed on Linux Vulkan with all six choices. The four additions stayed
+      centred at 16:9 and clear of the radar at 4:3. Inspected French, German and Italian accents in screenshots.
 
 ## Useful switches
 | Env var | Effect |
@@ -1246,7 +1250,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `VCS_MIN_STEP=x` | independent timing's step floor (default 0.2, allowing 4 ms at 240 fps). Lower makes an unlimited cap unlimited |
 | `VCS_TIMING_LOG=1` | independent timing: fps, host wait, EE clock vs real time, WaitVBlank callers every 2 s |
 | `VCS_GAME_VOLUME=0` | Audio > Music / Sound effects leave the game's own levels alone (no setter hooks, no sync; the reference) |
-| `VCS_SUBTITLE_LANGUAGE=0/1` | Original (English) / Español for dialogue. Turn on Subtitles under Display in the pause menu. |
+| `VCS_SUBTITLE_LANGUAGE=0..5` | Dialogue in 0 Original (English), 1 Español, 2 Français, 3 Deutsch, 4 Italiano or 5 English (US). Turn on Subtitles under Display in the pause menu. |
 | `VCS_CARCAM=0` | the hook on the camera behind a vehicle not installed: the mouse moves the right stick there, as before 2026-11-03; Car camera return does nothing |
 | `VCS_FOOT_WALL=0` | on foot the mouse's turn does not ask the camera's update for the pull-in at walls: the camera stands at a wall's edge while its heading turns on, as before 2026-11-11 |
 | `VCS_FREEAIM=0` | free aim's hooks not installed (CGame::Process, CCamera::Process, the weapons' line test): the game's aiming untouched, the setting does nothing |

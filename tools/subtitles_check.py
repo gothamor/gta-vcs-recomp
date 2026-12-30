@@ -17,6 +17,9 @@ import rig
 import toolchain as tc
 import vcs_disc
 
+# Persisted values in audio.subtitle_language and the corresponding disc files.
+LANGUAGES = {0: "ENGLISH", 1: "SPANISH", 2: "FRENCH", 3: "GERMAN", 4: "ITALIAN", 5: "AMERICAN"}
+
 
 def mission_text(iso, language):
     data = iso.read_file(iso.find(language + ".GXT"))
@@ -33,7 +36,8 @@ def mission_text(iso, language):
 
 def check(out, port):
     iso = vcs_disc.IsoImage(tc.find_iso())
-    english, spanish = (mission_text(iso, language) for language in ("ENGLISH", "SPANISH"))
+    lines = {value: mission_text(iso, language) for value, language in LANGUAGES.items()}
+    english, spanish = lines[0], lines[1]
     out.mkdir(parents=True, exist_ok=True)
     print(out, flush=True)
     g = rig.Game.start(save=rig.default_save(), name="subtitles_%d" % port, port=port, data_dir=str(out / "data"),
@@ -52,8 +56,9 @@ def check(out, port):
         # The same two-line message should be centred at 16:9 and clear the radar (right edge x 122) at 4:3.
         anchors = hud_check.read_anchors(g.log_path)
         frame = anchors[-1][0]
-        boxes = [(x, y) for f, part, x, y, _ in anchors if f >= frame - 3 and part == 2 and y - x > 250]
-        if not boxes or any(abs((x + y) / 2 - 320) > 4 if wide else x <= 122 for x, y in boxes):
+        boxes = [(left, right) for f, part, left, right, _ in anchors
+                 if f >= frame - 3 and part == 2 and right - left > 250]
+        if not boxes or any(abs((left + right) / 2 - 320) > 4 if wide else left <= 122 for left, right in boxes):
             raise RuntimeError("unexpected subtitle positions: %s" % boxes)
         print("ok subtitle bounds", boxes[-1], flush=True)
 
@@ -69,6 +74,9 @@ def check(out, port):
 
     try:
         g.wait_ingame()
+        choices = g.cmd("choices audio.subtitle_language").split("|")
+        if choices != ["Original (English)", "Español", "Français", "Deutsch", "Italiano", "English (US)"]:
+            raise RuntimeError("unexpected language choices: %s" % choices)
         prefs = g.u32(0x48F3D0) + 12
         hud = g.u32(0x48F374) + 0x1C
         g.cmd("poke 0x%x 01000000" % prefs)
@@ -95,30 +103,52 @@ def check(out, port):
         g.wait_frames(540, timeout=120)
         entries, count = struct.unpack("<II", g.peek(g.u32(0x48A2A0) + 16, 8))
         names = g.peek(entries, count * 12)
-        key = b"MAA1_S0"
-        address = entries + names.index(key + b"\0")
         S = rig.Scm
-        args = (S.i(address - g.u32(0x48741C)), S.i(3000), S.i(1))
+        space = g.u32(0x48741C)
+
+        def replay(key, opcode=0x3EA):
+            address = entries + names.index(key + b"\0")
+            g.scm(S.op(opcode, S.i(address - space), S.i(3000), S.i(1)))
+
+        key = b"MAA1_S0"
+        for value, language in LANGUAGES.items():
+            if value in (0, 1):
+                continue  # Spanish already came from the mission. Check Original below.
+            g.cmd("setting audio.subtitle_language %d" % value)
+            replay(key)
+            expect(key, lines[value], "wide_" + language.lower())
+            check_position(True)
+
         g.cmd("setting display.aspect 43")
         g.cmd("setting display.scale 2")
         g.wait_frames(10)
         print("4:3 render size", g.cmd("rendersize"), flush=True)
         g.cmd("setting audio.subtitle_language 0")
-        g.scm(S.op(0x3EA, *args))
+        replay(key)
         expect(key, english, "original")
-        g.cmd("setting audio.subtitle_language 1")
-        g.wait_frames(4)
-        if text(hud) != english[key]:
-            raise RuntimeError("switch changed dialogue already on screen")
-        g.scm(S.op(0x3EA, *args))
-        expect(key, spanish, "replay_es")
-        check_position(False)
-        g.scm(S.op(0x57, *args))
+        previous = english[key]
+        for value, language in LANGUAGES.items():
+            if value == 0:
+                continue
+            g.cmd("setting audio.subtitle_language %d" % value)
+            g.wait_frames(4)
+            if text(hud) != previous:
+                raise RuntimeError("switch changed dialogue already on screen")
+            replay(key)
+            expect(key, lines[value], "replay_" + language.lower())
+            check_position(False)
+            previous = lines[value][key]
+
+        # The long Italian line above uses plain ASCII. Include an accented line as well.
+        g.cmd("setting audio.subtitle_language 4")
+        replay(b"MAA1_S3")
+        expect(b"MAA1_S3", lines[4], "italian_accent")
+        replay(key, 0x57)
         expect(key, english, "ordinary_message")
         g.wait_frames(110)
         g.cmd("poke 0x%x 00000000" % prefs)
         g.wait_frames(3)
-        g.scm(S.op(0x3EA, *args))
+        replay(key)
         g.wait_frames(5)
         if g.u32(0x741210) or text(hud):
             raise RuntimeError("dialogue shown with subtitles off")

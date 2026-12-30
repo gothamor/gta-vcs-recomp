@@ -297,9 +297,11 @@ Audio, Game, Keyboard, Gamepad, Advanced.
   and a change there comes back here and into vcs.ini; a save load keeps the player's levels (game-internals.md 9c,
   `VCS_GAME_VOLUME=0` leaves the game's levels alone). Added 2026-10-28 (asked for by the user); a Voices volume was
   removed again the same day (DECISIONS.md).
-- **Audio → Language → Subtitle language** (`audio.subtitle_language`) offers Original (English, 0, default)
-  and Español (1). Changes apply from the next dialogue line. The pause menu's Display → Subtitles switch
-  still controls visibility. A missing translation or a line too long for the HUD keeps the original text.
+- **Audio → Language → Subtitle language** (`audio.subtitle_language`) offers Original (English, 0, default),
+  Español (1), Français (2), Deutsch (3), Italiano (4) and English (US) (5). Even on the US disc, Original uses
+  `ENGLISH.GXT`. English (US) selects the slightly different wording in `AMERICAN.GXT`. Changes apply from
+  the next dialogue line. The pause menu's Display → Subtitles switch still controls visibility.
+  A missing translation or a line too long for the HUD keeps the original text.
 - **Game**: **In the background** - keep running (as before), mute, or pause (the game thread held at the frame kick,
   vibration stopped, sound muted).
 - **Keyboard** / **Gamepad**: the bindings and stick, mouse and vibration options (docs/CONTROLS.md).

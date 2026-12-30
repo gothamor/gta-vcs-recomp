@@ -1828,11 +1828,18 @@ with the rig during Shakedown's opening, the objective after skipping it and the
   count, UTF-16 data pointer and length in code units. `FUN_003FA2D8` adds the data base to each entry's byte
   offset at load, so a queued pointer identifies an entry and the eight bytes after the pointer are the key.
 - Compared the ISO's root GXT files with RAM. The English MAIN in this US build has 2,553 entries and 0xFDD6
-  UTF-16 units, matching `ENGLISH.GXT` (2,533 entries in `AMERICAN.GXT`). English and Spanish share all 6,888
-  (table, key) pairs across 87 tables. Each chunk starts with a four-byte tag and a u32 payload size in bytes.
+  UTF-16 units, matching `ENGLISH.GXT` (2,533 entries in `AMERICAN.GXT`). English, Spanish, French, German
+  and Italian share all 6,888 (table, key) pairs across 87 tables. Each chunk starts with a four-byte tag and
+  a u32 payload size in bytes.
   TABL records are {name[8], u32 file offset}. MAIN points straight to TKEY, others repeat the name first.
   TKEY records are {u32 byte offset into the following TDAT payload, key[8]}. For example MAR_A1 / MMRA101
   is at +0xE9E in English and +0xFE6 in Spanish.
+- Comparing the two English files by table and key gave 6,863 shared entries (87 with different text),
+  25 only in ENGLISH and one only in AMERICAN. Shakedown's truck line is identical in both. To check the
+  distinction in game, replayed Burning Bridges (mission 77) MEN_C6 / MMNC611 with opcode 0x03EA. The
+  queue held the 80-unit ENGLISH text and the HUD the 83-unit AMERICAN one, including its extra word.
+  The style 1 letter table at Fort Baxter (6n, read with the rig) covers the accented letters found in the
+  French, German and Italian mission tables.
 - The small message setter `0x3AF160` receives the resolved text in a0. Dialogue return addresses are
   `0x4286A8` (timed cutscene lines), `0x1C6EBC` (speech), `0x3DCC10` and `0x3DCD48` (script commands
   0x03EA and 0x03EB). The last three check the preference before queuing. Timed cutscene lines are gated at

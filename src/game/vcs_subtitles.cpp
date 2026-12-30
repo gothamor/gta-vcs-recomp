@@ -100,7 +100,13 @@ namespace vcs::subtitles
             const char *file;
             Bytes bytes;
         };
-        Language g_languages[] = {{1, "Español", "SPANISH.GXT", {}}};
+        Language g_languages[] = {
+            {1, "Español", "SPANISH.GXT", {}},
+            {2, "Français", "FRENCH.GXT", {}},
+            {3, "Deutsch", "GERMAN.GXT", {}},
+            {4, "Italiano", "ITALIAN.GXT", {}},
+            {5, "English (US)", "AMERICAN.GXT", {}}, // Original uses ENGLISH.GXT even on SLUS-21590.
+        };
         std::atomic<int> g_language{0};
 
         bool inRam(uint32_t address, size_t length)
