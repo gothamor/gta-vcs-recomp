@@ -109,8 +109,7 @@ namespace vcs::input
         constexpr uint16_t kRhino = 246;
         constexpr uint32_t kVehicleRadio = 0x2BAu;     // the vehicle's radio station (u8): 0..8 the stations, 9 off
         constexpr uint32_t kRadioPositions = 10u;      // L1 steps through them and round (game-internals.md 12a)
-        constexpr int kRadioRetuneFrames = 40;         // the game adds its L1 presses to the station 30 frames after the
-                                                       // last one; by now it has
+        constexpr uint32_t kRadioTimeoutMs = 1333;     // 40 PS2 frames, safely beyond the 800 ms retune
         constexpr uint32_t kTheCamera = 0x006F44D0u;
         constexpr uint32_t kLooksAtPlayer = kTheCamera + 0x888u; // 0 under a script camera
         constexpr uint32_t kCam = kTheCamera + 0x70u;  // the active CCam: +0 mode, +0x78 alpha (pitch), +0x7C beta (heading),
@@ -337,7 +336,7 @@ namespace vcs::input
             uint16_t wheelButton = 0;  // the button the wheel presses for this frame
             uint32_t radioVehicle = 0; // steps back on the radio the game has not added yet: the vehicle (0: none), ...
             uint8_t radioWas = 0, radioSet = 0; // ... its station before them, and where it was put for the L1s
-            int radioFrames = 0;       // ... and the game frames since the last press
+            uint32_t radioPressedAt = 0; // ... and the game clock at the last press
             bool footTurn = false;     // the mouse is turning the on-foot camera (walls: the stick's path, below)
             uint32_t footTurned = 0;   // ... last at this game time, ms
         } g_mouse;
@@ -645,7 +644,7 @@ namespace vcs::input
                     for (int k : m.keys[i])
                         wheelBound = wheelBound || k == KEY_WHEEL_UP || k == KEY_WHEEL_DOWN;
                 // Steps back on the radio waiting for the game (below): it counts the L1 presses and adds them to the
-                // vehicle's station 30 frames after the last one. Past that, a station still where it was put means the
+                // vehicle's station 800 ms after the last one. Past that, a station still where it was put means the
                 // presses were not taken (an announcement is on, the vehicle has no radio): it goes back to what it
                 // was, so a notch then does nothing, as L1 itself.
                 if (g_mouse.radioVehicle)
@@ -654,7 +653,7 @@ namespace vcs::input
                     const uint32_t at = (g_mouse.radioVehicle + kVehicleRadio) & kRamMask;
                     if (!ped || rd32(ped + kPedVehicle) != g_mouse.radioVehicle)
                         g_mouse.radioVehicle = 0;
-                    else if (++g_mouse.radioFrames >= kRadioRetuneFrames)
+                    else if (rd32(kGameClock) - g_mouse.radioPressedAt >= kRadioTimeoutMs)
                     {
                         if (g_rdram[at] == g_mouse.radioSet)
                             g_rdram[at] = g_mouse.radioWas;
@@ -666,7 +665,7 @@ namespace vcs::input
                 else if (game.vehicle)
                 {
                     // the radio (GitHub issue 90): a notch down is the next station - the game's own L1 - and a notch up
-                    // the one before. The game only steps forwards: each L1 clicks and counts, and 30 frames after the
+                    // the one before. The game only steps forwards: each L1 clicks and counts, and 800 ms after the
                     // last one the count is added to the vehicle's station (+0x2BA: 0..8 the stations, 9 off, then 0
                     // again) and the radio retunes - the name, the stream. So a step back puts the station two back
                     // and presses L1: one forward from there. One press, a frame up, then the next.
@@ -684,7 +683,7 @@ namespace vcs::input
                             g_mouse.radioSet = static_cast<uint8_t>((g_rdram[at] + kRadioPositions - 2u) % kRadioPositions);
                             g_rdram[at] = g_mouse.radioSet;
                         }
-                        g_mouse.radioFrames = 0; // any press starts the game's 30 frames again
+                        g_mouse.radioPressedAt = rd32(kGameClock);
                         g_mouse.wheelButton = kL1;
                         g_mouse.wheelSteps += g_mouse.wheelSteps > 0 ? -1 : 1;
                     }

@@ -29,6 +29,13 @@ namespace vcs
     namespace
     {
         constexpr uint32_t kAdvanceCounts = 0x0018B668u; // FUN_0018B668(manager): every stream's count += 1
+        constexpr uint32_t kRadioService = 0x00189AD0u;
+        constexpr uint32_t kSameStation = 0x0018BB98u;
+        constexpr uint32_t kLabelCompareReturn = 0x0018C100u;
+        constexpr uint32_t kTimeMs = 0x004CD104u;
+        constexpr uint32_t kStationRequests = 0x0048613Cu, kRetuneDelay = 0x004E4810u;
+        constexpr uint32_t kLabelTime = 0x00486160u, kLabelDelay = 0x00486161u;
+        PS2Runtime::RecompiledFunction g_origService = nullptr, g_origSameStation = nullptr;
         constexpr uint32_t kStreams = 0x35u;
         constexpr uint32_t kRecordCount = 0x20u, kRecordSize = 0x0Cu;
         constexpr uint32_t kTimeStep = 0x004CD110u; // CTimer::ms_fTimeStep (1.0 = 1/50 s)
@@ -46,11 +53,80 @@ namespace vcs
             return on;
         }
 
+        bool active() { return enabled() && (timing() == Timing::Independent || frameCap() != 30); }
+
+        uint32_t read32(const uint8_t *ram, uint32_t at)
+        {
+            uint32_t value;
+            std::memcpy(&value, ram + at, sizeof(value));
+            return value;
+        }
+
+        // The service and the HUD can run independently. Each spends at most one tick per 1/30 s
+        // of game time, even though input polling and drawing still happen every frame (#180).
+        struct RadioClock
+        {
+            uint32_t last = 0;
+            // Thousandths of a PS2 frame. Start halfway through so that both 33 and 34 ms
+            // deltas spend one tick at 30 fps, regardless of the clock when we started.
+            uint32_t phase = 500;
+
+            bool betweenTicks(const uint8_t *ram)
+            {
+                const uint32_t now = read32(ram, kTimeMs);
+                const uint32_t elapsed = now - last;
+                last = now;
+                if (elapsed > 34)
+                {
+                    phase = 500;
+                    return false;
+                }
+                phase += elapsed * 30;
+                if (phase < 1000)
+                    return true;
+                phase = std::min(phase - 1000, 999u);
+                return false;
+            }
+        };
+
+        PS2_GUEST_CC void radioService(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            // 0x189F0C spends one tick per call. Cancel that decrement between ticks. New presses
+            // overwrite the delay with 25 later in this call and still spend their first tick.
+            static RadioClock clock;
+            if (ctx->pc == kRadioService && active() && clock.betweenTicks(ram) && read32(ram, kStationRequests))
+            {
+                uint32_t delay = read32(ram, kRetuneDelay);
+                if (delay > 0 && delay < 25)
+                {
+                    ++delay;
+                    std::memcpy(ram + kRetuneDelay, &delay, sizeof(delay));
+                }
+            }
+            g_origService(ram, ctx, runtime);
+        }
+
+        PS2_GUEST_CC void sameStation(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            // The label routine compares the previous and requested stations just before counting
+            // down. Only compensate a continued label. A change still runs the game's reset path.
+            static RadioClock clock;
+            if (GPR_U32(ctx, 31) == kLabelCompareReturn && active() && clock.betweenTicks(ram) &&
+                GPR_U32(ctx, 5) == GPR_U32(ctx, 6) && ram[kLabelTime])
+            {
+                if (ram[kLabelDelay])
+                    ++ram[kLabelDelay]; // 0x18C1C4 resets the visible time to 60 during the lead-in
+                else
+                    ++ram[kLabelTime];  // 0x18C124
+            }
+            g_origSameStation(ram, ctx, runtime);
+        }
+
         PS2_GUEST_CC void advanceCounts(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             const uint32_t manager = GPR_U32(ctx, 4);
             uint32_t add = 1;
-            if (enabled() && (timing() == Timing::Independent || frameCap() != 30))
+            if (active())
             {
                 float step;
                 std::memcpy(&step, rdram + kTimeStep, sizeof(step));
@@ -85,5 +161,14 @@ namespace vcs
             return;
         }
         runtime.replaceFunction(kAdvanceCounts, &advanceCounts);
+        g_origService = runtime.lookupFunction(kRadioService);
+        g_origSameStation = runtime.lookupFunction(kSameStation);
+        if (g_origService && g_origSameStation)
+        {
+            runtime.replaceFunction(kRadioService, &radioService);
+            runtime.replaceFunction(kSameStation, &sameStation);
+        }
+        else
+            std::fprintf(stderr, "[music-timing] missing radio functions: tuning and station names still count frames\n");
     }
 }

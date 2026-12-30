@@ -44,7 +44,10 @@
 //    blades in 4.) by writing the set-up time (+8) as now on the frames in between, the real one otherwise; the rest
 //    (the points' motion, the fire, PushPeds every 4th frame) stays per frame, on the step.
 //
-// VCS_PHYSICS_TIMESTEP=0 keeps all five at the game's per-frame amounts.
+// 6. The forklift's lift loses a fraction of a unit on every frame (#135). Carry it between input samples.
+// 7. Emergency vehicles distinguish a tap from a held horn with seven frames of history (#209).
+//
+// VCS_PHYSICS_TIMESTEP=0 keeps the game's per-frame behaviour.
 #include "game/vcs_physics_timing.h"
 
 #include "game/vcs_framerate.h"
@@ -73,10 +76,14 @@ namespace vcs
         constexpr uint32_t kTimeMs = 0x004CD104u;          // CTimer::m_snTimeInMilliseconds
         constexpr uint32_t kCannonUpdate = 0x00186AA8u;    // CWaterCannon::Update_OncePerFrame(cannon a0, index a1) (5.)
         constexpr uint32_t kCannons = 0x004E3A60u, kCannonSize = 0x250u, kCannonCount = 3u;
+        constexpr uint32_t kLiftInput = 0x00285580u, kLiftMoveReturn = 0x00150BD0u;
+        constexpr uint32_t kEmergencyCheck = 0x003E9768u, kHornCheckReturn = 0x0013E5E0u;
+        constexpr uint32_t kPad = 0x005147A8u;
         constexpr float kPs2Step = 50.0f / 30.0f;          // a 30 fps frame
 
         PS2Runtime::RecompiledFunction g_origTurnForce = nullptr, g_origWheelCar = nullptr, g_origWheelBike = nullptr,
-                                       g_origBlade = nullptr, g_origCannon = nullptr;
+                                       g_origBlade = nullptr, g_origCannon = nullptr,
+                                       g_origLiftInput = nullptr, g_origEmergencyCheck = nullptr;
 
         bool enabled()
         {
@@ -111,6 +118,57 @@ namespace vcs
             std::memcpy(&v, rdram + (addr & 0x1FFFFFFu), 4);
             return v;
         }
+        // 0x13E5EC reads the newest, previous and oldest horn samples. The oldest is overwritten
+        // on the next pad update. Supply the held duration there, leaving both edges and the game's
+        // vehicle eligibility, siren flag and horn handling intact.
+        PS2_GUEST_CC void emergencyCheck(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (GPR_U32(ctx, 31) == kHornCheckReturn && active())
+            {
+                static uint32_t pressedAt = 0;
+                const uint32_t now = rdU(ram, kTimeMs);
+                const unsigned index = ram[kPad + 0xA2] & 7;
+                uint8_t *history = ram + kPad + 0x9A;
+                if (!history[(index + 7) & 7])
+                    pressedAt = now;
+                history[(index + 1) & 7] = now - pressedAt >= 7000 / 30;
+            }
+            g_origEmergencyCheck(ram, ctx, runtime);
+        }
+
+        // The last of three identical pad reads leaves the previous result in v0. FUN_00150078
+        // then truncates input * f21 * step / 128 to a whole unit. Feed that calculation the
+        // accumulated whole movement and leave the height clamps and collision update to the game.
+        PS2_GUEST_CC void liftInput(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == kLiftInput && GPR_U32(ctx, 31) == kLiftMoveReturn && active())
+            {
+                static uint32_t lastCar = 0, lastFrame = 0;
+                static bool raising = false;
+                static double remainder = 0;
+                const uint32_t car = GPR_U32(ctx, 17), frame = rdU(ram, kFrameCounter);
+                const int input = static_cast<int32_t>(GPR_U32(ctx, 2));
+                const float step = rdF(ram, kTimeStep);
+                if (car != lastCar || frame != lastFrame + 1 || raising != (input < 0))
+                    remainder = 0;
+                lastCar = car;
+                lastFrame = frame;
+                raising = input < 0;
+                if (input && step > 0 && step < 1.65f)
+                {
+                    // Full pressure is 127. At 30 fps the 33/33/34 ms steps give 16/16/16 up
+                    // and 32/32/33 down. Scale those rates with pressure and elapsed game time.
+                    const double pressure = std::abs(input);
+                    remainder += (raising ? 480.0 : 970.0) * pressure * step / (127.0 * 50.0);
+                    const int units = static_cast<int>(remainder);
+                    remainder -= units;
+                    // Aim inside the truncation interval, away from roundoff at the integer boundary.
+                    ctx->f[21] = static_cast<float>(-(units + 0.25) * 128.0 / (pressure * step));
+                }
+            }
+            g_origLiftInput(ram, ctx, runtime);
+        }
+
         float dot3(const uint8_t *rdram, uint32_t a, uint32_t b)
         {
             return rdF(rdram, a) * rdF(rdram, b) + rdF(rdram, a + 4) * rdF(rdram, b + 4) + rdF(rdram, a + 8) * rdF(rdram, b + 8);
@@ -293,6 +351,16 @@ namespace vcs
 
     void installPhysicsTimingHooks(PS2Runtime &runtime)
     {
+        g_origEmergencyCheck = runtime.lookupFunction(kEmergencyCheck);
+        if (g_origEmergencyCheck)
+            runtime.replaceFunction(kEmergencyCheck, &emergencyCheck);
+        else
+            std::fprintf(stderr, "[physics-timing] emergency vehicle check missing: horn still counts frames\n");
+        g_origLiftInput = runtime.lookupFunction(kLiftInput);
+        if (g_origLiftInput)
+            runtime.replaceFunction(kLiftInput, &liftInput);
+        else
+            std::fprintf(stderr, "[physics-timing] lift input missing: forklift still rounds every frame\n");
         g_origTurnForce = runtime.lookupFunction(kApplyTurnForce);
         g_origWheelCar = runtime.lookupFunction(kProcessWheelCar);
         g_origWheelBike = runtime.lookupFunction(kProcessWheelBike);

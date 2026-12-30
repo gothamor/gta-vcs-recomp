@@ -12,7 +12,7 @@
 // Independent timing:
 // - the tick count CTimer reads is the host clock (147.456 MHz units) - or exactly 1/N s per frame with
 //   VCS_TIMESTEP=<N> (tests: behaviour per simulated second at any step, game unpaced);
-// - CTimer's minimum step of 0.5 (1/100 s) is lifted to 50/240 (kMaxFps): above 100 fps the clamped step ran the
+// - CTimer's minimum step of 0.5 (1/100 s) is lifted to 0.2 (4 ms): above 100 fps the clamped step ran the
 //   game fast (the ped movement that broke below 0.5 is patched - minStep below);
 // - the limiter's VBlank wait paces on the host clock to the frame-rate cap instead, brings the emulated clock up to
 //   real time (VBlank events, timers and the IOP follow it) and presents the frame (runtime/ps2_present.h).
@@ -66,7 +66,10 @@ namespace vcs
         // ceiling is 240 fps (it was 100). Faster frames get the floor (the game runs a little fast). VCS_MIN_STEP=<x>
         // lowers the floor further for experiments (then an unlimited cap is unlimited).
         constexpr double kMaxFps = 240.0;
-        constexpr float kDefaultMinStep = static_cast<float>(50.0 / kMaxFps);
+        // timerTicks carries fractional milliseconds forward. At 240 fps it hands out five 4 ms frames
+        // and one 5 ms frame every 25 ms. A 50/240 floor inflated those 4s to 4.167 and made animations
+        // and the cutscene clock run 3.33% fast (#180). Allow the shortest whole-ms frame at the cap.
+        constexpr float kDefaultMinStep = static_cast<int>(1000 / kMaxFps) * 0.05f;
         float minStep()
         {
             static const float step = [] {
@@ -174,7 +177,7 @@ namespace vcs
 
         // FUN_002f47c0; on Update's second call (independent timing) its minimum step is lifted first: the step was
         // just computed and raised to 0.5 when below; recompute it from the frame's ticks as Update does
-        // (ticks * scale * 50/147456000) and put it back, floored at kMinStep. The maximum clamp follows the call.
+        // (ticks * scale * 50/147456000) and put it back, floored at minStep(). The maximum clamp follows the call.
         PS2_GUEST_CC void timerEnsure(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             if (independent() && GPR_U32(ctx, 31) == kAfterMinClamp && readF(rdram, kTimeStep) == 0.5f)
