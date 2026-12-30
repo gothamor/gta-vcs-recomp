@@ -11,6 +11,7 @@ wheel are the keys mouseleft / mouseright / wheelup / wheeldown. Checks:
   window    the cursor in window pixels (the real cursor's mapping onto the menu's 4:3 area, at 16:9) over a tab's
             text - its middle and near its corners - points at that tab
   hover     pointing at a tab gives it the focus (and shows its page)
+  stats     the preview and held Down scroll at the PS2's speed, one wheel notch moves three PS2 frames
   click     a tab opens its page; the right button goes back; an item of the page shown under the tab bar opens the
             page and is selected (Game > Delete Game: the slot list), Cancel there
   slider    Audio: a click on a bar sets the level, a drag follows the cursor, the wheel turns it, a click on the label
@@ -118,6 +119,45 @@ class Check:
         self.g.wait_frames(3)
         return int(self.g.cmd("padstate").split()[0].split("=")[1], 16)
 
+    def stats(self):
+        """On the Stats tab, then inside the page. Read the list offset and the clock that runs in pause (6m)."""
+        g = self.g
+        pages = g.u32(0x729480 + 4)
+        page = g.u32(pages + 4 * g.peek(0x729480 + 0x24, 1)[0])
+        start, end = g.u32(page + 0x2C), g.u32(page + 0x30)
+        lists = [g.u32(p) for p in range(start, end, 4)]
+        lists = [i for i in lists if g.u32(i + 0x28) == 0x48F9A8]
+        if not self.ok("Stats: title and value lists", len(lists) == 2, len(lists)):
+            return
+
+        def offset(item=lists[0]):
+            return g.peekf(item + 0xE4, 1)[0]
+
+        def speed():
+            t, y = g.u32(0x488280), offset()
+            time.sleep(1)
+            elapsed = g.u32(0x488280) - t
+            return (offset() - y) * 1000 / elapsed
+
+        preview = speed()
+        self.ok("Stats: preview at 22.5 units/s", abs(preview - 22.5) < 2, "%.2f" % preview)
+        self.click("Stats_t")
+        y = offset()
+        self.press("wheeldown", 0.6)
+        notch = y - offset()
+        self.ok("Stats: wheel notch", abs(notch - 23.43) < 0.1, "%.2f" % notch)
+        g.cmd("key down down")
+        try:
+            time.sleep(0.8)  # past the wrap at the top of the list
+            held = speed()
+        finally:
+            g.cmd("key down up")
+        g.wait_frames(3)
+        self.ok("Stats: held Down at 234.3 units/s", abs(held + 234.3) < 20, "%.2f" % held)
+        self.ok("Stats: columns stay together", abs(offset() - offset(lists[1])) < 0.01)
+        self.shot("stats")
+        self.press("escape")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -127,7 +167,8 @@ def main():
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     g = rig.Game.start(save=rig.default_save(), name="menu_check",
-                       data_dir=os.path.join(out, "data"), port=a.port, env={"VCS_ASPECT": "169"})
+                       data_dir=os.path.join(out, "data"), port=a.port,
+                       env={"VCS_ASPECT": "169", "VCS_TIMING": "1", "VCS_FPS": os.environ.get("VCS_FPS", "60")})
     c = Check(g, out)
     try:
         g.wait_ingame()
@@ -175,6 +216,7 @@ def main():
         c.press("escape", 2.0)
         c.point("Stats_t")
         c.ok("hover: a tab gets the focus and shows its page", c.where()[1:] == ("1", "STATS_PAGE", "Stats_t"), c.where())
+        c.stats()
         c.point("Controls_t")
         c.ok("hover: across the rows", c.where()[1:] == ("1", "CONTROLS_PAGE", "Controls_t"), c.where())
         c.click("Audio_t", wait=1.5)

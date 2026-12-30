@@ -1640,6 +1640,16 @@ through the rig (`peek`, the item lists below dumped page by page) and `tools/ee
   starting at "Percentage completed". The first visible row in the screenshot was "Weapon budget" at 30 fps
   and "Longest face plant" with a 60 fps cap. The rig's `frames` counter advanced by 30 and 49 respectively.
   At 30 fps "Longest face plant" was still near the bottom of the screen after two seconds.
+  - Following the scroll list's vtable (`0x48F9A8` +0x18) in the ELF with llvm-objdump led to `FUN_00156AC0`.
+    With the tab bar focused it adds the preview speed (+0xE8) to the offset (+0xE4). Inside the page it calls
+    `FUN_00157988`, which scales the manual speed (+0xEC) by stick deflection or direction and subtracts the
+    result at `0x157BF4`. The caller wraps the offset at the ends. The rig read the same values in Brief and
+    both Stats columns (type 2 at +0xDC), 0.75 for preview and 2.25 for manual scrolling.
+  - `vcs_frontend.cpp` sets both speeds before the update using the pause step at `0x4CD174` × 30/50,
+    capped at two PS2 frames per update. Original timing takes one frame at 30 fps and half at 60.
+    One wheel notch still sends three frames of Up or Down at full speed. `tools/menu_check.py` reads the
+    offsets against `0x488280` (ms during pause). Full Down moves about 7.81 units per PS2 frame on the
+    game's stick path, hence 234.3 units/s and 23.43 per wheel notch.
 - **Input**, once a frame: `FUN_003cdff8(page)` asks `FUN_003b5758` for a direction - the left stick past 16 / 26 or the
   D-pad's press (0 left, 1 right, 2 up, 3 down), **Cross's press 4, Triangle's release 5** - and, if none was given
   the frame before (the latch +0x18), runs the focused item's input with it. So a held D-pad moves once: the pad must

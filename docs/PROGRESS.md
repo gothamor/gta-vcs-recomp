@@ -1157,6 +1157,9 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 - [x] Rhino turret (#259). On Linux with the default chase camera the mouse now turns the gun right and left.
       `controls_check.py` read −0.366 and +0.349 radians at 30 fps. The ordinary car camera still turned
       −0.500 radians for 200 counts. Before the fix the Rhino's gun stayed straight.
+- [x] Stats and Brief scrolling (#211). On Linux the Stats preview at 60 fps moved 45 units/s before,
+      22.50 after (30 fps reference 22.49). Held Down moved 234.10 units/s at 60 and 232.99 at a simulated
+      144 fps. A wheel notch moved 23.43 at every rate. All 38 checks in `menu_check.py` passed.
 
 ## Useful switches
 | Env var | Effect |
@@ -1281,6 +1284,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `PS2X_HW_DUMP_ALLVERTS=1` | the F12 draw log prints every vertex of every draw |
 | `VCS_MENU_NATIVE=0` | menus drawn into the PS2 frame buffer instead of the native layer |
 | `VCS_MENU_MOUSE=0` | the game's pause menu without the mouse (Enter / Escape as Cross / Triangle stay; game/vcs_frontend.h) |
+| `VCS_MENU_SCROLL_TIMING=0` | Stats and Brief scroll by a fixed amount per frame again (#211) |
 | `VCS_PROMPTS=0..4` | Enhancements > Button prompts for this run: 0 Original, 1 Automatic, 2 PlayStation, 3 Xbox, 4 Keyboard & mouse (the menu shows it read-only) |
 | `VCS_PROMPTS_HOOKS=0` | none of the button prompts' hooks (the setting then does nothing; game/vcs_prompts.h) |
 | `VCS_PROMPTS_DUMP=<file.png>` | each glyph atlas made, written over grey (to look at the glyphs) |

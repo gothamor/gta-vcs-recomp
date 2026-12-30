@@ -21,6 +21,7 @@
 // alignment included). The map is panned by its own offset (+0xE4 / +0xE8, menu units).
 #include "game/vcs_frontend.h"
 
+#include "game/vcs_framerate.h"
 #include "platform/platform.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -47,6 +48,8 @@ namespace vcs::frontend
         constexpr uint32_t kManager = 0x00729480u;      // the menu manager (above)
         constexpr uint32_t kManagerBuilt = 0x004CD7B0u; // FUN_00471400's "made" flag
         constexpr uint32_t kFrameCounter = 0x004CD124u; // CTimer::m_FrameCounter (runs in the menu too)
+        constexpr uint32_t kPauseStep = 0x004CD174u;    // CTimer's pause step, 50 units per second
+        constexpr uint32_t kScrollUpdate = 0x00156AC0u; // scroll list vtable +0x18
         constexpr uint32_t kMenuDraw = 0x003B53F8u;     // the menu's draw (FUN_0021f7d8 calls it while the menu is up)
         constexpr uint32_t kPageDraw = 0x003CDF20u;     // a page's draw: each visible item's draw (focused: +0x2C)
         constexpr uint32_t kIm2DRender = 0x002FBE08u, kIm2DRenderIndexed = 0x002FBE68u;
@@ -440,6 +443,24 @@ namespace vcs::frontend
             uint32_t dragSlider = 0, dragMap = 0;
             bool publishedOpen = true; // "menustate" last said the menu is open
         } g;
+
+        // Both columns of Stats and the Brief list use the same two speeds per PS2 frame (#211).
+        // Set them before the update so the game still handles direction, stick pressure and wrapping.
+        PS2Runtime::RecompiledFunction g_origScroll = nullptr;
+        PS2_GUEST_CC void scrollUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t item = GPR_U32(ctx, 4);
+            if (menuUp() && rd32(item + 0xDC) == 2) // vertical scrolling
+            {
+                const float frames = timing() == Timing::Original ? (frameCap() == 30 ? 1.0f : 0.5f)
+                                                                  : std::clamp(rdf(kPauseStep) * (30.0f / 50.0f), 0.0f, 2.0f);
+                // A wheel notch sends three synthetic D-pad frames at any rate. Keep its distance fixed.
+                const bool wheel = (g.out & (kUp | kDown)) != 0;
+                wrf(item + 0xE8, 0.75f * frames); // automatic preview on the tab bar
+                wrf(item + 0xEC, 2.25f * (wheel ? 1.0f : frames));
+            }
+            g_origScroll(rdram, ctx, runtime);
+        }
 
         bool keyHeld(int key) { return ps2control::keyDown(key); }
 
@@ -1008,6 +1029,13 @@ namespace vcs::frontend
     void install(PS2Runtime &runtime)
     {
         g_rdram = runtime.memory().getRDRAM();
+        const char *scroll = std::getenv("VCS_MENU_SCROLL_TIMING");
+        if (!scroll || scroll[0] != '0')
+        {
+            g_origScroll = runtime.lookupFunction(kScrollUpdate);
+            if (g_origScroll)
+                runtime.replaceFunction(kScrollUpdate, &scrollUpdate);
+        }
         const char *env = std::getenv("VCS_MENU_MOUSE");
         g_mouseOn = !(env && env[0] == '0');
         const char *hide = std::getenv("VCS_HIDE_WIDESCREEN"), *wide = std::getenv("VCS_WIDESCREEN");

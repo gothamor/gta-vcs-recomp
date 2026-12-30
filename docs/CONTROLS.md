@@ -148,7 +148,8 @@ game-internals.md 6m; before 2026-11-05 Start was Enter and the menu took the pa
     turns to the next one, the wheel turns either way (up: next).
   - **Map**: drag it with the left button (it stays in the range the D-pad scrolls it); the wheel zooms (up: in, as R1).
     Cross (Enter) shows the legend, Square (Space) places the target as on the PS2.
-  - **Brief, Stats**: the wheel scrolls.
+  - **Brief, Stats**: the wheel scrolls a fixed distance per notch. The preview and held controls scroll at
+    the original 30 fps speed even at higher frame rates.
 - **Gamepad**: unchanged (Start opens and closes, the D-pad / left stick move, Cross selects, Triangle goes back).
 - What the menu takes stays out of the game: the mouse buttons and the wheel aren't Circle / R1 / weapon changes while
   it is up, nor while still held after it closed (a click on Load Game doesn't punch); Escape held from opening it
