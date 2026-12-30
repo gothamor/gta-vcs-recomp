@@ -1164,6 +1164,46 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       `controls_check.py` (78), `movie_check.py` (57.47 dB), `resolution_check.py`, `--iop-tests`: pass. `render_check.py`: 1 of
       255 in the shown picture (PERFORMANCE.md 33).
 
+### Mouse and pause menu (2026-12-30)
+- [x] Rhino turret (#259). The first fix on Linux sent mouse movements directly to the gun.
+      `controls_check.py` read −0.366 and +0.349 radians at 30 fps. The ordinary car camera still turned
+      −0.500 radians for 200 counts. Before the fix the Rhino's gun stayed straight.
+- [x] Stats and Brief scrolling (#211). On Linux the Stats preview at 60 fps moved 45 units/s before,
+      22.50 after (30 fps reference 22.49). Held Down moved 234.10 units/s at 60 and 232.99 at a simulated
+      144 fps. A wheel notch moved 23.43 at every rate. All 38 checks in `menu_check.py` passed.
+
+### Trainer (2026-12-30)
+- [x] Unlimited ammo (#155) uses the game's 100% reward on foot and in drive-bys. The old switch gave
+      9,999 rounds and left the extras behind. On Linux, firing and reloading kept a total of 500,
+      and switching off let shots reduce it again. All 53 default `trainer_check.py` checks passed at
+      30 fps, plus all 13 ammo checks at 60 fps.
+
+### Windows checks (2026-12-30)
+- [x] Recompiled from disc on the i7-7700K with llvm-mingw and a GTX 1080 Ti (D3D11, quick build).
+      Before bringing over the CRLF fix, `ee_opt.py` rewrote zero functions. It now rewrites 10,148,
+      leaves 62 unchanged and copies 1,260 small functions into callers. The menu and drive-by samples
+      gave byte-identical output with LF and CRLF input. The launcher self-test and SPU2 tests passed.
+- [x] Before switching the Rhino to camera aim, `controls_check.py` passed all 80 checks.
+      All 38 menu checks passed at 60 fps. At 60 and a simulated 144 fps the Stats preview moved
+      22.50 units/s and a wheel notch moved 23.43. All 53 trainer checks passed at 30 fps and the
+      13 ammo checks passed again at 60 fps.
+- [x] `bench.py` at a 60 fps cap averaged 59.6–60.0 fps per spot and 59.7 on the drive. At (575,175)
+      game-thread time went from 3.98 to 3.70 ms and at (1325,−325) from 4.42 to 3.27 ms. A single
+      pair of runs with similar draw counts at those two spots. The baseline drive overlapped compilation.
+      A separate three-minute `soak.py` run sampled three areas without a crash or hang.
+- [x] All five Windows save checks passed on a card copy. Shakedown entered the shop at a 144 fps cap
+      with the shopkeeper alive and no audio wait. The first check stopped because Pillow could not load
+      `_imaging`. With the PNG reader from `toolchain.py`, the check measured 73.8–73.9 inside the shop.
+- [x] Rhino chase view (#259) now uses the normal mouse camera. The gun follows the view as the hull
+      turns. At 60 and 144 fps caps the shot landed within 0.018 radians of the camera heading on
+      the runway. The right stick still takes over and `VCS_CARCAM=0` still leaves the camera alone.
+      All eight Rhino checks passed at 30, 60 and 144 fps caps. The full run passed 85/86. The passenger
+      drive-by shot missed in mode 11 and passed when rerunning `car_free_aim` alone (all eight checks).
+- [x] Rhino barrel speed (#259). The camera still turns immediately. The gun follows at full stick speed
+      (55.0°/s left, 54.6°/s right). The expanded Rhino checks passed at 30, 60 and 144 fps caps on Windows.
+      A separate shot while the barrel was turning followed the gun. Even the 0.5 s return delay waited
+      for the gun to reach the view.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|
@@ -1287,6 +1327,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `PS2X_HW_DUMP_ALLVERTS=1` | the F12 draw log prints every vertex of every draw |
 | `VCS_MENU_NATIVE=0` | menus drawn into the PS2 frame buffer instead of the native layer |
 | `VCS_MENU_MOUSE=0` | the game's pause menu without the mouse (Enter / Escape as Cross / Triangle stay; game/vcs_frontend.h) |
+| `VCS_MENU_SCROLL_TIMING=0` | Stats and Brief scroll by a fixed amount per frame again (#211) |
 | `VCS_PROMPTS=0..4` | Enhancements > Button prompts for this run: 0 Original, 1 Automatic, 2 PlayStation, 3 Xbox, 4 Keyboard & mouse (the menu shows it read-only) |
 | `VCS_PROMPTS_HOOKS=0` | none of the button prompts' hooks (the setting then does nothing; game/vcs_prompts.h) |
 | `VCS_PROMPTS_DUMP=<file.png>` | each glyph atlas made, written over grey (to look at the glyphs) |

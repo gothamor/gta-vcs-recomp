@@ -1639,3 +1639,15 @@ The game thread is the limit once the GPU isn't, and it is two thirds recompiled
   way there.
 - **No separate link step in the progress in Windows folders with & or ^** (issues 196, 247): the marker's PRE_LINK command
   is what broke the link there, and progress is worth less than a build.
+
+## 2026-12-30 - Aim the Rhino with the chase camera (#259)
+
+The user tried direct mouse control of the turret and wanted to keep the usual vehicle camera, as in the fire truck.
+The mouse turns the view and the gun follows its heading, including while the hull turns. The Rhino has no gun
+elevation control, so looking up and down still moves just the camera. Keyboard or mouse fire holds the view.
+The right stick and camera keys still operate the gun directly. `VCS_CARCAM=0` keeps the old mouse-to-stick path.
+
+After trying instant aim, the user asked for the original full-stick speed. The camera still moves immediately.
+The barrel takes the shorter turn at the game's rate. A half turn takes about 3.3 seconds, so the camera waits
+for the barrel to catch up before counting the return delay. Otherwise the default 1.5 s delay would pull the
+view back before the player could fire along it.

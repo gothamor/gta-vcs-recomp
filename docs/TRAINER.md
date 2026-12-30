@@ -41,7 +41,7 @@ place.
 | | Infinite sprint, Police ignore you, Everyone ignores you | `SET_PLAYER_NEVER_GETS_TIRED`, `SET_POLICE_IGNORE_PLAYER`, `SET_EVERYONE_IGNORE_PLAYER` |
 | Weapons | Give weapon | any of 35 weapons (types 1..39, names from the game's text), with ammunition, and selects it |
 | | Give loadout | Street, Military, Heavy |
-| | Unlimited ammo | every carried weapon's ammunition kept at 9999 |
+| | Unlimited ammo | the game's 100% reward for shots on foot and drive-bys. The clip empties and reloads as usual while the ammo total stays the same. Switching it on or off gives no extra rounds (#155). |
 | | No reload | the clip refilled to the fullest it has been seen (the weapon's clip size) |
 | | Fast reload | `SET_PLAYER_FAST_RELOAD` |
 | | Remove all weapons | `REMOVE_ALL_CHAR_WEAPONS` |
@@ -70,9 +70,12 @@ The switches are not saved: every start is the original game (DECISIONS.md 2026-
   script VM (`vcs::rig::startCodeScript`, game-internals.md 11d), between frames at the frame kick. The game applies
   them the way its own missions do (wanted level, proofs, model streaming, vehicle creation). Opcode numbers are the
   VCS ones from the Sanny Builder Library, each checked in the game (game-internals.md 11e).
-- **Held switches** are applied every 10 game frames (`tick`): values that drift are written directly into the ped
-  or vehicle at the frame kick - health (+0x4E4), the weapon slots' ammunition (+0x578), the vehicle's health
-  (+0x278) - and the commands that a mission, death or arrest can reset are run again every 60 frames.
+- **Unlimited ammo** returns 100% completion only when the game's two firing routines check the reward
+  (game-internals.md 12). It leaves progress and the ammo in the save alone. A player who already earned
+  the reward keeps it with the switch off.
+- **Periodic updates** run every 10 game frames (`tick`). The trainer maintains health (+0x4E4), the clip
+  under No reload (weapon slots at +0x578) and vehicle health (+0x278) at the frame kick. It repeats the
+  commands that a mission, death or arrest can reset every 60 frames.
 - **One action per frame, in order**: an action that starts a script waits for it to finish (it does in the frame it
   starts) before the next runs, so each sees the previous one's result, and the control channel's answer comes after.
 - **Models are streamed first.** Weapons and vehicles need their model: the trainer requests it (`REQUEST_MODEL`),
@@ -140,6 +143,9 @@ still, the game's camera at its position, a radian for 400 mouse counts, 400+ m 
 player teleported below it, the camera back on him); no trainer script in the
 script list while paused; the menu opened and a row toggled with keys while the game behind it keeps running; the
 mission lists, a side job launched on foot (he ends up in its vehicle, the job running) and a second launch refused.
+The ammo check fires a rifle on foot, reloads it and fires an SMG from the driver's seat. It checks the clip,
+total and progress with Unlimited ammo on, then fires again with it off to verify normal spending.
+
 2026-10-26: 30 checks, 0 failed (all 110 vehicles); with missions 33 checks, 0 failed. 2026-10-28 (camera check
 added): 33 checks, 0 failed (12 vehicles). 2026-10-30 (free camera added): 40 checks; the one failure was the check's own
 flight path (tilted down first, it flew 274 m under the map); fixed, `--freecam` (only the free camera's checks): 7

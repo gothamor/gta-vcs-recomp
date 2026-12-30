@@ -1013,7 +1013,7 @@ int main(int argc, char *argv[])
         PS2Runtime::setIoPaths(paths);
 
         vcs::rig::install(runtime); // control-channel automation commands (debug/rig.h)
-        vcs::trainer::install(runtime); // the trainer's control-channel command (game/vcs_trainer.h)
+        vcs::trainer::install(runtime); // ammo reward and trainer commands (game/vcs_trainer.h)
         vcs::input::install(runtime);   // the player's bindings feed the pad (game/vcs_input.h)
         vcs::volume::install(runtime);  // the game's music / effects levels follow the settings (game/vcs_volume.h)
         vcs::gameinfo::install(runtime); // the F3 overlay's game-state panel, the `gameinfo` command (debug/game_info.h)

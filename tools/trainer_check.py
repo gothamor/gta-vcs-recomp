@@ -85,6 +85,58 @@ class Check:
                 return s, clip, total
         return None
 
+    def unlimited_ammo(self):
+        """The 100% reward lets the clip empty while the total holds, on foot and during drive-bys."""
+        g = self.g
+        g.teleport(-1600.0, -1450.0, -100.0, 0.0)  # open runway
+        time.sleep(2)
+        self.t("noweapons")
+        self.t("weapon 28")
+        time.sleep(1)
+        progress = g.peek(0x4CD18C, 8)  # earned and required, as read by the completion percentage routine
+
+        def burst(weapon, label):
+            before = self.slot(weapon)
+            if not before:
+                self.ok(label + ": weapon equipped", False)
+                return
+            self.t("toggle ammo 1")
+            g.wait_frames(15)  # the old trainer topped up every ten frames
+            enabled = self.slot(weapon)
+            self.ok(label + ": enabling keeps the original ammo", enabled == before, "%s -> %s" % (before, enabled))
+            g.cmd("press mouseleft 650")
+            time.sleep(1.5)
+            fired = self.slot(weapon)
+            self.ok(label + ": clip falls but total holds", fired[1] < before[1] and fired[2] == before[2],
+                    "%s -> %s" % (before, fired))
+            if weapon == 28:
+                # Leave one round, then fire it and let the game's own reload finish.
+                g.scm(S.op(0x03FA, S.i(1)))
+                self.ok("rifle: one round left in clip", self.slot(weapon)[1] == 1)
+                g.cmd("press mouseleft 600")
+                time.sleep(3)
+                reloaded = self.slot(weapon)
+                self.ok("rifle: reloaded from the same total", reloaded == before, reloaded)
+            self.ok(label + ": progress unchanged", g.peek(0x4CD18C, 8) == progress)
+            self.t("toggle ammo 0")
+            self.ok(label + ": disabling leaves no extra ammo", self.slot(weapon)[2] == before[2])
+            g.cmd("press mouseleft 650")
+            time.sleep(1.5)
+            after = self.slot(weapon)
+            self.ok(label + ": firing spends ammo again", after[2] < before[2], after)
+
+        burst(28, "rifle")
+        self.t("weapon 27")
+        self.t("spawn 211")
+        time.sleep(2)
+        self.ok("drive-by: in the driver's seat", self.driving())
+        g.cmd("key 1 down")  # L2: look left for the drive-by
+        try:
+            time.sleep(0.5)
+            burst(27, "drive-by")
+        finally:
+            g.cmd("key 1 up")
+
     def pose(self):
         """The free camera (trainer freecam): active, x, y, z, yaw, pitch, fov, speed, hud (CHud::Draw calls)."""
         return {k: float(v) for k, v in (kv.split("=") for kv in self.t("freecam").split() if "=" in kv)}
@@ -238,10 +290,6 @@ class Check:
             self.t("loadout 1")
             given = [t for t in (9, 12, 20, 22, 29, 30, 32) if self.slot(t)]
             self.ok("loadout", len(given) >= 6, str(given))  # slots shared within a loadout keep the last one
-            self.t("toggle ammo 1")
-            time.sleep(1.0)
-            s = self.slot(29)
-            self.ok("unlimited ammo", s and s[2] >= 9000, str(s))
             self.t("toggle reload 1")
             g.scm(S.op(0x010B, S.PLAYER, S.i(29)))
             time.sleep(1.0)
@@ -250,10 +298,10 @@ class Check:
             time.sleep(1.0)
             self.ok("no reload refills the clip", self.slot(29)[1] == full and full > 3, "clip %d (full %d)" % (self.slot(29)[1], full))
             self.t("toggle reload 0")
-            self.t("toggle ammo 0")
 
             # vehicles
             self.t("toggle warp 1")
+            self.unlimited_ammo()
             ids = [i for i, _ in lists["vehicles"]]
             if vehicles != "all":
                 step = max(1, len(ids) // int(vehicles))

@@ -113,7 +113,11 @@ as with L1). It does nothing of this while a control is bound to the wheel or wh
   camera return** (1.5 s; 0.5-5 s or Never) after the mouse stops it eases back behind the vehicle (about 2 s) and the
   game's camera carries on. Never while a fire truck sprays water: its hose aims where the camera looks, so the camera
   stays where the mouse left it until the water has stopped. The gamepad's right stick (or the camera keys) takes it back at once, held or not.
-  **Car camera sensitivity** (100%, 10-400%) scales its turn on top of Mouse sensitivity.
+  **In the Rhino** the mouse turns the chase camera as in a car. The barrel follows left or right at full
+  stick speed (about 55° per second). Looking up or down changes the view only. Hold the left mouse button
+  to keep the view steady and release to fire where the barrel points. After a fast turn, give the barrel
+  time to catch up. The camera return delay starts once it does. The right stick or camera keys still take over.
+  **Car camera sensitivity** (100%, 10-400%) scales the chase camera's turn on top of Mouse sensitivity.
   `VCS_CARCAM=0` puts the old way back (the mouse as the right stick). **In the other vehicle
   cameras and locked on** the mouse's speed becomes the right stick's tilt (1,500 counts a second is full tilt), so very
   fast flicks there turn no faster. **Mouse sensitivity**, **Invert mouse up / down**, **Free aim** and **Mouse wheel**
@@ -147,7 +151,8 @@ game-internals.md 6m; before 2026-11-05 Start was Enter and the menu took the pa
     turns to the next one, the wheel turns either way (up: next).
   - **Map**: drag it with the left button (it stays in the range the D-pad scrolls it); the wheel zooms (up: in, as R1).
     Cross (Enter) shows the legend, Square (Space) places the target as on the PS2.
-  - **Brief, Stats**: the wheel scrolls.
+  - **Brief, Stats**: the wheel scrolls a fixed distance per notch. The preview and held controls scroll at
+    the original 30 fps speed even at higher frame rates.
 - **Gamepad**: unchanged (Start opens and closes, the D-pad / left stick move, Cross selects, Triangle goes back).
 - What the menu takes stays out of the game: the mouse buttons and the wheel aren't Circle / R1 / weapon changes while
   it is up, nor while still held after it closed (a click on Load Game doesn't punch); Escape held from opening it

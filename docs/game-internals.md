@@ -1635,6 +1635,21 @@ through the rig (`peek`, the item lists below dumped page by page) and `tools/ee
   `0x48F9A8` scroll list (Brief, Stats), `0x48F4B0` save slot, `0x4905A0` the screen-position frame, `0x48FE10` a
   page's backdrop (0, 0, 480, 272), `0x491F68` the pad picture, `0x48FDC8` radio icons, `0x48F3D8` / `0x48F420` /
   `0x48F468` animated icons.
+- **Stats scroll speed** (GitHub #211, Linux 0.3.1). From the Fort Baxter save, open the pause menu and click
+  `Stats_t` with `tools/menu_check.py`'s helpers. With `Stats_Scroll_Titles` focused, hold Down for one second
+  starting at "Percentage completed". The first visible row in the screenshot was "Weapon budget" at 30 fps
+  and "Longest face plant" with a 60 fps cap. The rig's `frames` counter advanced by 30 and 49 respectively.
+  At 30 fps "Longest face plant" was still near the bottom of the screen after two seconds.
+  - Following the scroll list's vtable (`0x48F9A8` +0x18) in the ELF with llvm-objdump led to `FUN_00156AC0`.
+    With the tab bar focused it adds the preview speed (+0xE8) to the offset (+0xE4). Inside the page it calls
+    `FUN_00157988`, which scales the manual speed (+0xEC) by stick deflection or direction and subtracts the
+    result at `0x157BF4`. The caller wraps the offset at the ends. The rig read the same values in Brief and
+    both Stats columns (type 2 at +0xDC), 0.75 for preview and 2.25 for manual scrolling.
+  - `vcs_frontend.cpp` sets both speeds before the update using the pause step at `0x4CD174` × 30/50,
+    capped at two PS2 frames per update. Original timing takes one frame at 30 fps and half at 60.
+    One wheel notch still sends three frames of Up or Down at full speed. `tools/menu_check.py` reads the
+    offsets against `0x488280` (ms during pause). Full Down moves about 7.81 units per PS2 frame on the
+    game's stick path, hence 234.3 units/s and 23.43 per wheel notch.
 - **Input**, once a frame: `FUN_003cdff8(page)` asks `FUN_003b5758` for a direction - the left stick past 16 / 26 or the
   D-pad's press (0 left, 1 right, 2 up, 3 down), **Cross's press 4, Triangle's release 5** - and, if none was given
   the frame before (the latch +0x18), runs the focused item's input with it. So a held D-pad moves once: the pad must
@@ -2517,6 +2532,23 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   it too), **+0x8C4 state** (1 on foot, 0x37 driving; +0x8A4 read 0 in these runs), +0x578 weapon slots: 10 x 0x1C
   bytes {type, state, ammo in clip, ammo total (the clip included), ...}, slot 0 unarmed, 1 melee, 2 thrown, 3
   pistols, 4 shotguns, 5 SMGs, 6 rifles, 7 heavy, 8 snipers, 9 special (camera...). Entities: +0x56 model index.
+- **The 100% ammo reward** (GitHub #155). Following `CWeapon::Fire` in the ELF with llvm-objdump, the clip
+  decreases at `0x2C1890`. For the player's guns the call at `0x2C18B8` asks `FUN_0028B270` for completion
+  (floats at `0x4CD18C` and `0x4CD190`, earned × 100 / required). At 100% it skips the total decrement at
+  `0x2C18F4`, except for type 36. In this routine the 25,000 threshold at `0x2C189C` applies to NPCs. The player's rifle
+  still went from 25,000 to 24,997 after three shots.
+  Checking the other callers in the generated EE code and the ELF found a second ammo check in
+  `CWeapon::FireFromCar` (`0x2C1BB0`). It spends the clip at `0x2C1C98` and skips charging totals of 25,000
+  or more for any shooter. For a player vehicle (status bits 4..8 at +0x48 equal zero) it calls the same
+  completion routine at `0x2C1CD4`. At 100% it skips the total decrement at `0x2C1D00`.
+  The trainer returns 100 in `$f0` only for those two return addresses (`0x2C18C0`, `0x2C1CDC`) while
+  Unlimited ammo is on. All other calls use the original routine, including the Stats page.
+  Verified on Linux from a Fort Baxter copy with the trainer's ammo and reload switches off. Temporarily setting
+  earned to required (1 → 240 in RAM) kept the rifle's total at 500 through three shots (clip 30 → 27) and a
+  reload (clip back to 30). Restoring earned to 1 let the next three shots reduce the total to 497.
+  In a second comparison, the native reward and the trainer both gave 27/500 for the rifle and 23/500 for
+  a drive-by SMG after 650 ms bursts from 30/500. With the trainer on and progress at 1/240 the Stats
+  page still displayed 0.4%.
 - **Vehicle** (pool entry 0x8C0 bytes): +0x30 position, +0x20 up vector (z < 0 upside down), +0x278 health (float,
   1000 new; +0x27C holds 1000 too).
 - **Clock and timers**: `0x4CD148` / `0x4CD149` the clock's hours / minutes (bytes; found by setting 13:37 then 7:11
@@ -2673,6 +2705,40 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   at once. The stick could not turn it while held or returning: its term goes through +0x140, zeroed there every
   update and smoothed from 0 (about a fifth of its speed), and steps below `0x487E94` are snapped back (the user's
   report: the gamepad did nothing until the camera was back behind the car).
+- **Rhino turret** (GitHub #259, Linux 0.3.1). In the usual chase view the Rhino (model 246) uses the right
+  stick to turn its gun. With the tank stationary on the airport runway at 30 fps, the rig sent `mouse 32 0`
+  35 times about 32 ms apart. With the hook above, `vcs_input.cpp` sent the motion to the camera, `padstate`
+  stayed at rx=128 and screenshots showed the gun still pointing along the hull. With `VCS_CARCAM=0` the same
+  sweep reached rx=223–225 and the gun turned right and stayed there. The switch affects all vehicles.
+  The first fix sent mouse motion to the stick in the Rhino too. That kept the view behind the tank while
+  the gun turned out of sight. On Windows at 30 fps a single 360-count motion turned the gun just −0.031
+  radians and left the camera still.
+  **Turret yaw** at vehicle +0x7DC is relative to the hull in radians, wrapped to 0..2π. Found by comparing
+  vehicle memory after two mouse sweeps right and one left at 30 fps with the switch off (0, 6.021, 5.762,
+  6.022).
+  - Searching the generated code for writes to offset 2012 found **Rhino gun control** `FUN_00150C90`.
+    The model 246 test at 0x13C3E0 (u16 at vehicle +0x56) leads to the call at 0x13C3F4 with the tank
+    in a0. It reads stick X at 0x150D9C, writes yaw at 0x150DD8 and wraps it. The fire check at
+    0x150E5C and 800 ms cooldown precede the shot at 0x150E98. It combines the tank's right and
+    forward vectors with −sin(yaw) and cos(yaw). Unlike the hose, the gun has no separate elevation
+    input. The shot fires on **release**. The pad check at 0x285F70 requires Circle up now (+0x2C)
+    and down on the last sample (+0x5C). On the runway, a two-second hold at a 144 fps cap kept
+    the view 2.375 radians left of straight ahead through the 0.5 s return delay, with no explosion.
+    Releasing Circle made a type 10 explosion (first record at 0x51E510,
+    position +0x10) about 63 m away. The tank rolled backwards at up to 0.06 units/step, enough
+    for the usual camera return to turn around and look along the recoil.
+  - The mouse now turns the normal chase camera. `vcs_carcam.cpp` subtracts the hull's backward
+    heading from camera beta (target to camera) for the target yaw. Keyboard or mouse fire delays the return.
+    For the Rhino the return uses the hull below 0.07 units/step so one shot from rest doesn't reverse it.
+  - **Barrel speed** (2026-12-30). In the generated `FUN_00150C90`, 0x150DA4–0x150DD8 subtracts
+    stick X × 0.00015 (float bits 0x391D4952) × the time step at 0x4CD110 from the yaw. With the
+    rig's gamepad at full deflection, pad 0 +6 (0x5147AE, signed halfword) read −128 left and +127
+    right. At 50 step units/s this gives +0.9600 and −0.9525 rad/s relative to the hull. Tracing +0x7DC
+    each frame on the runway gave those rates at 30 and 144 fps with the stick and the mouse.
+    The gun takes the shortest arc, stopping at the target. The return timer waits for it to arrive.
+    `controls_check.py` measures both sweeps and the explosion. After alignment the impact was
+    0.017 radians from the view measured from the tank's centre. Firing partway through a 2.65 rad
+    turn at 60 fps put the impact 0.047 rad from the gun sampled before release and 1.87 rad from the view.
 - **On foot: the stick, the camera on its string, walls** (2026-11-11; found for a mouse camera of its own on
   foot, which was built and taken out again the same day - the last point, and DECISIONS.md. By reading the decompile
   of FUN_0029dab0 again - `build/analysis/decomp/followped.c` - and the disassembly listing for the callers of the
@@ -2926,7 +2992,7 @@ hidden run (rig `peek` / `poke`, snapshots diffed).
   generated code, the decompiles (`build/analysis/decomp/weapon_fire_core.c`, `ped_carfire.c`, `ped_driveby.c`,
   `ped_burst_helpers.c`, `ped_cartarget.c`), then a per-frame trace of the shooter's weapon (rig `trace`).
   - The weapon in a ped's slot (ped + 0x574 + slot x 0x1C): +4 type, +8 state (0 ready, 1 firing, 2 reloading), +0xC
-    clip, +0x10 ammo (not counted down at 25000 or more), +0x14 timer (CTimer ms). Weapon info
+    clip, +0x10 ammo (NPCs stop counting down at 25000, see the 100% reward above), +0x14 timer (CTimer ms). Weapon info
     (`*(*(0x712770) + 4) + type * 0x70`): **+0xC the firing rate in ms**, +0x10 the reload time, +0x14 the clip size.
     Read in the game: pistol (19) 209 / 450 / 17; Micro SMG (24) 120 / 500 / 50; Scorpion (25), Mac 10 (26), SMG (27)
     90 / 500 / 30; rifle (28) 89 / 1000 / 30.

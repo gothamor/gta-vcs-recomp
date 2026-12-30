@@ -38,6 +38,7 @@ namespace vcs::carcam
         constexpr uint32_t kTimeStep = 0x004CD110u; // CTimer::ms_fTimeStep (1.0 = 1/50 s)
         constexpr uint32_t kFrameCounter = 0x004CD124u; // CTimer::m_FrameCounter
         constexpr uint32_t kEntityPos = 0x30u, kEntityForward = 0x10u, kMoveSpeed = 0x140u;
+        constexpr uint32_t kTurretYaw = 0x7DCu; // Rhino gun relative to the hull, positive left
         constexpr uint32_t kVehicleType = 0x354u;   // 4: a boat (the camera follows its nose, not where it moves)
         // CWaterCannons: 3 of 0x250 bytes, +0 the vehicle spraying (0 free; kept until its water has run out, about
         // 0.5 s after the fire button is let go; game-internals.md 4, "The fire truck's water cannon")
@@ -66,6 +67,8 @@ namespace vcs::carcam
         float g_turn = 0.0f, g_tilt = 0.0f; // the mouse since the last update
         bool g_stick = false;               // the right stick since the last update
         uint32_t g_vehicle = 0, g_frame = 0;
+        uint32_t g_rhino = 0; // player's tank in mouse chase view this frame
+        bool g_fire = false, g_aimRhino = false; // keep following after the return, until stick input or a camera change
         float g_idle = 0.0f, g_returning = 0.0f; // seconds of game time without the mouse, on the way back
         float g_pitch = 0.0f;                    // the pitch before the mouse moved it, to go back to
         float g_lastPos[3] = {};
@@ -160,10 +163,13 @@ namespace vcs::carcam
 
         // The heading the camera has behind the vehicle: opposite to where it moves (the game's choice past 0.02 units
         // a step), or to its nose (slower, and always for a boat). Beta is the angle of the target-to-camera direction.
-        float behind(uint32_t vehicle)
+        float behind(uint32_t vehicle, bool rhino)
         {
             float x = rdf(vehicle + kMoveSpeed), y = rdf(vehicle + kMoveSpeed + 4);
-            if (rd32(vehicle + kVehicleType) == 4 || std::sqrt(x * x + y * y) <= 0.02f)
+            // A stationary Rhino rolls backwards at up to 0.06 after firing. Don't swing the
+            // camera (and the gun) around as though the player had put it in reverse.
+            const float threshold = rhino ? 0.07f : 0.02f;
+            if (rd32(vehicle + kVehicleType) == 4 || std::sqrt(x * x + y * y) <= threshold)
             {
                 x = rdf(vehicle + kEntityForward);
                 y = rdf(vehicle + kEntityForward + 4);
@@ -181,8 +187,26 @@ namespace vcs::carcam
             return false;
         }
 
+        // The hose tracks the view itself. The Rhino only reads stick X, then uses +0x7DC for both
+        // the gun and the shot (FUN_00150C90). Beta points back to the camera, so measure the hull's
+        // backward direction too. The gun has no independent pitch.
+        void aimRhino(uint32_t vehicle, uint32_t cam, float step)
+        {
+            const float hull = std::atan2(-rdf(vehicle + kEntityForward + 4), -rdf(vehicle + kEntityForward));
+            const float yaw = rdf(vehicle + kTurretYaw);
+            const float delta = std::remainder(rdf(cam + kCamBeta) - hull - yaw, kTwoPi);
+            // FUN_00150C90 subtracts stick X * 0.00015 * ms_fTimeStep. Full right is +127, left -128.
+            constexpr float rate = 0.00015f;
+            const float turn = std::clamp(delta, -(127.0f * rate) * step, (128.0f * rate) * step);
+            wrf(vehicle + kTurretYaw, wrap(yaw + turn));
+            // A half turn takes longer than the default return delay. Let the gun catch up first.
+            if (g_state == State::Hold && turn != delta)
+                g_idle = 0.0f;
+        }
+
         void reset(uint32_t vehicle)
         {
+            g_aimRhino = false;
             pullOff(false);
             setState(State::Idle);
             g_vehicle = vehicle;
@@ -200,6 +224,8 @@ namespace vcs::carcam
             g_stick = false;
             const uint32_t mode = rd32(cam) & 0xFFFFu;
             const uint32_t vehicle = rd32(cam + kCamTargetEntity);
+            const bool rhino = mode == 18 && vehicle && vehicle == g_rhino && !stick;
+            g_rhino = 0;
             const bool usable = cam == kCams + g_rdram[kActiveCam] * kCamSize && (mode == 18 || mode == 22) && vehicle &&
                                 rd32(cam + kCamControl) == 3 && rd32(kLookBehind) == 0;
             // a frame without this camera (on foot, a cutscene) starts it afresh: the game places it behind the car again
@@ -215,8 +241,8 @@ namespace vcs::carcam
                     return;
             }
 
-            const float step = rdf(kTimeStep);
-            const float dt = std::clamp(step, 0.0f, 5.0f) / 50.0f;
+            const float step = std::max(0.0f, rdf(kTimeStep));
+            const float dt = std::min(step, 5.0f) / 50.0f;
             float moved[3];
             for (int i = 0; i < 3; ++i)
             {
@@ -229,8 +255,9 @@ namespace vcs::carcam
             const float p[3] = {rdf(cam + kCamTarget) + moved[0], rdf(cam + kCamTarget + 4) + moved[1],
                                 rdf(cam + kCamTarget + 8) + moved[2]};
 
-            if (turn != 0.0f || tilt != 0.0f)
+            if (turn != 0.0f || tilt != 0.0f || (rhino && g_fire))
             {
+                g_aimRhino = rhino;
                 if (g_state != State::Hold)
                     g_pitch = pitchOf(cam + kCamPoints[0], p);
                 setState(State::Hold);
@@ -256,6 +283,9 @@ namespace vcs::carcam
 
             if (g_state == State::Idle)
             {
+                // The camera can still move relative to the hull as the tank steers or reverses.
+                if (rhino && g_aimRhino)
+                    aimRhino(vehicle, cam, step);
                 pullOff(false);
                 return;
             }
@@ -275,12 +305,15 @@ namespace vcs::carcam
                 // back behind the vehicle and to the pitch from before, easing out; then the game's camera has it
                 g_returning += dt;
                 const float k = 1.0f - std::exp(-dt / kReturnTime), cap = kReturnRate * dt;
-                const float heading = std::remainder(behind(vehicle) - rdf(cam + kCamBeta), kTwoPi);
+                const float heading = std::remainder(behind(vehicle, rhino) - rdf(cam + kCamBeta), kTwoPi);
                 const float pitch = g_pitch - pitchOf(cam + kCamPoints[0], p);
                 turnCamera(cam, p, std::clamp(heading * k, -cap, cap), std::clamp(pitch * k, -cap, cap));
                 if ((std::fabs(heading) < 0.01f && std::fabs(pitch) < 0.01f) || g_returning >= kReturnLimit)
                     setState(State::Idle);
             }
+
+            if (rhino)
+                aimRhino(vehicle, cam, step);
         }
 
         // FUN_0029FAF0 (CCam::Process's cases for modes 18 / 22): the mouse's say first, then the game's update.
@@ -313,8 +346,10 @@ namespace vcs::carcam
 
     bool turns(uint32_t mode) { return g_installed.load(std::memory_order_relaxed) && (mode == 18 || mode == 22); }
 
-    void mouse(float turn, float tilt)
+    void mouse(float turn, float tilt, uint32_t rhino, bool fire)
     {
+        g_rhino = rhino;
+        g_fire = fire;
         g_turn += turn;
         g_tilt += tilt;
     }

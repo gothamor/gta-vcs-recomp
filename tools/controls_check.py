@@ -10,7 +10,8 @@ Vic and the old one no longer does; the walk key holds the stick at walking spee
 by the amount asked (heading and pitch, inverted, off) and is pulled in at a wall as the stick's camera is, right click
 locks on to a ped, the Driving keys (W / S / Space
 accelerate, brake, handbrake in a car, and nothing else there), the mouse on the vehicle camera (turned 1:1, held while
-the mouse moves, standing and driving, then back behind the car; the right stick takes it back at once), on foot again after
+the mouse moves, standing and driving, then back behind the car; the right stick takes it back at once), the Rhino's
+turret following the chase camera and a shot landing along the view, on foot again after
 leaving the car; free aim (src/game/vcs_aim.cpp: the right button enters the game's free aim, the mouse turns it, a shot
 hits a man on the aim line and not one beside it, Vic strafes while aiming, the camera stays where the aim looked,
 sprinting with the button held the mouse still turns the camera every frame and the aim starts after the sprint, fists
@@ -30,6 +31,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import sys
 import time
 
@@ -356,6 +358,100 @@ class Check:
         p = self.held("w")
         self.ok("on foot again", self.cam()[0] == 4 and abs(turn + 0.75) < 0.03 and p["ly"] == 0 and p["buttons"] == 0,
                 "mode %d heading %+.3f, W %s" % (self.cam()[0], turn, p))
+
+    def rhino(self):
+        """The mouse turns the normal chase camera. Check the gun and the actual impact (#259)."""
+        g = self.g
+        g.prime()  # back inside Fort Baxter after sound_levels loaded the save
+        g.teleport(-1600.0, -1450.0, -100.0, 0.0)  # runway, room to turn
+        time.sleep(2)
+        g.spawn_car(246, ahead=0.0)
+        time.sleep(4)
+        car = g.u32(g.player()[0] + 0x480)
+        if not self.ok("Rhino in chase view", car and g.peek(car + 0x56, 2) == b"\xf6\x00" and self.cam()[0] == 18):
+            return
+
+        def angle(a):
+            return math.remainder(a, math.tau)
+
+        def heading(at):
+            x, y = g.peekf(at + 0x10, 2)  # CCam Front or the hull's forward vector
+            return math.atan2(y, x)
+
+        def gun():
+            return heading(car) + g.peekf(car + 0x7DC, 1)[0]
+
+        cam = self.CAM + 0x270 * g.peek(0x6F4520, 1)[0]
+        front = heading(cam)
+        pitch = self.cam()[1]
+        # Cross zero in both directions. The second sweep outlasts the default camera return delay.
+        for dx, expected, rate in ((-480, 1.2, 0.96), (840, -0.9, -0.9525)):
+            path = os.path.join(self.out, "rhino_%d.txt" % dx).replace("\\", "/")
+            g.cmd("trace %s 0x%x 1" % (path, car + 0x7DC))
+            try:
+                g.wait_frames(2)
+                g.cmd("mouse %d -16" % dx)
+                g.wait_frames(4)
+                view = heading(cam)
+                turn, gap = angle(view - front), angle(view - gun())
+                self.ok("Rhino: camera leads the gun at %+.1f rad" % expected,
+                        abs(turn - expected) < 0.02 and gap * rate > 0.3, "view %+.3f, gap %+.3f" % (turn, gap))
+                time.sleep(abs(dx / (400 * rate)) + 0.15)
+            finally:
+                g.cmd("trace off")
+            with open(path) as f:
+                rows = [list(map(float, line.split())) for line in f]
+            speeds = [angle(b[3] - a[3]) * 50 / b[2] for a, b in zip(rows, rows[1:]) if b[2] > 0]
+            full = sum(abs(speed - rate) < 0.005 for speed in speeds)
+            self.ok("Rhino: full stick speed %+.4f rad/s" % rate,
+                    full > 10 and all(-0.005 <= speed / rate <= 1.005 for speed in speeds),
+                    "%d full-speed frames of %d" % (full, len(speeds)))
+            self.ok("Rhino: gun reaches %+.1f rad before return" % expected,
+                    abs(angle(gun() - view)) < 0.02 and g.cmd("carcam").endswith("state=hold"))
+        self.ok("Rhino: normal camera pitch", abs(self.cam()[1] - pitch - 0.08) < 0.01)
+        x, y = g.peekf(car + 0x30, 2)
+        g.cmd("press mouseleft 200")
+        time.sleep(0.3)
+        # CExplosion records (game-internals.md 4). A tank shell makes a type 10 explosion.
+        effects = g.peek(0x51E510, 48 * 0x50)
+        errors = []
+        for i in range(0, len(effects), 0x50):
+            if effects[i] == 10 and effects[i + 0x34]:
+                hit_x, hit_y = struct.unpack_from("<ff", effects, i + 0x10)
+                errors.append(angle(math.atan2(hit_y - y, hit_x - x) - view))
+        self.ok("Rhino: shot follows the view", any(abs(e) < 0.04 for e in errors), errors)
+        self.shot("rhino_right")
+        time.sleep(2.1)
+        turn = angle(heading(cam) - heading(car))
+        # The view can return faster than the gun. Both should be on their way back after recoil.
+        barrel = angle(gun() - heading(car))
+        self.ok("Rhino: gun follows the returning view after recoil",
+                -0.75 < turn < 0.02 and -0.75 < barrel < 0.02, "view %+.3f, gun %+.3f" % (turn, barrel))
+        # Steering the hull under a fixed camera must counter-rotate the gun.
+        self.setting("mouse.car_return", -1)
+        g.cmd("mouse 240 0")
+        g.wait_frames(4)
+        view, hull = heading(cam), heading(car)
+        g.cmd("key w down")
+        g.cmd("key a down")
+        try:
+            time.sleep(2.5)
+        finally:
+            g.cmd("key a up")
+            g.cmd("key w up")
+        time.sleep(1.0)  # a sharp turn can outrun the turret
+        self.ok("Rhino: gun catches up after steering", abs(angle(heading(car) - hull)) > 0.1 and
+                abs(angle(heading(cam) - view)) < 0.03 and abs(angle(gun() - view)) < 0.08)
+        self.setting("mouse.car_return", 15)
+        before = g.peekf(car + 0x7DC, 1)[0]
+        g.cmd("gamepad on")
+        try:
+            g.cmd("gamepad rx 1")
+            time.sleep(0.5)
+        finally:
+            g.cmd("gamepad off")
+        self.ok("Rhino: stick takes back the turret",
+                g.cmd("carcam").endswith("state=idle") and angle(g.peekf(car + 0x7DC, 1)[0] - before) < -0.1)
 
     # ---- the mouse's turn at a wall on foot (src/game/vcs_input.cpp, game-internals.md 12b) ----
     BARRACKS_DOOR = (-1648.87, -261.0)  # a wall right behind Vic here (rig.Game.BARRACKS_DOOR)
@@ -1198,6 +1294,7 @@ class Check:
                 p = self.held(key)
                 self.ok("%s presses nothing outside the pause menu" % key, p["buttons"] == 0, str(p))
                 time.sleep(0.5)
+            self.rhino()
             # Escape is Start: held, the menu opens and has the key from then on (the report shows nothing after)
             self.held("escape")
             time.sleep(1.0)

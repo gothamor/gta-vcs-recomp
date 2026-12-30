@@ -3,7 +3,8 @@
 //
 // What it does goes through the game's own script commands (MAIN.SCM opcodes, game-internals.md 11), run as a short
 // script on the game's script VM between frames (vcs::rig::startCodeScript): the game applies them as its scripts
-// would. Values that must hold (health under god mode, ammo, the clip under no reload, the vehicle's health) are
+// would. Unlimited ammo uses the game's 100% reward for the player's shots. Values that must hold
+// (health under god mode, the clip under no reload, the vehicle's health) are
 // written into the player's ped / vehicle at the frame kick every few frames while their toggle is on
 // (game-internals.md 12). Trainer scripts start only while the game runs (its clock advances), and one still waiting
 // when the game pauses is taken back out, so none can end up in a save. Names (vehicles, districts, weapons) come
@@ -44,7 +45,7 @@ namespace vcs::trainer
         int id = 0;
     };
 
-    // Main thread, before runtime.run(): the control-channel command.
+    // Main thread, before runtime.run(): the ammo reward hook and control-channel command.
     void install(PS2Runtime &runtime);
     // Main thread, before runtime.run(): MAIN.SCM from the disc, for the mission list (each mission's text name).
     void setMissionScript(const std::vector<uint8_t> &mainScm);
