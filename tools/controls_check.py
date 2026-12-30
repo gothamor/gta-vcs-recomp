@@ -10,7 +10,8 @@ Vic and the old one no longer does; the walk key holds the stick at walking spee
 by the amount asked (heading and pitch, inverted, off) and is pulled in at a wall as the stick's camera is, right click
 locks on to a ped, the Driving keys (W / S / Space
 accelerate, brake, handbrake in a car, and nothing else there), the mouse on the vehicle camera (turned 1:1, held while
-the mouse moves, standing and driving, then back behind the car; the right stick takes it back at once), on foot again after
+the mouse moves, standing and driving, then back behind the car; the right stick takes it back at once), the Rhino's
+turret turning both ways with the mouse in chase view, on foot again after
 leaving the car; free aim (src/game/vcs_aim.cpp: the right button enters the game's free aim, the mouse turns it, a shot
 hits a man on the aim line and not one beside it, Vic strafes while aiming, the camera stays where the aim looked,
 sprinting with the button held the mouse still turns the camera every frame and the aim starts after the sprint, fists
@@ -356,6 +357,34 @@ class Check:
         p = self.held("w")
         self.ok("on foot again", self.cam()[0] == 4 and abs(turn + 0.75) < 0.03 and p["ly"] == 0 and p["buttons"] == 0,
                 "mode %d heading %+.3f, W %s" % (self.cam()[0], turn, p))
+
+    def rhino(self):
+        """The right stick aims the Rhino gun even in chase view (#259). Check the turret itself."""
+        g = self.g
+        g.prime()  # back inside Fort Baxter after sound_levels loaded the save
+        g.teleport(-1600.0, -1450.0, -100.0, 0.0)  # runway, room to turn
+        time.sleep(2)
+        g.spawn_car(246, ahead=0.0)
+        time.sleep(4)
+        car = g.u32(g.player()[0] + 0x480)
+        if not self.ok("Rhino in chase view", car and g.peek(car + 0x56, 2) == b"\xf6\x00" and self.cam()[0] == 18):
+            return
+
+        def yaw():
+            return g.peekf(car + 0x7DC, 1)[0]  # turret relative to the hull, radians wrapped at 2 pi
+
+        turns = []
+        for dx in (24, -24):
+            before = yaw()
+            for _ in range(24):
+                g.cmd("mouse %d 0" % dx)
+                time.sleep(0.03)
+            g.wait_frames(3)
+            turns.append((yaw() - before + math.pi) % (2 * math.pi) - math.pi)
+            if dx > 0:
+                self.shot("rhino_right")
+        self.ok("mouse aims the Rhino turret right then left", turns[0] < -0.1 and turns[1] > 0.1,
+                "right %+.3f left %+.3f rad" % tuple(turns))
 
     # ---- the mouse's turn at a wall on foot (src/game/vcs_input.cpp, game-internals.md 12b) ----
     BARRACKS_DOOR = (-1648.87, -261.0)  # a wall right behind Vic here (rig.Game.BARRACKS_DOOR)
@@ -1198,6 +1227,7 @@ class Check:
                 p = self.held(key)
                 self.ok("%s presses nothing outside the pause menu" % key, p["buttons"] == 0, str(p))
                 time.sleep(0.5)
+            self.rhino()
             # Escape is Start: held, the menu opens and has the key from then on (the report shows nothing after)
             self.held("escape")
             time.sleep(1.0)

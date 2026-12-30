@@ -1153,6 +1153,11 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 - [~] SDL's stale answer after a glibc update (225): to run on Linux.
 - [x] Compile steps of files called error no longer show as errors (149).
 
+### Mouse and pause menu (2026-12-30)
+- [x] Rhino turret (#259). On Linux with the default chase camera the mouse now turns the gun right and left.
+      `controls_check.py` read −0.366 and +0.349 radians at 30 fps. The ordinary car camera still turned
+      −0.500 radians for 200 counts. Before the fix the Rhino's gun stayed straight.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|

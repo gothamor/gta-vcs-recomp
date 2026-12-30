@@ -2683,6 +2683,11 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   35 times about 32 ms apart. With the hook above, `vcs_input.cpp` sent the motion to the camera, `padstate`
   stayed at rx=128 and screenshots showed the gun still pointing along the hull. With `VCS_CARCAM=0` the same
   sweep reached rx=223–225 and the gun turned right and stayed there. The switch affects all vehicles.
+  The Rhino now takes that mouse-to-stick path in chase view too. `vcs_input.cpp` checks the model (u16 at
+  vehicle +0x56) on the player's vehicle (ped +0x480) while driving (ped +0x8C4 == 0x37).
+  **Turret yaw** at vehicle +0x7DC is relative to the hull in radians, wrapped to 0..2π. Found by comparing
+  vehicle memory after two mouse sweeps right and one left at 30 fps with the switch off (0, 6.021, 5.762,
+  6.022). `tools/controls_check.py` measures the signed turns with the normal camera settings.
 - **On foot: the stick, the camera on its string, walls** (2026-11-11; found for a mouse camera of its own on
   foot, which was built and taken out again the same day - the last point, and DECISIONS.md. By reading the decompile
   of FUN_0029dab0 again - `build/analysis/decomp/followped.c` - and the disassembly listing for the callers of the

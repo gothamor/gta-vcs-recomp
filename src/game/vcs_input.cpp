@@ -105,6 +105,8 @@ namespace vcs::input
         constexpr uint32_t kPlayerPed = 0x004E4910u;   // CWorld::Players[0].m_pPed
         constexpr uint32_t kPedVehicle = 0x480u;       // the vehicle it is in (0 on foot)
         constexpr uint32_t kPedState = 0x8C4u;         // 0x37 driving
+        constexpr uint32_t kModelIndex = 0x56u;        // CEntity model (u16)
+        constexpr uint16_t kRhino = 246;
         constexpr uint32_t kVehicleRadio = 0x2BAu;     // the vehicle's radio station (u8): 0..8 the stations, 9 off
         constexpr uint32_t kRadioPositions = 10u;      // L1 steps through them and round (game-internals.md 12a)
         constexpr int kRadioRetuneFrames = 40;         // the game adds its L1 presses to the station 30 frames after the
@@ -129,6 +131,12 @@ namespace vcs::input
         constexpr uint32_t kCodePause = 0x004CD11Cu;
         uint8_t *g_rdram = nullptr;
 
+        uint16_t rd16(uint32_t a)
+        {
+            uint16_t v;
+            std::memcpy(&v, g_rdram + (a & kRamMask), 2);
+            return v;
+        }
         uint32_t rd32(uint32_t a)
         {
             uint32_t v;
@@ -151,7 +159,7 @@ namespace vcs::input
 
         struct GameState
         {
-            bool driving = false;
+            uint32_t vehicle = 0; // only while driving
             bool footCamera = false; // the on-foot follow camera, turned by the player (no script camera, controls on)
             bool paused = false;     // the pause menu or the game's own pause
         };
@@ -162,13 +170,13 @@ namespace vcs::input
             if (!g_rdram)
                 return s;
             const uint32_t ped = rd32(kPlayerPed);
-            s.driving = ped && rd32(ped + kPedVehicle) && rd32(ped + kPedState) == 0x37;
-            int16_t disabled;
-            std::memcpy(&disabled, g_rdram + kPad0 + 0x96, 2);
+            if (ped && rd32(ped + kPedState) == 0x37)
+                s.vehicle = rd32(ped + kPedVehicle);
+            const bool disabled = rd16(kPad0 + 0x96) != 0;
             const bool paused = g_rdram[kUserPause] || g_rdram[kCodePause];
             s.paused = paused;
-            s.footCamera = ped && !s.driving && !paused && rd32(kCam) == kCamModeFollowPed && rd32(kLooksAtPlayer) == 1 &&
-                           disabled == 0 && rd32(kCamStickLocked) == 0;
+            s.footCamera = ped && !s.vehicle && !paused && rd32(kCam) == kCamModeFollowPed && rd32(kLooksAtPlayer) == 1 &&
+                           !disabled && rd32(kCamStickLocked) == 0;
             return s;
         }
 
@@ -413,9 +421,9 @@ namespace vcs::input
             for (size_t i = 0; i < kControlCount && !blocked; ++i)
             {
                 const Control &c = kControls[i];
-                if (c.driving && !game.driving)
+                if (c.driving && !game.vehicle)
                     continue;
-                auto active = [&](int key) { return bound(key, alt) && !(game.driving && !c.driving && drivingKey(key)); };
+                auto active = [&](int key) { return bound(key, alt) && !(game.vehicle && !c.driving && drivingKey(key)); };
                 if (!active(m.keys[i][0]) && !active(m.keys[i][1]))
                     continue;
                 keysUsed = true;
@@ -514,7 +522,7 @@ namespace vcs::input
                 {
                     // free aim turns the camera itself (aim::update)
                 }
-                else if (on && scopeMode(mode) && !game.driving)
+                else if (on && scopeMode(mode) && !game.vehicle)
                 {
                     // the scopes and first-person weapon views turn by the mouse itself, as the follow camera's heading:
                     // their update adds the stick's speed to +0x78 / +0x7C and keeps them in its limits
@@ -598,7 +606,9 @@ namespace vcs::input
                     if (wallFix && g_mouse.footTurn && rd32(kCamWallSkip) == 0)
                         wr32(kCamWallSkip, 1);
                 }
-                else if (on && game.driving && carcam::turns(mode))
+                // The Rhino's turret reads the right stick even in chase view (#259). Let the usual
+                // mouse-to-stick path below aim it, as in first person.
+                else if (on && game.vehicle && carcam::turns(mode) && rd16(game.vehicle + kModelIndex) != kRhino)
                 {
                     // the camera behind a vehicle turns by the mouse itself and stays where it is put while the mouse
                     // moves, then goes back behind the car (game/vcs_carcam.h)
@@ -652,7 +662,7 @@ namespace vcs::input
                 }
                 if (!m.mouseWheel || wheelBound || g_mouse.aim.camera || aim::aiming())
                     g_mouse.wheelSteps = 0;
-                else if (game.driving)
+                else if (game.vehicle)
                 {
                     // the radio (GitHub issue 90): a notch down is the next station - the game's own L1 - and a notch up
                     // the one before. The game only steps forwards: each L1 clicks and counts, and 30 frames after the
@@ -662,7 +672,7 @@ namespace vcs::input
                     g_mouse.wheelSteps = game.paused ? 0 : std::clamp(g_mouse.wheelSteps + (notch[1] ? 1 : 0) - (notch[0] ? 1 : 0), -3, 3);
                     if (g_mouse.wheelSteps && !pressedLast)
                     {
-                        const uint32_t vehicle = rd32(rd32(kPlayerPed) + kPedVehicle);
+                        const uint32_t vehicle = game.vehicle;
                         const uint32_t at = (vehicle + kVehicleRadio) & kRamMask;
                         // (a vehicle whose station is none of these has no radio to step back: the plain L1)
                         if (g_mouse.wheelSteps < 0 && g_rdram[at] < kRadioPositions)
@@ -701,7 +711,7 @@ namespace vcs::input
             }
             // the right stick (the gamepad's, or the camera keys) on the camera behind a vehicle hands it back to the
             // game at once, should the mouse have held it a moment before (game/vcs_carcam.h)
-            if ((rx != 0.0f || ry != 0.0f) && game.driving)
+            if ((rx != 0.0f || ry != 0.0f) && game.vehicle)
                 carcam::stickMoved();
             rx += g_mouse.x;
             ry += g_mouse.y;
