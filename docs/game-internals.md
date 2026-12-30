@@ -2723,16 +2723,22 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
     forward vectors with −sin(yaw) and cos(yaw). Unlike the hose, the gun has no separate elevation
     input. The shot fires on **release**. The pad check at 0x285F70 requires Circle up now (+0x2C)
     and down on the last sample (+0x5C). On the runway, a two-second hold at a 144 fps cap kept
-    the gun 2.375 radians left of straight ahead through the 0.5 s return delay, with no explosion.
+    the view 2.375 radians left of straight ahead through the 0.5 s return delay, with no explosion.
     Releasing Circle made a type 10 explosion (first record at 0x51E510,
     position +0x10) about 63 m away. The tank rolled backwards at up to 0.06 units/step, enough
     for the usual camera return to turn around and look along the recoil.
   - The mouse now turns the normal chase camera. `vcs_carcam.cpp` subtracts the hull's backward
-    heading from camera beta (target to camera) for +0x7DC. Keyboard or mouse fire delays the return.
+    heading from camera beta (target to camera) for the target yaw. Keyboard or mouse fire delays the return.
     For the Rhino the return uses the hull below 0.07 units/step so one shot from rest doesn't reverse it.
-    `controls_check.py` checks the camera's Front against the gun and the actual explosion. At 30 fps
-    the camera and gun turned +0.600 then to −0.900 radians from straight ahead and the impact was
-    0.017 radians from the view measured from the tank's centre.
+  - **Barrel speed** (2026-12-30). In the generated `FUN_00150C90`, 0x150DA4–0x150DD8 subtracts
+    stick X × 0.00015 (float bits 0x391D4952) × the time step at 0x4CD110 from the yaw. With the
+    rig's gamepad at full deflection, pad 0 +6 (0x5147AE, signed halfword) read −128 left and +127
+    right. At 50 step units/s this gives +0.9600 and −0.9525 rad/s relative to the hull. Tracing +0x7DC
+    each frame on the runway gave those rates at 30 and 144 fps with the stick and the mouse.
+    The gun takes the shortest arc, stopping at the target. The return timer waits for it to arrive.
+    `controls_check.py` measures both sweeps and the explosion. After alignment the impact was
+    0.017 radians from the view measured from the tank's centre. Firing partway through a 2.65 rad
+    turn at 60 fps put the impact 0.047 rad from the gun sampled before release and 1.87 rad from the view.
 - **On foot: the stick, the camera on its string, walls** (2026-11-11; found for a mouse camera of its own on
   foot, which was built and taken out again the same day - the last point, and DECISIONS.md. By reading the decompile
   of FUN_0029dab0 again - `build/analysis/decomp/followped.c` - and the disassembly listing for the callers of the

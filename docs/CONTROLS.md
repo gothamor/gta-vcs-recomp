@@ -113,9 +113,10 @@ as with L1). It does nothing of this while a control is bound to the wheel or wh
   camera return** (1.5 s; 0.5-5 s or Never) after the mouse stops it eases back behind the vehicle (about 2 s) and the
   game's camera carries on. Never while a fire truck sprays water: its hose aims where the camera looks, so the camera
   stays where the mouse left it until the water has stopped. The gamepad's right stick (or the camera keys) takes it back at once, held or not.
-  **In the Rhino** the mouse turns the chase camera as in a car. The cannon follows the view left and right.
-  Looking up or down changes the view only. Hold the left mouse button to keep the camera from returning,
-  then release to fire. The right stick or camera keys take over the turret as before.
+  **In the Rhino** the mouse turns the chase camera as in a car. The barrel follows left or right at full
+  stick speed (about 55° per second). Looking up or down changes the view only. Hold the left mouse button
+  to keep the view steady and release to fire where the barrel points. After a fast turn, give the barrel
+  time to catch up. The camera return delay starts once it does. The right stick or camera keys still take over.
   **Car camera sensitivity** (100%, 10-400%) scales the chase camera's turn on top of Mouse sensitivity.
   `VCS_CARCAM=0` puts the old way back (the mouse as the right stick). **In the other vehicle
   cameras and locked on** the mouse's speed becomes the right stick's tilt (1,500 counts a second is full tilt), so very

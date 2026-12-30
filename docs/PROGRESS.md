@@ -1188,6 +1188,10 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       the runway. The right stick still takes over and `VCS_CARCAM=0` still leaves the camera alone.
       All eight Rhino checks passed at 30, 60 and 144 fps caps. The full run passed 85/86. The passenger
       drive-by shot missed in mode 11 and passed when rerunning `car_free_aim` alone (all eight checks).
+- [x] Rhino barrel speed (#259). The camera still turns immediately. The gun follows at full stick speed
+      (55.0°/s left, 54.6°/s right). The expanded Rhino checks passed at 30, 60 and 144 fps caps on Windows.
+      A separate shot while the barrel was turning followed the gun. Even the 0.5 s return delay waited
+      for the gun to reach the view.
 
 ## Useful switches
 | Env var | Effect |

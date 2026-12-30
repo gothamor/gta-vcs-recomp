@@ -190,10 +190,18 @@ namespace vcs::carcam
         // The hose tracks the view itself. The Rhino only reads stick X, then uses +0x7DC for both
         // the gun and the shot (FUN_00150C90). Beta points back to the camera, so measure the hull's
         // backward direction too. The gun has no independent pitch.
-        void aimRhino(uint32_t vehicle, uint32_t cam)
+        void aimRhino(uint32_t vehicle, uint32_t cam, float step)
         {
             const float hull = std::atan2(-rdf(vehicle + kEntityForward + 4), -rdf(vehicle + kEntityForward));
-            wrf(vehicle + kTurretYaw, wrap(rdf(cam + kCamBeta) - hull));
+            const float yaw = rdf(vehicle + kTurretYaw);
+            const float delta = std::remainder(rdf(cam + kCamBeta) - hull - yaw, kTwoPi);
+            // FUN_00150C90 subtracts stick X * 0.00015 * ms_fTimeStep. Full right is +127, left -128.
+            constexpr float rate = 0.00015f;
+            const float turn = std::clamp(delta, -(127.0f * rate) * step, (128.0f * rate) * step);
+            wrf(vehicle + kTurretYaw, wrap(yaw + turn));
+            // A half turn takes longer than the default return delay. Let the gun catch up first.
+            if (g_state == State::Hold && turn != delta)
+                g_idle = 0.0f;
         }
 
         void reset(uint32_t vehicle)
@@ -233,8 +241,8 @@ namespace vcs::carcam
                     return;
             }
 
-            const float step = rdf(kTimeStep);
-            const float dt = std::clamp(step, 0.0f, 5.0f) / 50.0f;
+            const float step = std::max(0.0f, rdf(kTimeStep));
+            const float dt = std::min(step, 5.0f) / 50.0f;
             float moved[3];
             for (int i = 0; i < 3; ++i)
             {
@@ -277,7 +285,7 @@ namespace vcs::carcam
             {
                 // The camera can still move relative to the hull as the tank steers or reverses.
                 if (rhino && g_aimRhino)
-                    aimRhino(vehicle, cam);
+                    aimRhino(vehicle, cam, step);
                 pullOff(false);
                 return;
             }
@@ -305,7 +313,7 @@ namespace vcs::carcam
             }
 
             if (rhino)
-                aimRhino(vehicle, cam);
+                aimRhino(vehicle, cam, step);
         }
 
         // FUN_0029FAF0 (CCam::Process's cases for modes 18 / 22): the mouse's say first, then the game's update.

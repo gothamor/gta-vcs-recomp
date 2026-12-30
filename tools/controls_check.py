@@ -384,14 +384,30 @@ class Check:
         cam = self.CAM + 0x270 * g.peek(0x6F4520, 1)[0]
         front = heading(cam)
         pitch = self.cam()[1]
-        for dx, expected in ((-240, 0.6), (600, -0.9)):  # cross zero, end facing right
-            g.cmd("mouse %d -16" % dx)
-            g.wait_frames(5)
-            view = heading(cam)
-            turn, error = angle(view - front), angle(gun() - view)
-            self.ok("Rhino: camera and turret turn %+.1f rad" % expected,
-                    abs(turn - expected) < 0.02 and abs(error) < 0.02 and g.cmd("carcam").endswith("state=hold"),
-                    "view %+.3f, gun off by %+.3f" % (turn, error))
+        # Cross zero in both directions. The second sweep outlasts the default camera return delay.
+        for dx, expected, rate in ((-480, 1.2, 0.96), (840, -0.9, -0.9525)):
+            path = os.path.join(self.out, "rhino_%d.txt" % dx).replace("\\", "/")
+            g.cmd("trace %s 0x%x 1" % (path, car + 0x7DC))
+            try:
+                g.wait_frames(2)
+                g.cmd("mouse %d -16" % dx)
+                g.wait_frames(4)
+                view = heading(cam)
+                turn, gap = angle(view - front), angle(view - gun())
+                self.ok("Rhino: camera leads the gun at %+.1f rad" % expected,
+                        abs(turn - expected) < 0.02 and gap * rate > 0.3, "view %+.3f, gap %+.3f" % (turn, gap))
+                time.sleep(abs(dx / (400 * rate)) + 0.15)
+            finally:
+                g.cmd("trace off")
+            with open(path) as f:
+                rows = [list(map(float, line.split())) for line in f]
+            speeds = [angle(b[3] - a[3]) * 50 / b[2] for a, b in zip(rows, rows[1:]) if b[2] > 0]
+            full = sum(abs(speed - rate) < 0.005 for speed in speeds)
+            self.ok("Rhino: full stick speed %+.4f rad/s" % rate,
+                    full > 10 and all(-0.005 <= speed / rate <= 1.005 for speed in speeds),
+                    "%d full-speed frames of %d" % (full, len(speeds)))
+            self.ok("Rhino: gun reaches %+.1f rad before return" % expected,
+                    abs(angle(gun() - view)) < 0.02 and g.cmd("carcam").endswith("state=hold"))
         self.ok("Rhino: normal camera pitch", abs(self.cam()[1] - pitch - 0.08) < 0.01)
         x, y = g.peekf(car + 0x30, 2)
         g.cmd("press mouseleft 200")
@@ -407,8 +423,10 @@ class Check:
         self.shot("rhino_right")
         time.sleep(2.1)
         turn = angle(heading(cam) - heading(car))
-        self.ok("Rhino: gun and view return together after recoil",
-                -0.75 < turn < 0.02 and abs(angle(gun() - heading(cam))) < 0.08, "view %+.3f" % turn)
+        # The view can return faster than the gun. Both should be on their way back after recoil.
+        barrel = angle(gun() - heading(car))
+        self.ok("Rhino: gun follows the returning view after recoil",
+                -0.75 < turn < 0.02 and -0.75 < barrel < 0.02, "view %+.3f, gun %+.3f" % (turn, barrel))
         # Steering the hull under a fixed camera must counter-rotate the gun.
         self.setting("mouse.car_return", -1)
         g.cmd("mouse 240 0")
@@ -421,7 +439,8 @@ class Check:
         finally:
             g.cmd("key a up")
             g.cmd("key w up")
-        self.ok("Rhino: gun stays on target while steering", abs(angle(heading(car) - hull)) > 0.1 and
+        time.sleep(1.0)  # a sharp turn can outrun the turret
+        self.ok("Rhino: gun catches up after steering", abs(angle(heading(car) - hull)) > 0.1 and
                 abs(angle(heading(cam) - view)) < 0.03 and abs(angle(gun() - view)) < 0.08)
         self.setting("mouse.car_return", 15)
         before = g.peekf(car + 0x7DC, 1)[0]
