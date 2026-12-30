@@ -2535,11 +2535,20 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
 - **The 100% ammo reward** (GitHub #155). Following `CWeapon::Fire` in the ELF with llvm-objdump, the clip
   decreases at `0x2C1890`. For the player's guns the call at `0x2C18B8` asks `FUN_0028B270` for completion
   (floats at `0x4CD18C` and `0x4CD190`, earned × 100 / required). At 100% it skips the total decrement at
-  `0x2C18F4`, except for type 36. The 25,000 threshold at `0x2C189C` applies to NPCs. The player's rifle
+  `0x2C18F4`, except for type 36. In this routine the 25,000 threshold at `0x2C189C` applies to NPCs. The player's rifle
   still went from 25,000 to 24,997 after three shots.
+  Checking the other callers in the generated EE code and the ELF found a second ammo check in
+  `CWeapon::FireFromCar` (`0x2C1BB0`). It spends the clip at `0x2C1C98` and skips charging totals of 25,000
+  or more for any shooter. For a player vehicle (status bits 4..8 at +0x48 equal zero) it calls the same
+  completion routine at `0x2C1CD4`. At 100% it skips the total decrement at `0x2C1D00`.
+  The trainer returns 100 in `$f0` only for those two return addresses (`0x2C18C0`, `0x2C1CDC`) while
+  Unlimited ammo is on. All other calls use the original routine, including the Stats page.
   Verified on Linux from a Fort Baxter copy with the trainer's ammo and reload switches off. Temporarily setting
   earned to required (1 → 240 in RAM) kept the rifle's total at 500 through three shots (clip 30 → 27) and a
   reload (clip back to 30). Restoring earned to 1 let the next three shots reduce the total to 497.
+  In a second comparison, the native reward and the trainer both gave 27/500 for the rifle and 23/500 for
+  a drive-by SMG after 650 ms bursts from 30/500. With the trainer on and progress at 1/240 the Stats
+  page still displayed 0.4%.
 - **Vehicle** (pool entry 0x8C0 bytes): +0x30 position, +0x20 up vector (z < 0 upside down), +0x278 health (float,
   1000 new; +0x27C holds 1000 too).
 - **Clock and timers**: `0x4CD148` / `0x4CD149` the clock's hours / minutes (bytes; found by setting 13:37 then 7:11

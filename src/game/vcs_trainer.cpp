@@ -5,6 +5,7 @@
 #include "game/vcs_freecam.h"
 #include "game/vcs_hud.h"
 #include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
 #include "runtime/ps2_control.h"
 
 #include <algorithm>
@@ -535,19 +536,33 @@ namespace vcs::trainer
         }
 
         // ---- The held toggles ----------------------------------------------------------------------------------------
+        // The game checks completion after spending a round from the clip, before charging the total.
+        // Only the two player ammo checks get the reward (#155). Stats and other rewards see real progress.
+        constexpr uint32_t kCompletion = 0x0028B270u;
+        constexpr uint32_t kAfterFireCheck = 0x002C18C0u;    // CWeapon::Fire
+        constexpr uint32_t kAfterCarCheck = 0x002C1CDCu;     // CWeapon::FireFromCar
+        PS2Runtime::RecompiledFunction g_origCompletion = nullptr;
+
+        PS2_GUEST_CC void completion(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t ra = GPR_U32(ctx, 31);
+            if ((ra == kAfterFireCheck || ra == kAfterCarCheck) && toggle(UnlimitedAmmo))
+            {
+                ctx->f[0] = 100.0f;
+                ctx->pc = ra;
+                return;
+            }
+            g_origCompletion(ram, ctx, runtime);
+        }
+
         // Every 10 running frames: values written directly, and one script for the commands that must be repeated
         // (a mission, death or arrest can reset them).
         void tick(uint8_t *ram, uint32_t ped)
         {
-            const bool on[ToggleCount] = {toggle(GodMode),         toggle(NeverWanted),     toggle(UnlimitedAmmo),
-                                          toggle(NoReload),        toggle(InfiniteSprint),  toggle(FastReload),
-                                          toggle(PoliceIgnore),    toggle(EveryoneIgnores), toggle(VehicleInvincible),
-                                          toggle(WarpIntoSpawned), toggle(FreezeTime),     toggle(FreeCamera),
-                                          toggle(HideHud)};
             const bool refresh = g_runFrames % 60 == 0; // the commands that stick: every 2 s at 30 fps
             Scm code;
 
-            if (on[GodMode])
+            if (toggle(GodMode))
             {
                 if (rdf(ram, ped + kPedHealth) < 100.0f)
                     wrf(ram, ped + kPedHealth, 100.0f);
@@ -557,9 +572,9 @@ namespace vcs::trainer
                     code.op(SET_CHAR_DROWNS_IN_WATER).player().b(false);
                 }
             }
-            if (on[NeverWanted])
+            if (toggle(NeverWanted))
                 code.op(CLEAR_WANTED_LEVEL).player();
-            if (on[UnlimitedAmmo] || on[NoReload])
+            if (toggle(NoReload))
                 for (int s = 0; s < kWeaponSlots; ++s)
                 {
                     const uint32_t slot = ped + kPedWeapons + s * kWeaponSlotSize;
@@ -568,24 +583,21 @@ namespace vcs::trainer
                         continue;
                     const uint32_t clip = rd32(ram, slot + 8), total = rd32(ram, slot + 12);
                     g_clipSize[type] = std::max<int>(g_clipSize[type], static_cast<int>(clip));
-                    if (on[UnlimitedAmmo] && total < 9000)
-                        wr32(ram, slot + 12, 9999);
-                    const uint32_t left = rd32(ram, slot + 12); // the total counts the clip
-                    if (on[NoReload] && static_cast<int>(clip) < g_clipSize[type] && left > clip)
-                        wr32(ram, slot + 8, std::min<uint32_t>(g_clipSize[type], left));
+                    if (static_cast<int>(clip) < g_clipSize[type] && total > clip)
+                        wr32(ram, slot + 8, std::min<uint32_t>(g_clipSize[type], total));
                 }
             if (refresh)
             {
-                if (on[InfiniteSprint])
+                if (toggle(InfiniteSprint))
                     code.op(SET_PLAYER_NEVER_GETS_TIRED).player().b(true);
-                if (on[FastReload])
+                if (toggle(FastReload))
                     code.op(SET_PLAYER_FAST_RELOAD).player().b(true);
-                if (on[PoliceIgnore])
+                if (toggle(PoliceIgnore))
                     code.op(SET_POLICE_IGNORE_PLAYER).player().b(true);
-                if (on[EveryoneIgnores])
+                if (toggle(EveryoneIgnores))
                     code.op(SET_EVERYONE_IGNORE_PLAYER).player().b(true);
             }
-            if (on[VehicleInvincible] && driving(ram, ped))
+            if (toggle(VehicleInvincible) && driving(ram, ped))
             {
                 const uint32_t car = rd32(ram, ped + kPedVehicle);
                 if (rdf(ram, car + kCarHealth) < 1000.0f)
@@ -599,7 +611,7 @@ namespace vcs::trainer
                     g_protectedCar = car;
                 }
             }
-            if (on[FreezeTime])
+            if (toggle(FreezeTime))
                 code.op(SET_TIME_OF_DAY).i(g_frozenHour).i(g_frozenMinute);
 
             if (!code.empty())
@@ -935,8 +947,11 @@ namespace vcs::trainer
         return duration<double>(steady_clock::now().time_since_epoch()).count();
     }
 
-    void install(PS2Runtime &)
+    void install(PS2Runtime &runtime)
     {
+        g_origCompletion = runtime.lookupFunction(kCompletion);
+        if (!g_origCompletion || !runtime.replaceFunction(kCompletion, &completion))
+            std::fprintf(stderr, "[trainer] completion check unavailable: unlimited ammo disabled\n");
         g_toggles[WarpIntoSpawned] = true; // a spawned vehicle is to be driven
         ps2control::addCommand("trainer", command);
     }
@@ -1072,7 +1087,7 @@ namespace vcs::trainer
             return post("No such weapon");
         const std::string name = nameOf(g_weaponNames, type, w->fallback);
         queue([w, name](uint8_t *, Scm &code, std::string &notice) {
-            if (toggle(NoReload) || toggle(UnlimitedAmmo))
+            if (toggle(NoReload))
                 g_clipSize[w->type] = 0; // learn the clip again (a new weapon comes with a full one)
             addWeapon(code, *w, true);
             notice = name + " given";

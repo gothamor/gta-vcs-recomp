@@ -1161,6 +1161,12 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       22.50 after (30 fps reference 22.49). Held Down moved 234.10 units/s at 60 and 232.99 at a simulated
       144 fps. A wheel notch moved 23.43 at every rate. All 38 checks in `menu_check.py` passed.
 
+### Trainer (2026-12-30)
+- [x] Unlimited ammo (#155) uses the game's 100% reward on foot and in drive-bys. The old switch gave
+      9,999 rounds and left the extras behind. On Linux, firing and reloading kept a total of 500,
+      and switching off let shots reduce it again. All 53 default `trainer_check.py` checks passed at
+      30 fps, plus all 13 ammo checks at 60 fps.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|
