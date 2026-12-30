@@ -1167,6 +1167,23 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       and switching off let shots reduce it again. All 53 default `trainer_check.py` checks passed at
       30 fps, plus all 13 ammo checks at 60 fps.
 
+### Windows checks (2026-12-30)
+- [x] Recompiled from disc on the i7-7700K with llvm-mingw and a GTX 1080 Ti (D3D11, quick build).
+      Before bringing over the CRLF fix, `ee_opt.py` rewrote zero functions. It now rewrites 10,148,
+      leaves 62 unchanged and copies 1,260 small functions into callers. The menu and drive-by samples
+      gave byte-identical output with LF and CRLF input. The launcher self-test and SPU2 tests passed.
+- [x] `controls_check.py` passed all 80 checks, including Rhino turns of −0.368 and +0.366 radians.
+      All 38 menu checks passed at 60 fps. At 60 and a simulated 144 fps the Stats preview moved
+      22.50 units/s and a wheel notch moved 23.43. All 53 trainer checks passed at 30 fps and the
+      13 ammo checks passed again at 60 fps.
+- [x] `bench.py` at a 60 fps cap averaged 59.6–60.0 fps per spot and 59.7 on the drive. At (575,175)
+      game-thread time went from 3.98 to 3.70 ms and at (1325,−325) from 4.42 to 3.27 ms. A single
+      pair of runs with similar draw counts at those two spots. The baseline drive overlapped compilation.
+      A separate three-minute `soak.py` run sampled three areas without a crash or hang.
+- [x] All five Windows save checks passed on a card copy. Shakedown entered the shop at a 144 fps cap
+      with the shopkeeper alive and no audio wait. The first check stopped because Pillow could not load
+      `_imaging`. With the PNG reader from `toolchain.py`, the check measured 73.8–73.9 inside the shop.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|
