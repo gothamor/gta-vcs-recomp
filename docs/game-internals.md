@@ -2532,6 +2532,14 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   it too), **+0x8C4 state** (1 on foot, 0x37 driving; +0x8A4 read 0 in these runs), +0x578 weapon slots: 10 x 0x1C
   bytes {type, state, ammo in clip, ammo total (the clip included), ...}, slot 0 unarmed, 1 melee, 2 thrown, 3
   pistols, 4 shotguns, 5 SMGs, 6 rifles, 7 heavy, 8 snipers, 9 special (camera...). Entities: +0x56 model index.
+- **The 100% ammo reward** (GitHub #155). Following `CWeapon::Fire` in the ELF with llvm-objdump, the clip
+  decreases at `0x2C1890`. For the player's guns the call at `0x2C18B8` asks `FUN_0028B270` for completion
+  (floats at `0x4CD18C` and `0x4CD190`, earned × 100 / required). At 100% it skips the total decrement at
+  `0x2C18F4`, except for type 36. The 25,000 threshold at `0x2C189C` applies to NPCs. The player's rifle
+  still went from 25,000 to 24,997 after three shots.
+  Verified on Linux from a Fort Baxter copy with the trainer's ammo and reload switches off. Temporarily setting
+  earned to required (1 → 240 in RAM) kept the rifle's total at 500 through three shots (clip 30 → 27) and a
+  reload (clip back to 30). Restoring earned to 1 let the next three shots reduce the total to 497.
 - **Vehicle** (pool entry 0x8C0 bytes): +0x30 position, +0x20 up vector (z < 0 upside down), +0x278 health (float,
   1000 new; +0x27C holds 1000 too).
 - **Clock and timers**: `0x4CD148` / `0x4CD149` the clock's hours / minutes (bytes; found by setting 13:37 then 7:11
@@ -2951,7 +2959,7 @@ hidden run (rig `peek` / `poke`, snapshots diffed).
   generated code, the decompiles (`build/analysis/decomp/weapon_fire_core.c`, `ped_carfire.c`, `ped_driveby.c`,
   `ped_burst_helpers.c`, `ped_cartarget.c`), then a per-frame trace of the shooter's weapon (rig `trace`).
   - The weapon in a ped's slot (ped + 0x574 + slot x 0x1C): +4 type, +8 state (0 ready, 1 firing, 2 reloading), +0xC
-    clip, +0x10 ammo (not counted down at 25000 or more), +0x14 timer (CTimer ms). Weapon info
+    clip, +0x10 ammo (NPCs stop counting down at 25000, see the 100% reward above), +0x14 timer (CTimer ms). Weapon info
     (`*(*(0x712770) + 4) + type * 0x70`): **+0xC the firing rate in ms**, +0x10 the reload time, +0x14 the clip size.
     Read in the game: pistol (19) 209 / 450 / 17; Micro SMG (24) 120 / 500 / 50; Scorpion (25), Mac 10 (26), SMG (27)
     90 / 500 / 30; rifle (28) 89 / 1000 / 30.

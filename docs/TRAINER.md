@@ -41,7 +41,7 @@ place.
 | | Infinite sprint, Police ignore you, Everyone ignores you | `SET_PLAYER_NEVER_GETS_TIRED`, `SET_POLICE_IGNORE_PLAYER`, `SET_EVERYONE_IGNORE_PLAYER` |
 | Weapons | Give weapon | any of 35 weapons (types 1..39, names from the game's text), with ammunition, and selects it |
 | | Give loadout | Street, Military, Heavy |
-| | Unlimited ammo | every carried weapon's ammunition kept at 9999 |
+| | Unlimited ammo | tops up carried weapons below 9,000 rounds to 9,999 every ten running frames. Switching it off leaves the extra ammo in place (#155). |
 | | No reload | the clip refilled to the fullest it has been seen (the weapon's clip size) |
 | | Fast reload | `SET_PLAYER_FAST_RELOAD` |
 | | Remove all weapons | `REMOVE_ALL_CHAR_WEAPONS` |
