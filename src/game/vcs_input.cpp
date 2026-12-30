@@ -606,14 +606,15 @@ namespace vcs::input
                     if (wallFix && g_mouse.footTurn && rd32(kCamWallSkip) == 0)
                         wr32(kCamWallSkip, 1);
                 }
-                // The Rhino's turret reads the right stick even in chase view (#259). Let the usual
-                // mouse-to-stick path below aim it, as in first person.
-                else if (on && game.vehicle && carcam::turns(mode) && rd16(game.vehicle + kModelIndex) != kRhino)
+                else if (on && game.vehicle && carcam::turns(mode))
                 {
                     // the camera behind a vehicle turns by the mouse itself and stays where it is put while the mouse
                     // moves, then goes back behind the car (game/vcs_carcam.h)
                     if (!game.paused)
-                        carcam::mouse(-dx * m.carLook, up * m.carLook);
+                    {
+                        const bool rhino = rd16(game.vehicle + kModelIndex) == kRhino;
+                        carcam::mouse(-dx * m.carLook, up * m.carLook, rhino ? game.vehicle : 0, keyCircle);
+                    }
                 }
                 else
                 {
@@ -861,9 +862,9 @@ namespace vcs::input
                 s.page = kKeys;
                 s.section = "Mouse";
                 s.label = "Car camera return";
-                s.help = "Behind a car, boat or bike the camera stays where the mouse puts it while the mouse moves; this "
-                         "long after the mouse stops it eases back behind the vehicle (not while a fire truck sprays water). "
-                         "Never: it stays until the game's own camera turns it (when driving on).";
+                s.help = "How long the camera waits after the mouse stops before easing back behind the vehicle. "
+                         "It waits while you spray water or fire the Rhino's cannon. "
+                         "Choose Never to keep the view where you put it.";
                 s.type = Type::Choice;
                 s.choices = {{"0.5 s", 5}, {"1 s", 10}, {"1.5 s", 15}, {"2 s", 20}, {"3 s", 30}, {"5 s", 50}, {"Never", -1}};
                 s.defaultValue = 15;

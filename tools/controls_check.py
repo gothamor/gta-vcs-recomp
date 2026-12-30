@@ -11,7 +11,7 @@ by the amount asked (heading and pitch, inverted, off) and is pulled in at a wal
 locks on to a ped, the Driving keys (W / S / Space
 accelerate, brake, handbrake in a car, and nothing else there), the mouse on the vehicle camera (turned 1:1, held while
 the mouse moves, standing and driving, then back behind the car; the right stick takes it back at once), the Rhino's
-turret turning both ways with the mouse in chase view, on foot again after
+turret following the chase camera and a shot landing along the view, on foot again after
 leaving the car; free aim (src/game/vcs_aim.cpp: the right button enters the game's free aim, the mouse turns it, a shot
 hits a man on the aim line and not one beside it, Vic strafes while aiming, the camera stays where the aim looked,
 sprinting with the button held the mouse still turns the camera every frame and the aim starts after the sprint, fists
@@ -31,6 +31,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import sys
 import time
 
@@ -359,7 +360,7 @@ class Check:
                 "mode %d heading %+.3f, W %s" % (self.cam()[0], turn, p))
 
     def rhino(self):
-        """The right stick aims the Rhino gun even in chase view (#259). Check the turret itself."""
+        """The mouse turns the normal chase camera. Check the gun and the actual impact (#259)."""
         g = self.g
         g.prime()  # back inside Fort Baxter after sound_levels loaded the save
         g.teleport(-1600.0, -1450.0, -100.0, 0.0)  # runway, room to turn
@@ -370,21 +371,68 @@ class Check:
         if not self.ok("Rhino in chase view", car and g.peek(car + 0x56, 2) == b"\xf6\x00" and self.cam()[0] == 18):
             return
 
-        def yaw():
-            return g.peekf(car + 0x7DC, 1)[0]  # turret relative to the hull, radians wrapped at 2 pi
+        def angle(a):
+            return math.remainder(a, math.tau)
 
-        turns = []
-        for dx in (24, -24):
-            before = yaw()
-            for _ in range(24):
-                g.cmd("mouse %d 0" % dx)
-                time.sleep(0.03)
-            g.wait_frames(3)
-            turns.append((yaw() - before + math.pi) % (2 * math.pi) - math.pi)
-            if dx > 0:
-                self.shot("rhino_right")
-        self.ok("mouse aims the Rhino turret right then left", turns[0] < -0.1 and turns[1] > 0.1,
-                "right %+.3f left %+.3f rad" % tuple(turns))
+        def heading(at):
+            x, y = g.peekf(at + 0x10, 2)  # CCam Front or the hull's forward vector
+            return math.atan2(y, x)
+
+        def gun():
+            return heading(car) + g.peekf(car + 0x7DC, 1)[0]
+
+        cam = self.CAM + 0x270 * g.peek(0x6F4520, 1)[0]
+        front = heading(cam)
+        pitch = self.cam()[1]
+        for dx, expected in ((-240, 0.6), (600, -0.9)):  # cross zero, end facing right
+            g.cmd("mouse %d -16" % dx)
+            g.wait_frames(5)
+            view = heading(cam)
+            turn, error = angle(view - front), angle(gun() - view)
+            self.ok("Rhino: camera and turret turn %+.1f rad" % expected,
+                    abs(turn - expected) < 0.02 and abs(error) < 0.02 and g.cmd("carcam").endswith("state=hold"),
+                    "view %+.3f, gun off by %+.3f" % (turn, error))
+        self.ok("Rhino: normal camera pitch", abs(self.cam()[1] - pitch - 0.08) < 0.01)
+        x, y = g.peekf(car + 0x30, 2)
+        g.cmd("press mouseleft 200")
+        time.sleep(0.3)
+        # CExplosion records (game-internals.md 4). A tank shell makes a type 10 explosion.
+        effects = g.peek(0x51E510, 48 * 0x50)
+        errors = []
+        for i in range(0, len(effects), 0x50):
+            if effects[i] == 10 and effects[i + 0x34]:
+                hit_x, hit_y = struct.unpack_from("<ff", effects, i + 0x10)
+                errors.append(angle(math.atan2(hit_y - y, hit_x - x) - view))
+        self.ok("Rhino: shot follows the view", any(abs(e) < 0.04 for e in errors), errors)
+        self.shot("rhino_right")
+        time.sleep(2.1)
+        turn = angle(heading(cam) - heading(car))
+        self.ok("Rhino: gun and view return together after recoil",
+                -0.75 < turn < 0.02 and abs(angle(gun() - heading(cam))) < 0.08, "view %+.3f" % turn)
+        # Steering the hull under a fixed camera must counter-rotate the gun.
+        self.setting("mouse.car_return", -1)
+        g.cmd("mouse 240 0")
+        g.wait_frames(4)
+        view, hull = heading(cam), heading(car)
+        g.cmd("key w down")
+        g.cmd("key a down")
+        try:
+            time.sleep(2.5)
+        finally:
+            g.cmd("key a up")
+            g.cmd("key w up")
+        self.ok("Rhino: gun stays on target while steering", abs(angle(heading(car) - hull)) > 0.1 and
+                abs(angle(heading(cam) - view)) < 0.03 and abs(angle(gun() - view)) < 0.08)
+        self.setting("mouse.car_return", 15)
+        before = g.peekf(car + 0x7DC, 1)[0]
+        g.cmd("gamepad on")
+        try:
+            g.cmd("gamepad rx 1")
+            time.sleep(0.5)
+        finally:
+            g.cmd("gamepad off")
+        self.ok("Rhino: stick takes back the turret",
+                g.cmd("carcam").endswith("state=idle") and angle(g.peekf(car + 0x7DC, 1)[0] - before) < -0.1)
 
     # ---- the mouse's turn at a wall on foot (src/game/vcs_input.cpp, game-internals.md 12b) ----
     BARRACKS_DOOR = (-1648.87, -261.0)  # a wall right behind Vic here (rig.Game.BARRACKS_DOOR)

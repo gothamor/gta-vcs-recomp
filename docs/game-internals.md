@@ -2710,11 +2710,29 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   35 times about 32 ms apart. With the hook above, `vcs_input.cpp` sent the motion to the camera, `padstate`
   stayed at rx=128 and screenshots showed the gun still pointing along the hull. With `VCS_CARCAM=0` the same
   sweep reached rx=223–225 and the gun turned right and stayed there. The switch affects all vehicles.
-  The Rhino now takes that mouse-to-stick path in chase view too. `vcs_input.cpp` checks the model (u16 at
-  vehicle +0x56) on the player's vehicle (ped +0x480) while driving (ped +0x8C4 == 0x37).
+  The first fix sent mouse motion to the stick in the Rhino too. That kept the view behind the tank while
+  the gun turned out of sight. On Windows at 30 fps a single 360-count motion turned the gun just −0.031
+  radians and left the camera still.
   **Turret yaw** at vehicle +0x7DC is relative to the hull in radians, wrapped to 0..2π. Found by comparing
   vehicle memory after two mouse sweeps right and one left at 30 fps with the switch off (0, 6.021, 5.762,
-  6.022). `tools/controls_check.py` measures the signed turns with the normal camera settings.
+  6.022).
+  - Searching the generated code for writes to offset 2012 found **Rhino gun control** `FUN_00150C90`.
+    The model 246 test at 0x13C3E0 (u16 at vehicle +0x56) leads to the call at 0x13C3F4 with the tank
+    in a0. It reads stick X at 0x150D9C, writes yaw at 0x150DD8 and wraps it. The fire check at
+    0x150E5C and 800 ms cooldown precede the shot at 0x150E98. It combines the tank's right and
+    forward vectors with −sin(yaw) and cos(yaw). Unlike the hose, the gun has no separate elevation
+    input. The shot fires on **release**. The pad check at 0x285F70 requires Circle up now (+0x2C)
+    and down on the last sample (+0x5C). On the runway, a two-second hold at a 144 fps cap kept
+    the gun 2.375 radians left of straight ahead through the 0.5 s return delay, with no explosion.
+    Releasing Circle made a type 10 explosion (first record at 0x51E510,
+    position +0x10) about 63 m away. The tank rolled backwards at up to 0.06 units/step, enough
+    for the usual camera return to turn around and look along the recoil.
+  - The mouse now turns the normal chase camera. `vcs_carcam.cpp` subtracts the hull's backward
+    heading from camera beta (target to camera) for +0x7DC. Keyboard or mouse fire delays the return.
+    For the Rhino the return uses the hull below 0.07 units/step so one shot from rest doesn't reverse it.
+    `controls_check.py` checks the camera's Front against the gun and the actual explosion. At 30 fps
+    the camera and gun turned +0.600 then to −0.900 radians from straight ahead and the impact was
+    0.017 radians from the view measured from the tank's centre.
 - **On foot: the stick, the camera on its string, walls** (2026-11-11; found for a mouse camera of its own on
   foot, which was built and taken out again the same day - the last point, and DECISIONS.md. By reading the decompile
   of FUN_0029dab0 again - `build/analysis/decomp/followped.c` - and the disassembly listing for the callers of the

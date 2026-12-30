@@ -1154,7 +1154,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 - [x] Compile steps of files called error no longer show as errors (149).
 
 ### Mouse and pause menu (2026-12-30)
-- [x] Rhino turret (#259). On Linux with the default chase camera the mouse now turns the gun right and left.
+- [x] Rhino turret (#259). The first fix on Linux sent mouse movements directly to the gun.
       `controls_check.py` read −0.366 and +0.349 radians at 30 fps. The ordinary car camera still turned
       −0.500 radians for 200 counts. Before the fix the Rhino's gun stayed straight.
 - [x] Stats and Brief scrolling (#211). On Linux the Stats preview at 60 fps moved 45 units/s before,
@@ -1172,7 +1172,7 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       Before bringing over the CRLF fix, `ee_opt.py` rewrote zero functions. It now rewrites 10,148,
       leaves 62 unchanged and copies 1,260 small functions into callers. The menu and drive-by samples
       gave byte-identical output with LF and CRLF input. The launcher self-test and SPU2 tests passed.
-- [x] `controls_check.py` passed all 80 checks, including Rhino turns of −0.368 and +0.366 radians.
+- [x] Before switching the Rhino to camera aim, `controls_check.py` passed all 80 checks.
       All 38 menu checks passed at 60 fps. At 60 and a simulated 144 fps the Stats preview moved
       22.50 units/s and a wheel notch moved 23.43. All 53 trainer checks passed at 30 fps and the
       13 ammo checks passed again at 60 fps.
@@ -1183,6 +1183,11 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 - [x] All five Windows save checks passed on a card copy. Shakedown entered the shop at a 144 fps cap
       with the shopkeeper alive and no audio wait. The first check stopped because Pillow could not load
       `_imaging`. With the PNG reader from `toolchain.py`, the check measured 73.8–73.9 inside the shop.
+- [x] Rhino chase view (#259) now uses the normal mouse camera. The gun follows the view as the hull
+      turns. At 60 and 144 fps caps the shot landed within 0.018 radians of the camera heading on
+      the runway. The right stick still takes over and `VCS_CARCAM=0` still leaves the camera alone.
+      All eight Rhino checks passed at 30, 60 and 144 fps caps. The full run passed 85/86. The passenger
+      drive-by shot missed in mode 11 and passed when rerunning `car_free_aim` alone (all eight checks).
 
 ## Useful switches
 | Env var | Effect |
