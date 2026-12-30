@@ -142,7 +142,7 @@ disassembly with names from `game/vcs/functions.csv`), `tools/vudis.py` (VU micr
   once it does not loop. In gameplay the limiter is the only caller of WaitVBlank (counted by return address).
 - **Independent timing** (`src/game/vcs_framerate.cpp`, Display > Game timing): FUN_00451C00 returns the host clock
   in whole milliseconds of bus ticks (`VCS_TIMESTEP=<fps>`: exactly 1/N s per frame, unpaced); the second
-  FUN_002f47c0 call (ra 0x2F4C04) puts back a step the 0.5 minimum raised (floor 0.05); the limiter's WaitVBlank
+  FUN_002f47c0 call (ra 0x2F4C04) puts back a step the 0.5 minimum raised (default floor 50/240). The limiter's WaitVBlank
   (ra 0x317A50) presents the frame, paces to the cap on the host clock, brings the EE clock up to real time on the
   VBlank chain (`EeScheduler::syncToRealTime`) and sets the VBlank count to 2. Measured: game clock = wall clock
   (x1.001) at 30 and 144; steps 1.65-1.70 at 30, 0.55-0.60 at ~85 fps. The cap also paces the host's main loop
@@ -174,6 +174,21 @@ disassembly with names from `game/vcs/functions.csv`), `tools/vudis.py` (VU micr
   `lwc1 -0x2EF0(...)` (the step) next to a `lui 0x3F00` and a compare. Patched like the ped one
   (game/vcs/overrides.toml: 0.001). The scan's other hits are not this pattern: FUN_001f4bf0 / FUN_0033bb2c use
   `max(step, 0.5)` (below), FUN_00348128 compares `step * 0.5` with 0.05, FUN_002f4960 is CTimer itself.
+- **Cutscene clock near 240 fps (#180)**. Following mode 17's elapsed time back from FUN_00297100 at 0x297240
+  leads through FUN_00428a98 (seconds to ms) to 0x4285F8..0x428610. The manager at *0x48F820 adds
+  `ms_fTimeStepNonClipped * 0.02` to its seconds at +0x38. This is separate from the root movement fix above.
+  Independent timing supplies whole ms. At a steady 240 fps, five of every six deltas are 4 ms and one is 5 ms.
+  The floor in `timerEnsure` raises each 4 to 4.167 without taking the extra time back from the 5.
+  Linux rig trace of Shakedown's opening (mission 50, active CCam +0x114, manager +0x38 and 0x4CD300) over
+  12,000 ms of CTimer time with `VCS_TIMESTEP` at 144 / 240 gave 12,000 / 12,400 ms of camera motion.
+  At 240 with only `VCS_MIN_STEP=0.19` changed it gave 11,999 ms. A separate real-time run capped at 144
+  tracked the clock to within 0.1% through the 89.133 s scene. These traces measure scene timing, not audio output.
+- **Emergency lights (#209)**. Traced L3 from FUN_00285e08 through 0x284D38..0x284D68, which puts one sample
+  per frame in CPad (0x5147A8) +0x9A..0xA1, index +0xA2. The emergency vehicle path at 0x13E5EC..0x13E6CC
+  checks the current, previous and seven-frames-ago samples. For a single press from idle, releasing after
+  1..6 down samples toggles bit 21 of vehicle +0x268. Seven misses the toggle and eight starts the horn.
+  Six frames take 200 ms at 30 fps and 42 ms at 144. Tracing the C key, vehicle flag and horn (+0x2B4)
+  in Paramedic and Fire Truck on Linux confirmed the cutoff, including successful short taps at 144.
 - **Audit results in the supported range** (`tools/framerate_audit.py`, steps 1/15 .. 1/100, per simulated second,
   2026-10-24): game clock exact (1/15 gets 60 ms a frame: the +60 ms cap, below ~17 fps the game slows, as on the
   PS2); car acceleration the same within 3% (speed at 2 / 3 / 4 s, distance in 4 s); running / sprinting the same
@@ -2315,6 +2330,19 @@ which REN_C7, SRANGE, MAR_A5, LAN_C5 and DIA_C3 use for their meters. Some missi
   `$G15AA = max($G15AA, $G15AB)`, at 100 `$G159E = 7` (fail); the bar is `$G15A2 = (int)$G15AA`
   (DISPLAY_ONSCREEN_COUNTER_WITH_STRING "PHI2_TE"). Measured (`VCS_TIMESTEP`, per game second): floor 0.450 at 1/30,
   2.162 at 1/144 - 4.8x; heat at +1: 29 / 144 a second.
+- **PHI_A2's forklift (#135)**. The heat fix covers those two adds. The mission creates model 251 in
+  `$G14ED` at +0x1721. Following the model check at 0x13C3CC leads to FUN_00150078. At 0x150BEC..0x150C40
+  it scales the fork movement by the step, converts the delta to an integer each frame and adds it to the
+  height at vehicle +0x716. No fractional carry. In the Linux heat audit's warehouse, warping into that
+  forklift and holding up then down gave 480 / 460 / 424 units per second up and 970 / 940 / 856 down
+  at simulated 30 / 60 / 144 fps, excluding end stops. The collision spheres also use fork height
+  (0x150A4C..0x150AD0). This alone does not explain catching on scenery.
+- **Warehouse camera**. The mission's loop calls +0xF65. On the forklift, +0xFEF and +0xFFA set a camera
+  position from player coordinates with limits on X and Y and Z fixed at 17, then point at the player
+  in mode 15. The mode 18 follow-camera correction at 0x2A0790 does not govern this view. Traced the actual
+  TheCamera matrix (0x6F44D0 +0x10 front, +0x30 position) in state 5 through forward and reverse turns.
+  The largest angle between successive front vectors was 0.54 degrees at 30 and 0.11 at 144. No snap
+  reproduced on this route. The active CCam's +0x7C stayed constant even as the view moved.
 - **How the others were found**: every on-screen counter (024D / 0311) traced back to the variables that feed it
   (CSET_VAR_INT_TO_VAR_FLOAT, copies) and their arithmetic; every non-timed float add / subtract of a constant under 1
   (per-frame rates); every variable-rate float accumulator on a global; every int counter compared with 20 or more.
@@ -2637,15 +2665,20 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
   and a diff of the vehicle's bytes around a station change): **L1 is the only station button** - the game's own help
   says so ("You can change the radio station you're tuned in to with L1") - and it only steps forwards; the D-pad does
   nothing in a car. The station is the vehicle's **+0x2BA** (u8): 0..8 the nine stations (music streams 0..8), 9 off
-  (stream 9, the one that plays on foot), then 0 again. Each L1 clicks and is counted; **30 frames after the last
-  press** the count is added to the vehicle's station and the radio retunes (the name, then the stream within 2 s; the
-  byte still read the old station right after the press and the new one 0.7 s later). Writing the byte alone changes
+  (stream 9, the one that plays on foot), then 0 again. Each L1 clicks and is counted. **24 frames after the last
+  request** the count is added to the vehicle's station and the radio retunes. Writing the byte alone changes
   nothing that is heard (8 kept playing with 7 written) until the next retune, which starts from the written value:
   7 -> 5 written, then L1, gave 6. While stream 0x21 plays (an announcement about 15 s after getting into a car in the
   test save, 20 - 25 s long) L1 is ignored and the presses are dropped; afterwards the vehicle's station resumes.
   `vcs_input.cpp` puts the mouse wheel on this while driving: a notch down is L1, a notch up writes the station two
   back and presses L1 (one forward from there); when the station is still where it was put 40 frames after the last
   press the presses were not taken and the old station is written back.
+
+- **Radio display (#180)**. Traced a single station change on Linux. FUN_00189ad0 sets the delay at 0x4E4810
+  to 25 (0x189C5C..0x189C68) and immediately spends one tick at 0x189F0C. From the request at 0x48613C to
+  the vehicle +0x2BA change took 24 frames at 30 / 60 / 144 fps (800 / 400 / 166 ms). Separately,
+  FUN_0018bbe0 sets byte 0x486160 to 60 at 0x18C1A0, keeps it there during the five-frame delay at 0x486161,
+  then decrements once per draw at 0x18C124..0x18C12C. That countdown takes 2 s at 30 and 0.417 s at 144.
 
 ### 12b. The camera and the mouse (2026-10-29)
 
