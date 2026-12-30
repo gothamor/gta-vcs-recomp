@@ -23,6 +23,7 @@
 // the 2D pass's calls (VCS_TRACE_IM2D_MARKERS=<1..6>), from 30 s on.
 #include "game/vcs_hud.h"
 
+#include "game/vcs_display.h"
 #include "game/vcs_trainer.h"
 
 #include "ps2_runtime.h"
@@ -90,6 +91,10 @@ namespace vcs
         PS2Runtime::RecompiledFunction g_origRectFill = nullptr;
         std::atomic<float> g_squeeze{1.0f}; // the HUD's squeeze in widescreen ((4:3) / aspect; 1: none)
         bool g_maskBar = false;             // the next Im2D call is a mask bar (game thread)
+
+        // The free-aim circle is a projected sprite drawn before CHud::Draw (#168, game-internals.md 6f).
+        constexpr uint32_t kRotatedSprite = 0x003A0D08u, kFreeAimReturn = 0x00319424u;
+        PS2Runtime::RecompiledFunction g_origRotatedSprite = nullptr;
 
         // The tunnel vision of GON_C3 "Purple Haze" (SET_TUNNEL_VISION_INTENSITY; game-internals.md 6f "Tunnel vision"):
         // CHud::Draw's first call, FUN_00323fe8, lays the haze over the picture as eight quarter-screen sprites (two
@@ -501,6 +506,19 @@ namespace vcs
             g_origRectFill(rdram, ctx, runtime);
         }
 
+        PS2_GUEST_CC void rotatedSprite(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (GPR_U32(ctx, 31) == kFreeAimReturn)
+            {
+                // f12/f13 already point at the projected target. Only the radii (f15/f16) are in
+                // 640x448 pixels. Match their displayed lengths in widescreen, before vertex rounding.
+                const float wide = aspectWidening();
+                if (wide > 1.0f)
+                    ctx->f[15] = ctx->f[16] * (640.0f / 448.0f) / ((4.0f / 3.0f) * wide);
+            }
+            g_origRotatedSprite(rdram, ctx, runtime);
+        }
+
         PS2_GUEST_CC void menuDraw(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             if (traceNow())
@@ -595,6 +613,8 @@ namespace vcs
             const char *fill = std::getenv("VCS_SCOPE_FILL");
             if (!(fill && fill[0] == '0') && (g_origRectFill = runtime.lookupFunction(kRectFill)) != nullptr)
                 runtime.replaceFunction(kRectFill, &rectFill);
+            if ((g_origRotatedSprite = runtime.lookupFunction(kRotatedSprite)) != nullptr)
+                runtime.replaceFunction(kRotatedSprite, &rotatedSprite);
             const char *haze = std::getenv("VCS_HAZE_FILL"); // the tunnel vision across the whole picture (see the top)
             g_hazeFill = !(haze && haze[0] == '0');
             const char *native = std::getenv("VCS_HUD_NATIVE");

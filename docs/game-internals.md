@@ -979,6 +979,14 @@ calls (`VCS_TRACE_IM2D=<n>`, `VCS_TRACE_IM2D_MARKERS=5`):
   FUN_0025cd98 (messages / text when shown); the frame's display list goes out after (FUN_002723e8).
 - The radar map is masked to its circle by **depth**: its HUD draws are depth-tested and their z matters.
 
+**Free-aim circle** (#168). A pistol at the airport with `VCS_TRACE_IM2D_STACK=1` and `VCS_TRACE_IM2D` showed
+a 28×28 quad at x 306..334, y 210..238 **before** CHud::Draw. Im2D returns to 0x3a1260 (also used by clouds),
+with 0x319424 at sp + 0x98. In the generated code FUN_00319058 calls FUN_003a0d08 there with the projected
+centre in f12/f13 and radii 14 in f15/f16. The lock-on triangles take a different path through FUN_003a1de0.
+The quad stretches with the world regardless of the HUD setting. In widescreen `vcs_hud.cpp` sets only this
+call's horizontal radius to the vertical radius × (640 / 448) / display aspect before integer rounding.
+`tools/hud_check.py` measures the ring in the presented picture and checks that camera mode 11 stays active.
+
 **Weapon icon and ammo count** (2026-10-29, FUN_0031f478, called from CHud::Draw; decompiled, Im2D vertices with
 `VCS_TRACE_IM2D`). The layout is the PSP's, in 480x272 units scaled by 4/3 x 1.647: the icon is a 72x72 quad
 (FUN_003a03a8: centre in f12/f13, half sizes in f15/f16) over the rect 416..470 x 16..60 (465 with FUN_002af658), at
@@ -3029,7 +3037,7 @@ hidden run (rig `peek` / `poke`, snapshots diffed).
   70 deg). Modes 7, 46, 47 zoom: Square / Cross change the FOV (+0x134) and **0x487E2C** (the zoom it eases back
   toward, FUN_00371938) between 70 and 15 (4.8 for the camera, mode 46).
 - **HUD** FUN_00323018 (called from CHud::Draw) draws the scope overlays for modes 7, 8, 34, 40-47 and the binoculars /
-  camera / laser-sniper extras; the free-aim circle and the lock-on triangles are drawn elsewhere (not traced).
+  camera / laser-sniper extras. See 6f for the separate free-aim circle and lock-on triangles.
 - Guest RAM below the game (the EE kernel's 0x00000-0x7FFFF) is all zero in play except a few words at 0x10000,
   0x74000 and 0x7C000; vcs_aim.cpp keeps the shot's start point at **0x60000**.
 - **Free aim in a car: the drive-by mode** (2026-11-01; Jive Drive, mission 61 `LAN_B1`). The mission puts Vic in

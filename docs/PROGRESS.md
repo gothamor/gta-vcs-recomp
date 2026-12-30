@@ -800,6 +800,11 @@ dropped on uploads (lazy render-target patching).
   M249 shots checked down the camera line too. Not done: aim assist on the gamepad; the shotguns fire through another
   path (not FireInstantHit's line test), so their pellets still fly from the gun to the aim point - right at range, a
   little off up close; the flame-thrower not checked.
+- **Widescreen free-aim circle** (#168, game-internals.md 6f). At 2560×1080 the ring measured 77×61 at
+  16:9, 101×61 at 21:9 and 101×41 at 32:9. Correcting the sprite width gave 63×61, 61×61 and 40×41.
+  All three HUD placements gave the same result at 21:9. The original 4:3 sprite is unchanged.
+  `tools/hud_check.py` checks the ring and its centre at all three widescreen ratios. On Linux the radar
+  stayed left for all 21,213 primitives and centred text stayed in the middle for all 426 frames.
 - **Free aim in a car** (2026-11-01, asked for by the user): Jive Drive's passenger-seat shooting (the game's own free
   aim in its drive-by mode, SET_PLAYER_DRIVEBY_MODE - the only mission that uses it) is turned by the mouse / right
   stick when free aim is on, the left stick centred; the game's range, height limits and car-following kept, shots down
