@@ -563,7 +563,19 @@ order files (game-internals.md 10c). Settings, the ISO, caches and backup archiv
 Before replacement the old destination is saved to a new ZIP in the standalone backups folder and
 read back for verification. Staging uses the destination volume. On a failed swap the tool puts back
 the old cards. If the process dies during replacement, keep `.vcs-card-transfer` intact and inspect
-its original card folders and the safety ZIP before playing. A pending transfer blocks further swaps.
+its original card folders and the safety ZIP before playing. A pending transfer blocks further swaps
+and Play in both launchers. Starting the game executable directly bypasses that check.
 `before-recomp-*` entries in the standalone list offer Recover to the chosen managed folder. Local
 backups offer Restore. The ZIP import/export commands also work without RecompLauncher installed.
 Run `python3 tools/recomplauncher_check.py` for temporary-card tests without a game disc.
+
+### Local integration check (2026-12-31)
+
+On Linux, used the profile commands and environment with an unpacked AppImage layout, a path with
+spaces, local tool paths and an isolated copy of a Fort Baxter card. A bad ISO returned `wrong-input`.
+Missing tools without permission stopped setup. The full ThinLTO build resumed after interruption,
+then repeated setup without tool overrides reported “Already built”. The standalone and managed
+launches both read the Soldier save and reached the same position on Intel HD 530. The two runs
+kept different aspect ratios (4:3 and 16:9). All 13 setting keys responded. The card matched after
+transfer back and after ZIP export/import. This exercised the profile locally. Testing the actual
+RecompLauncher client, cloud sync and the other platforms is still outstanding.

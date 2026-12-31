@@ -11,6 +11,8 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backup
+import build
+import doctor
 import save_transfer as saves
 import toolchain as tc
 
@@ -52,6 +54,23 @@ class Profile(unittest.TestCase):
             self.assertNotIn("git", [d[1] for d in tc.linux_game_deps()])
         with patch.object(tc, "packaged_deps", return_value=False):
             self.assertIn("git", [d[1] for d in tc.linux_game_deps()])
+
+    def test_repeat_setup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "vcs-ready"
+            marker.write_text("gothamor/gta-vcs-recomp\n")
+            iso = str(Path(folder) / "disc.iso")
+            status = {"current": True, "info": {"iso": iso}}
+            with patch.object(build, "READY", str(marker)), patch.object(tc, "check_cpu"), \
+                    patch.object(doctor, "check_disc", return_value={"ok": True}), \
+                    patch.object(doctor, "check_build", return_value=status), \
+                    patch.object(tc, "packaged_deps", return_value=False), patch.object(tc, "build_tools") as tools:
+                self.assertTrue(build.already_prepared(iso))
+                status["current"] = False
+                with self.assertRaisesRegex(SystemExit, "Missing release libraries"):
+                    build.already_prepared(iso)
+                self.assertFalse(marker.exists())
+                tools.assert_not_called()
 
 
 class Transfers(unittest.TestCase):
@@ -172,6 +191,12 @@ class Transfers(unittest.TestCase):
             self.copy("send", self.other)
         self.assertEqual(saves.snapshot(self.other).digest(), before)
         self.assertFalse((self.other / ".vcs-card-transfer").exists())
+
+    def test_failed_backup_leaves_both_sides_untouched(self):
+        before = [saves.snapshot(p).digest() for p in (self.local, self.other)]
+        with patch.object(saves.Cards, "save", side_effect=OSError("no space")), self.assertRaises(OSError):
+            self.copy("send", self.other)
+        self.assertEqual(before, [saves.snapshot(p).digest() for p in (self.local, self.other)])
 
     def test_zip(self):
         path = self.base / "new backup.zip"

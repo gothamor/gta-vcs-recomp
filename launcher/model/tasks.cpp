@@ -715,7 +715,8 @@ namespace launcher
         if (action == "recover")
             args.insert(args.end(), {"--destination", recompFolder});
         transferError.clear();
-        transferPreview = Json();
+        if (token.empty()) // keep the confirmed preview while the dialog fades out
+            transferPreview = Json();
         runTool("transfer", "Checking and copying saves", args);
     }
 
@@ -818,6 +819,15 @@ namespace launcher
     {
         if (gameRunning)
             return true;
+        // A forced shutdown between card renames can leave this directory holding the originals.
+        const fs::path pending = savesFolder() / ".vcs-card-transfer";
+        std::error_code ec;
+        if (fs::exists(pending, ec) || ec)
+        {
+            error = "Check the memory cards before playing. An interrupted transfer may have left the originals in " +
+                    pathText(pending) + ". Check the standalone backups too.";
+            return false;
+        }
         const fs::path exe = build / os::kGameExe;
         if (!fs::is_regular_file(exe))
         {

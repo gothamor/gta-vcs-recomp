@@ -14,6 +14,7 @@ import argparse
 import datetime
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -68,6 +69,10 @@ def count_saves(names):
     return sum(1 for n in names if "/" in n and n.rsplit("/", 1)[1][:1].isdigit() and n.rsplit("/", 1)[1][1:2] == " ")
 
 
+def save_count_label(n):
+    return "1 save" if n == 1 else "%d saves" % n
+
+
 def create(name=None, quiet=False):
     entries = card_entries()
     if not entries:
@@ -87,7 +92,7 @@ def create(name=None, quiet=False):
                 z.write(full, path)
     saves = count_saves([e[0] for e in entries if not e[1]])
     if not quiet:
-        print("[backup] %s: %d files, %d saves" % (out, sum(1 for e in entries if not e[1]), saves))
+        print("[backup] %s: %d files, %s" % (out, sum(1 for e in entries if not e[1]), save_count_label(saves)))
     tc.event(result="ok", path=out, name=name, saves=saves)
     return out
 
@@ -103,17 +108,16 @@ def listing():
                 with zipfile.ZipFile(path) as z:
                     manifest = json.loads(z.read(MANIFEST))
                     saves = count_saves([e["path"] for e in manifest["entries"] if not e["dir"]])
-            except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile):
                 continue
-            found.append({"name": f[:-4], "path": path, "time": manifest.get("created", 0), "saves": str(saves) + " saves",
-                          "size": os.path.getsize(path)})
+            found.append({"name": f[:-4], "path": path, "time": manifest.get("created", 0),
+                          "saves": save_count_label(saves), "size": os.path.getsize(path)})
     found.sort(key=lambda b: b["time"], reverse=True)
     for b in found:
         print("%-28s %s  %s" % (b["name"], datetime.datetime.fromtimestamp(b["time"]).strftime("%Y-%m-%d %H:%M"), b["saves"]))
     if not found:
         print("[backup] no backups in " + backups_dir())
     import save_transfer
-    from pathlib import Path
     folder = "" if tc.MANAGED else save_transfer.discover(Path(data_dir()).resolve())
     tc.event(result="ok", backups=found, folder=folder)
 
@@ -155,7 +159,6 @@ def restore(name, force=False):
     if game_running() and not force:
         tc.fail("the game is running: quit it first (it keeps the card open)", "game_running")
     # Validate and stage before touching either card, including backups from older releases.
-    from pathlib import Path
     import save_transfer
     root = Path(data_dir()).resolve()
     try:
@@ -165,7 +168,7 @@ def restore(name, force=False):
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, zipfile.BadZipFile) as e:
         tc.fail(str(e), "save_transfer")
     saves = count_saves(cards.entries)
-    print("[backup] restored %s: %d saves" % (os.path.basename(path), saves))
+    print("[backup] restored %s: %s" % (os.path.basename(path), save_count_label(saves)))
     tc.event(result="ok", name=name, saves=saves)
 
 
