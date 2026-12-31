@@ -1,0 +1,302 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "gothamor/gta-vcs-recomp",
+  "name": "Grand Theft Auto Vice City Stories",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your PS2 disc image (.iso), USA SLUS-21590. Keep it available for Play.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21590"
+        ],
+        "iso9660": "SLUS_215.90"
+      }
+    }
+  ],
+  "prepare": {
+    "program": [
+      "VCSLauncher.exe",
+      "VCS-Recomp-x86_64.AppImage",
+      "VCSLauncher.app"
+    ],
+    "args": [
+      "--build",
+      "--iso",
+      "{input:game}"
+    ],
+    "env": {
+      "VCS_DATA_DIR": "{data}",
+      "VCS_BUILD_DIR": "{data}/build",
+      "VCS_INSTALL_DIR": "{data}/source"
+    },
+    "done": [
+      "{data}/build/vcs-ready"
+    ],
+    "label": "Building on this computer from your disc",
+    "options": [
+      {
+        "id": "download_tools",
+        "label": "Allow downloading missing build tools",
+        "note": "Reuse installed tools first. Downloads CMake and Ninja if needed, plus LLVM-MinGW on Windows (up to about 245 MB total on Windows).",
+        "default": false,
+        "args": [
+          "--allow-tool-downloads"
+        ]
+      }
+    ]
+  },
+  "start": {
+    "program": [
+      "VCSLauncher.exe",
+      "VCS-Recomp-x86_64.AppImage",
+      "VCSLauncher.app"
+    ],
+    "args": [
+      "--play",
+      "--iso",
+      "{input:game}"
+    ],
+    "env": {
+      "VCS_DATA_DIR": "{data}",
+      "VCS_BUILD_DIR": "{data}/build",
+      "VCS_INSTALL_DIR": "{data}/source"
+    },
+    "opens": "game"
+  },
+  "saves": [
+    "{data}/mc0",
+    "{data}/mc1"
+  ],
+  "config": [
+    {
+      "format": "ini",
+      "file": [{ "path": "{data}/build/vcs.ini" }]
+    }
+  ],
+  "folders": {
+    "logs": [{ "path": "{data}/build/run" }]
+  },
+  "settings": [
+    {
+      "id": "display_aspect",
+      "group": "Display",
+      "label": "Aspect ratio",
+      "defaults": {
+        "display.aspect": "43"
+      },
+      "choices": [
+        { "label": "4:3", "set": { "display.aspect": "43" } },
+        { "label": "16:10", "set": { "display.aspect": "1610" } },
+        { "label": "16:9", "set": { "display.aspect": "169" } },
+        { "label": "21:9", "set": { "display.aspect": "219" } },
+        { "label": "32:9", "set": { "display.aspect": "329" } },
+        { "label": "Match window", "set": { "display.aspect": "0" } }
+      ]
+    },
+    {
+      "id": "display_scale",
+      "group": "Display",
+      "label": "Internal resolution",
+      "defaults": {
+        "display.scale": "1"
+      },
+      "choices": [
+        { "label": "1x", "set": { "display.scale": "1" } },
+        { "label": "2x", "set": { "display.scale": "2" } },
+        { "label": "3x", "set": { "display.scale": "3" } },
+        { "label": "4x", "set": { "display.scale": "4" } },
+        { "label": "6x", "set": { "display.scale": "6" } },
+        { "label": "8x", "set": { "display.scale": "8" } },
+        { "label": "Match window", "set": { "display.scale": "0" } }
+      ]
+    },
+    {
+      "id": "display_fps",
+      "group": "Display",
+      "label": "Frame rate limit",
+      "defaults": {
+        "display.fps": "60"
+      },
+      "choices": [
+        { "label": "30 fps", "set": { "display.fps": "30" } },
+        { "label": "60 fps", "set": { "display.fps": "60" } },
+        { "label": "100 fps", "set": { "display.fps": "100" } },
+        { "label": "120 fps", "set": { "display.fps": "120" } },
+        { "label": "144 fps", "set": { "display.fps": "144" } },
+        { "label": "165 fps", "set": { "display.fps": "165" } },
+        { "label": "240 fps", "set": { "display.fps": "240" } },
+        { "label": "Display refresh", "set": { "display.fps": "-1" } },
+        { "label": "Unlimited (up to 240)", "set": { "display.fps": "0" } }
+      ]
+    },
+    {
+      "id": "display_vsync",
+      "group": "Display",
+      "label": "Vertical sync",
+      "choices": [
+        { "label": "Off", "set": { "display.vsync": "0" } },
+        { "label": "On", "set": { "display.vsync": "1" } },
+        { "label": "Off, allow tearing", "set": { "display.vsync": "2" } }
+      ]
+    },
+    {
+      "id": "display_msaa",
+      "group": "Graphics",
+      "label": "Anti-aliasing",
+      "defaults": {
+        "display.msaa": "1"
+      },
+      "choices": [
+        { "label": "Original", "set": { "display.msaa": "1" } },
+        { "label": "2x", "set": { "display.msaa": "2" } },
+        { "label": "4x", "set": { "display.msaa": "4" } },
+        { "label": "8x", "set": { "display.msaa": "8" } }
+      ]
+    },
+    {
+      "id": "display_aniso",
+      "group": "Graphics",
+      "label": "Texture filtering",
+      "defaults": {
+        "display.aniso": "0"
+      },
+      "choices": [
+        { "label": "Original", "set": { "display.aniso": "0" } },
+        { "label": "2x", "set": { "display.aniso": "2" } },
+        { "label": "4x", "set": { "display.aniso": "4" } },
+        { "label": "8x", "set": { "display.aniso": "8" } },
+        { "label": "16x", "set": { "display.aniso": "16" } }
+      ]
+    },
+    {
+      "id": "enhance_draw_distance",
+      "group": "World",
+      "label": "Draw distance",
+      "defaults": {
+        "enhance.draw_distance": "100"
+      },
+      "choices": [
+        { "label": "100%", "set": { "enhance.draw_distance": "100" } },
+        { "label": "125%", "set": { "enhance.draw_distance": "125" } },
+        { "label": "150%", "set": { "enhance.draw_distance": "150" } },
+        { "label": "175%", "set": { "enhance.draw_distance": "175" } },
+        { "label": "200%", "set": { "enhance.draw_distance": "200" } },
+        { "label": "250%", "set": { "enhance.draw_distance": "250" } },
+        { "label": "300%", "set": { "enhance.draw_distance": "300" } }
+      ]
+    },
+    {
+      "id": "enhance_traffic",
+      "group": "World",
+      "label": "Traffic density",
+      "defaults": {
+        "enhance.traffic": "100"
+      },
+      "choices": [
+        { "label": "100%", "set": { "enhance.traffic": "100" } },
+        { "label": "125%", "set": { "enhance.traffic": "125" } },
+        { "label": "150%", "set": { "enhance.traffic": "150" } },
+        { "label": "175%", "set": { "enhance.traffic": "175" } },
+        { "label": "200%", "set": { "enhance.traffic": "200" } },
+        { "label": "250%", "set": { "enhance.traffic": "250" } },
+        { "label": "300%", "set": { "enhance.traffic": "300" } }
+      ]
+    },
+    {
+      "id": "enhance_peds",
+      "group": "World",
+      "label": "Pedestrian density",
+      "defaults": {
+        "enhance.peds": "100"
+      },
+      "choices": [
+        { "label": "100%", "set": { "enhance.peds": "100" } },
+        { "label": "125%", "set": { "enhance.peds": "125" } },
+        { "label": "150%", "set": { "enhance.peds": "150" } },
+        { "label": "175%", "set": { "enhance.peds": "175" } },
+        { "label": "200%", "set": { "enhance.peds": "200" } },
+        { "label": "250%", "set": { "enhance.peds": "250" } },
+        { "label": "300%", "set": { "enhance.peds": "300" } }
+      ]
+    },
+    {
+      "id": "mouse_free_aim",
+      "group": "Controls",
+      "label": "Free aim (mouse)",
+      "defaults": {
+        "mouse.free_aim": "0"
+      },
+      "choices": [
+        { "label": "Off", "set": { "mouse.free_aim": "0" } },
+        { "label": "On", "set": { "mouse.free_aim": "1" } }
+      ]
+    },
+    {
+      "id": "pad_free_aim",
+      "group": "Controls",
+      "label": "Free aim (controller)",
+      "defaults": {
+        "pad.free_aim": "0"
+      },
+      "choices": [
+        { "label": "Off", "set": { "pad.free_aim": "0" } },
+        { "label": "On", "set": { "pad.free_aim": "1" } }
+      ]
+    },
+    {
+      "id": "audio_music_volume",
+      "group": "Sound",
+      "label": "Music",
+      "defaults": {
+        "audio.music_volume": "63"
+      },
+      "choices": [
+        { "label": "0%", "set": { "audio.music_volume": "0" } },
+        { "label": "10%", "set": { "audio.music_volume": "10" } },
+        { "label": "20%", "set": { "audio.music_volume": "20" } },
+        { "label": "30%", "set": { "audio.music_volume": "30" } },
+        { "label": "40%", "set": { "audio.music_volume": "40" } },
+        { "label": "50%", "set": { "audio.music_volume": "50" } },
+        { "label": "60%", "set": { "audio.music_volume": "60" } },
+        { "label": "63%", "set": { "audio.music_volume": "63" } },
+        { "label": "70%", "set": { "audio.music_volume": "70" } },
+        { "label": "80%", "set": { "audio.music_volume": "80" } },
+        { "label": "90%", "set": { "audio.music_volume": "90" } },
+        { "label": "100%", "set": { "audio.music_volume": "100" } }
+      ]
+    },
+    {
+      "id": "audio_sfx_volume",
+      "group": "Sound",
+      "label": "Sound effects",
+      "defaults": {
+        "audio.sfx_volume": "88"
+      },
+      "choices": [
+        { "label": "0%", "set": { "audio.sfx_volume": "0" } },
+        { "label": "10%", "set": { "audio.sfx_volume": "10" } },
+        { "label": "20%", "set": { "audio.sfx_volume": "20" } },
+        { "label": "30%", "set": { "audio.sfx_volume": "30" } },
+        { "label": "40%", "set": { "audio.sfx_volume": "40" } },
+        { "label": "50%", "set": { "audio.sfx_volume": "50" } },
+        { "label": "60%", "set": { "audio.sfx_volume": "60" } },
+        { "label": "70%", "set": { "audio.sfx_volume": "70" } },
+        { "label": "80%", "set": { "audio.sfx_volume": "80" } },
+        { "label": "88%", "set": { "audio.sfx_volume": "88" } },
+        { "label": "90%", "set": { "audio.sfx_volume": "90" } },
+        { "label": "100%", "set": { "audio.sfx_volume": "100" } }
+      ]
+    }
+  ]
+}

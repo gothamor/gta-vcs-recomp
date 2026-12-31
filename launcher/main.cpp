@@ -123,6 +123,11 @@ namespace
             argv.insert(argv.end(), {"-I", pathText(app.root / "tools" / name)});
             return argv;
         };
+        if (app.managed && (hasArg(args, "--build") || hasArg(args, "--play")) && !app.disc.ok)
+        {
+            std::printf("wrong-input game %s\n", iso.empty() ? "Select the USA PS2 ISO (SLUS-21590)." : app.disc.message.c_str());
+            return 2;
+        }
         if (hasArg(args, "--check"))
             return runInConsole(tool("doctor.py"), app.root);
         if (hasArg(args, "--build"))
@@ -131,6 +136,8 @@ namespace
             argv.push_back("--recompile-if-needed");
             if (app.disc.ok)
                 argv.push_back(pathText(app.iso));
+            if (app.managed && hasArg(args, "--allow-tool-downloads"))
+                argv.push_back("--allow-tool-downloads");
             return runInConsole(argv, app.root);
         }
         if (hasArg(args, "--play"))

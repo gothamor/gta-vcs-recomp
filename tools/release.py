@@ -331,6 +331,7 @@ def release_linux(a, ref, version):
     payload = app_dir(stage, launcher, version)
     print("[release] %s: source %s" % (name, "working tree" if a.worktree else ref))
     copy_source(payload, ref, a.worktree)
+    shutil.copyfile(os.path.join(payload, "recomplauncher.json"), os.path.join(stage, "recomplauncher.json"))
     with open(os.path.join(payload, "VERSION"), "w", encoding="utf-8") as f:
         f.write(version + "\n")
     print("[release] libraries (deps/, Linux: with the Vulkan backend's)")
@@ -440,11 +441,20 @@ def release_macos(a, ref, version):
     if problems:
         os.remove(out)
         tc.fail("the disk image: " + "; ".join(problems), "release_failed")
+    # The standalone updater still takes the DMG. The library reads a zip with the signed app and its profile.
+    profile = "recomplauncher.json"
+    shutil.copyfile(os.path.join(payload, profile), os.path.join(stage, profile))
+    archive = os.path.abspath(os.path.join(a.out, name + ".zip"))
+    if os.path.isfile(archive):
+        os.remove(archive)
+    subprocess.run(["/usr/bin/zip", "-qry", archive, "VCSLauncher.app", profile], cwd=stage, check=True)
     shutil.rmtree(stage)
-    digest = hashlib.sha256(open(out, "rb").read()).hexdigest()
-    with open(out + ".sha256", "w", encoding="utf-8") as f:
-        f.write("%s  %s\n" % (digest, os.path.basename(out)))
-    print("[release] ok: %s (%.0f MB, sha256 %s)" % (out, os.path.getsize(out) / (1 << 20), digest[:16]))
+    for path in (out, archive):
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        with open(path + ".sha256", "w", encoding="utf-8") as f:
+            f.write("%s  %s\n" % (digest, os.path.basename(path)))
+        print("[release] ok: %s (%.0f MB, sha256 %s)" % (path, os.path.getsize(path) / (1 << 20), digest[:16]))
     tc.event(result="ok", path=out, version=version)
 
 

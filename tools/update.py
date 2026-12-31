@@ -409,6 +409,8 @@ def main():
     if a.cmd == "install":
         install(a.source, a.target)
         return
+    if os.environ.get("RECOMPLAUNCHER") == "1":
+        tc.fail("RecompLauncher manages updates for this installation.", "managed_update")
     remove_set_aside()
     if a.cmd == "check":
         check()

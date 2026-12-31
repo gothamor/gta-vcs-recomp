@@ -130,7 +130,7 @@ namespace screens
             {
                 // a Linux clone (an AppImage updates itself): git
                 y += row({r.x, y, r.w, 0}, "This version", app.sourceVersion);
-                text(r, y, "Update this folder with git pull, then build again (Update the build on Home).", theme::kFaint);
+                text(r, y, app.managed ? "RecompLauncher manages updates." : "Update this folder with git pull, then build again (Update the build on Home).", theme::kFaint);
             }
             else if (!app.updatedTo.empty())
             {

@@ -109,6 +109,27 @@ def tool(name):
 EVENT_PREFIX = "@vcs "
 
 
+MANAGED = os.environ.get("RECOMPLAUNCHER") == "1"
+allow_tool_downloads = not MANAGED
+# Setup progress follows the same events the standalone launcher uses.
+_progress = 0.0
+_stage = ""
+
+
+def setup_progress(fields):
+    global _progress, _stage
+    if "stage" in fields:
+        _stage = fields["stage"]
+        start = {"disc": .08, "recompiler": .12, "translate": .18, "vu1": .22,
+                 "compile": .25, "link": .95}.get(_stage, .02)
+        _progress = max(_progress, start)
+        print("progress %.3f %s" % (_progress, fields["title"]), flush=True)
+    elif fields.get("total") and _stage == "compile" and "progress" in fields:
+        _progress = max(_progress, min(.95, .25 + .70 * fields["progress"] / fields["total"]))
+        print("progress %.3f Compiling the game (%s/%s)" %
+              (_progress, fields["progress"], fields["total"]), flush=True)
+
+
 def json_progress():
     return os.environ.get("VCS_PROGRESS") == "json"
 
@@ -118,6 +139,8 @@ def set_json_progress():
 
 
 def event(**fields):
+    if MANAGED and json_progress():
+        setup_progress(fields)
     if json_progress():
         print(EVENT_PREFIX + json.dumps(fields), flush=True)
 
@@ -982,6 +1005,9 @@ def _download_tool(title, downloads, probe, minimum, names, hint=CMAKE_HINT, cod
     import http.client
     import tarfile
     import zipfile
+    if not allow_tool_downloads:
+        fail("Missing %s. Install it yourself or enable the missing tools download in Easy Setup." % title,
+             "download_consent")
     key = download_platform()
     need = need or "%s %s or newer" % (title, _version_text(minimum))
     if key not in downloads:

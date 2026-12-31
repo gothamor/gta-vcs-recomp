@@ -531,3 +531,19 @@ On the dev laptop (Mint 22.3, XFCE on X11, i7-6600U, HD 520, Mesa 25), the launc
   an .iso from Explorer, how the motion feels (tests stay hidden). Windows 11's snap layouts flyout and rounded
   corners are untested (the dev machine is Windows 10).
 - Art from the player's own disc behind Home (read at run time, never shipped): the backdrop has the slot.
+
+## RecompLauncher
+
+The release profile (`recomplauncher.json`) sits beside VCSLauncher.exe, at the AppDir root and
+beside the signed app in a macOS zip. The DMG stays available for standalone use. RecompLauncher
+uses the existing CLI to prepare and play, passing the USA disc for both. Its managed data folder
+holds `build/vcs.ini`, the game, the card directories and, on Linux and macOS, the writable source
+copy. Only the two card folders are declared for sync. Keep them in this order across releases.
+
+With `RECOMPLAUNCHER=1`, update checks and replacements are off. Copying the local release payload
+into its work folder still runs. The missing tools checkbox passes `--allow-tool-downloads` during
+setup. Without it, the build reports missing tools and never fetches them. Packages on Linux and the
+Apple Command Line Tools must already be present. The game reads the ISO during play.
+`build/vcs-ready` is published only after a successful build. The doctor checks release, CPU,
+generated inputs and source dates before skipping work. For a test installation use the profile
+environment for both invocations and run the unpacked AppImage through AppRun with APPIMAGE unset.

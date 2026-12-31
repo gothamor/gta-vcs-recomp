@@ -68,6 +68,7 @@ namespace launcher
         std::filesystem::path payload;
         bool installing() const { return task && task->kind == "install" && !task->finished; }
         // a release that updates itself: Windows (a release folder or not: update.py says), a Linux AppImage
+        bool managed = false; // RecompLauncher owns updates and supplies the disc
         bool canUpdate() const;
         std::vector<std::string> python; // the interpreter (+ args): a release's python\, else py -3 / python (Linux: python3)
         std::string pythonText;

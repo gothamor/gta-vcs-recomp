@@ -193,6 +193,21 @@ namespace launcher
 
     bool App::init(std::string &error)
     {
+        const char *host = std::getenv("RECOMPLAUNCHER");
+        managed = host && std::string(host) == "1";
+        if (managed)
+        {
+            // Never let missing profile substitutions silently fall back to a standalone card.
+            for (auto key : {"VCS_DATA_DIR", "VCS_INSTALL_DIR", "VCS_BUILD_DIR"})
+            {
+                const char *value = std::getenv(key);
+                if (!value || !pathFrom(value).is_absolute())
+                {
+                    error = "RecompLauncher data paths are missing. Run Easy Setup again.";
+                    return false;
+                }
+            }
+        }
 #if defined(__APPLE__)
         // a macOS release: VCSLauncher.app carries the release's files (Contents/MacOS -> Contents/Resources/release),
         // and the game is built in a folder of its own they are copied to, as from an AppImage
@@ -352,6 +367,10 @@ namespace launcher
         }
         loadSettings();
 
+        // Easy Setup and Play pass the disc explicitly. Do not guess or start a second build check.
+        if (managed)
+            return;
+
         // the disc vcs.exe would use
         std::string iniIso;
         {
@@ -393,6 +412,8 @@ namespace launcher
 
     bool App::canUpdate() const
     {
+        if (managed)
+            return false;
 #ifdef _WIN32
         return true;
 #else
@@ -726,7 +747,7 @@ namespace launcher
         discFound = byScan;
         if (disc.ok && !writeIsoToIni(path))
             say(std::string("Could not write ") + os::kBuildIni + " - is the folder read-only?");
-        if (!byScan)
+        if (!byScan && !managed)
             refresh();
     }
 

@@ -68,6 +68,7 @@ def main():
     ap.add_argument("--opt", choices=("none", "lto", "pgo"), help="optimisation of the game (kept until changed)")
     ap.add_argument("--quick", action="store_true", help="same as --opt none: fast rebuilds, slower game")
     ap.add_argument("--train", action="store_true", help="with --opt pgo: train a new profile first")
+    ap.add_argument("--allow-tool-downloads", action="store_true", help="Easy Setup may fetch missing build tools")
     ap.add_argument("--check-deps", action="store_true", help="Linux: check the build dependencies and stop")
     ap.add_argument("--install-deps", action="store_true",
                     help="Linux: install the missing packages (pkexec: the desktop's password prompt) and stop")
@@ -88,6 +89,14 @@ def main():
     stop_with_the_host()
     if not a.check_deps and not a.install_deps and tc.linux_read_only() and tc.container_ready():
         sys.exit(build_in_container(sys.argv[1:]))
+    if tc.MANAGED:
+        if not a.recompile_if_needed or a.install_deps or a.train or a.opt == "pgo":
+            tc.fail("Use Easy Setup with your USA PS2 ISO to build this release.")
+        tc.set_json_progress()
+        tc.allow_tool_downloads = a.allow_tool_downloads
+        if already_prepared(a.recompile_if_needed):
+            print("progress 1 Already built")
+            return
     env = tc.build_env()
     if a.check_deps:
         if tc.IS_WINDOWS:
@@ -100,6 +109,8 @@ def main():
     tc.fix_future_files()  # else Ninja re-runs CMake until it gives up (a release zip from another time zone)
     import shaders
     changed = shaders.stale()
+    if changed and tc.MANAGED:
+        tc.fail("Compiled shaders are missing or stale. Reinstall this release.")
     if changed:  # a shader edited: its committed SPIR-V / MSL made again (the compilers are built the first time)
         print("[build] shaders changed (%s): compiling their SPIR-V / MSL - commit the compiled/ folders"
               % ", ".join(changed))
@@ -145,11 +156,54 @@ def main():
         move_from_old_place()
         iso = remember_iso(iso_arg or None)
         write_build_info(iso)
+        if tc.MANAGED:
+            with open(READY + ".tmp", "w", encoding="utf-8") as f:
+                f.write("gothamor/gta-vcs-recomp\n")
+            os.replace(READY + ".tmp", READY)
+            print("progress 1 Ready to play")
         print("[build] ok: " + tc.show(tc.VCS_EXE) + " (" + built_opt() + ")")
         tc.event(result="ok", exe=tc.show(tc.VCS_EXE).replace(os.sep, "/"), opt=built_opt())
 
 
 BUILD_INFO = os.path.join(tc.BUILD, "build_info.json")
+
+
+READY = os.path.join(tc.BUILD, "vcs-ready")
+
+
+def already_prepared(iso):
+    """The host re-runs setup after an update. Only a complete build for this PC can skip it."""
+    import doctor
+    disc = doctor.check_disc(iso)
+    if not disc["ok"]:
+        print("wrong-input game " + disc["message"])
+        sys.exit(2)
+    status = doctor.check_build(tc.check_cpu())
+    if os.path.isfile(READY):
+        if status["current"] and status["info"].get("iso") == os.path.abspath(iso):
+            return True
+        os.unlink(READY)
+    if not tc.packaged_deps():
+        tc.fail("Missing release libraries. Install the complete VCS release through RecompLauncher.")
+    if not tc.IS_WINDOWS and not tc.check_linux_deps(dict(os.environ)):
+        tc.fail("Install the missing packages listed above, then run Easy Setup again.")
+    tools = tc.build_tools(dict(os.environ), download=False)
+    missing = [name for name in ("CMake", "Ninja") if not tools[name.lower()]]
+    if tc.IS_WINDOWS and not tc.llvm_mingw_bin(download=False):
+        missing.insert(0, "LLVM-MinGW")
+    if missing and not tc.allow_tool_downloads:
+        tc.fail("Missing %s. Install these tools or allow downloading missing build tools in Easy Setup."
+                % ", ".join(missing), "download_consent")
+    # A Windows release zip can carry timestamps older than the player's previous build.
+    # Force Ninja to see changed source content even on downgrades.
+    if tc.IS_WINDOWS and status["info"] and status["info"].get("source") != tc.source_version():
+        with open(os.path.join(tc.ROOT, "RELEASE.json"), encoding="utf-8") as f:
+            for rel in json.load(f)["files"]:
+                if rel.endswith((".h", ".hpp", ".cpp", ".c", ".inl", ".cmake", "CMakeLists.txt", ".hlsl", ".rc")):
+                    path = os.path.realpath(os.path.join(tc.ROOT, rel))
+                    if os.path.commonpath([tc.ROOT, path]) == tc.ROOT:
+                        os.utime(path, None)
+    return False
 
 
 def write_build_info(iso):

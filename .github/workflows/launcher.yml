@@ -223,6 +223,8 @@ jobs:
           path: |
             build/dist/*.dmg
             build/dist/*.dmg.sha256
+            build/dist/*.zip
+            build/dist/*.zip.sha256
 
   # every platform's files on one release, only when all were made: Windows, Linux and macOS ship together
   # The title as every release has it; the notes from docs/releases/<tag>.md when the tag has one (written for players),

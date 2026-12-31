@@ -145,6 +145,9 @@ namespace launcher
 
     bool attachParentConsole()
     {
+        // A launcher capturing setup progress gave us pipes. Attaching would replace them.
+        if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_PIPE)
+            return true;
         if (!AttachConsole(ATTACH_PARENT_PROCESS))
             return false;
         FILE *f = nullptr;
