@@ -577,5 +577,30 @@ Missing tools without permission stopped setup. The full ThinLTO build resumed a
 then repeated setup without tool overrides reported “Already built”. The standalone and managed
 launches both read the Soldier save and reached the same position on Intel HD 530. The two runs
 kept different aspect ratios (4:3 and 16:9). All 13 setting keys responded. The card matched after
-transfer back and after ZIP export/import. This exercised the profile locally. Testing the actual
-RecompLauncher client, cloud sync and the other platforms is still outstanding.
+transfer back and after ZIP export/import.
+
+### RecompLauncher 0.95.0-beta.3 on Linux (2026-12-31)
+
+Used the official amd64 AppImage, verified against the release SHA-256 and run unpacked on Debian 13
+with isolated XDG directories and a private Xvfb display. WebKit showed rendering glitches with
+Zink on that display. Running the client with `WEBKIT_DISABLE_COMPOSITING_MODE=1` cleared them.
+The hidden game used Intel HD 530 Vulkan throughout.
+
+- In Settings → Bring Your Games → Pick a Folder, chose the unpacked VCS build and confirmed
+  `gothamor/gta-vcs-recomp`. The client found AppRun and Easy Setup. With the old completion
+  marker and settings removed, setup rejected an invalid ISO and accepted the USA disc. It reused
+  existing build products, CMake and Ninja with tool downloads off. Changed aspect to 16:9
+  in Game Settings. Play also worked after restarting without the build tool overrides.
+- The standalone tool refused a transfer with the client open. After quitting, chose the managed
+  folder in Saves and copied Soldier to it. Play in the client loaded Fort Baxter. Used the game's
+  Save Game menu to make slot 2 (the Kill Phil: Part 2 test from game-internals.md 10e). The
+  client's Save History ZIP held all seven files, including both hidden order files, byte for byte.
+- Copied back with the standalone launcher. Both launchers read all 98,304 bytes of slot 2 and
+  reached the expected intro for a save made with the test script. Standalone retained 4:3.
+  Restored the original standalone backup, sent that older card to the client and used Recover.
+  The two-slot card matched the client's ZIP and loaded again through Play.
+- The game creates an empty second card on launch. It no longer counts as a change in progress.
+  Verification of staged data, confirmation tokens and backups still includes empty directories.
+
+This check used a local release folder and a signed-out client. Catalog installation of a published
+release, cloud sync, macOS and Windows remain untested.

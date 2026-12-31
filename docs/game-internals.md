@@ -2115,6 +2115,10 @@ libmc calls are HLE (`Kernel/Stubs/MemoryCard.cpp`); files live in `%LOCALAPPDAT
 
 ### 10b. Save folder and slot files
 
+- The runtime's `sceMcInit` calls `ensureMcRootExists` for ports 0 and 1 (MemoryCard.cpp).
+  Checked on Linux with RecompLauncher on 2026-12-31 by comparing a copy of the Fort Baxter
+  card before and after boot. The files under `mc0` were identical and an empty `mc1` appeared.
+  An empty card root alone says nothing about whether the player saved.
 - `FUN_002778a8(mgr, slot)` (from the save menu's "save to slot", `FUN_00108128`, slot byte at
   `0x4818AC`) creates `BASLUS-21590GTA40001/` with `icon.sys` and `vcsicon.ico` if missing, then
   writes the slot file and the `BASLUS-21590GTA40001` data file (179,350 bytes). Order of creation

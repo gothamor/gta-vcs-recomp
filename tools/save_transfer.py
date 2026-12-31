@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import unquote
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,10 +65,14 @@ class Cards:
         require(self.size <= LIMIT, "Memory cards exceed 64 MB.")
         self.entries[name] = (data, float(created), float(modified))
 
-    def digest(self):
+    def digest(self, *, for_comparison=False):
         # Filesystem times can change on restore. Directory order is part of the card itself.
         h = hashlib.sha256()
         for name, (data, _, _) in sorted(self.entries.items()):
+            # The game creates unused card roots on launch. Ignore only empty roots when
+            # comparing progress. Confirmation, backup and copy verification stay exact.
+            if for_comparison and name in backup.CARDS and not any(n.startswith(name + "/") for n in self.entries):
+                continue
             h.update(name.encode() + b"\0")
             h.update(b"D" if data is None else b"F" + hashlib.sha256(data).digest())
         return h.hexdigest()
@@ -96,6 +101,8 @@ class Cards:
         names = ", ".join(("Card 2: " if card == "mc1" else "") + name for card, name, _ in slots)
         if len(names) > 70:
             names = "%d saves, latest %s" % (len(slots), max(slots, key=lambda slot: slot[2])[1][:40])
+        # The card encodes characters like the colon in "Kill Phil: Part 2" for the host.
+        names = "".join(c if c.isprintable() else " " for c in unquote(names))
         return "%s (%s)" % (names, last)
 
     def save(self, path):
@@ -266,13 +273,15 @@ def transfer(action, path, token=None, destination=None):
         return {"message": "Verified backup saved to " + str(path)}
     previous = snapshot(dest)
     before, after = previous.digest(), incoming.digest()
-    require(before != after, "The saves are already identical.")
+    old_progress = previous.digest(for_comparison=True)
+    new_progress = incoming.digest(for_comparison=True)
+    require(old_progress != new_progress, "The saves are already identical.")
     expected = hashlib.sha256(json.dumps([action, str(local), str(dest), str(path.resolve()), before, after]).encode()).hexdigest()
     history = state(local)
     if token is None:
         common = history.get("copies", {}).get(str(other)) if action in ("send", "receive") else None
         return {"action": action, "path": str(path), "token": expected, "incoming": incoming.summary(),
-                "previous": previous.summary(), "conflict": bool(common and common not in (before, after))}
+                "previous": previous.summary(), "conflict": bool(common and common not in (old_progress, new_progress))}
     require(token == expected, "Saves changed after the preview. Review the cards again.")
 
     def recheck():
@@ -282,7 +291,7 @@ def transfer(action, path, token=None, destination=None):
     replace(dest, incoming, previous, "recomp" if dest == other else "local", recheck)
     if action in ("send", "receive"):
         history["folder"] = str(other)
-        history.setdefault("copies", {})[str(other)] = after
+        history.setdefault("copies", {})[str(other)] = new_progress
         try:
             with tempfile.NamedTemporaryFile("w", dir=local, delete=False, encoding="utf-8") as f:
                 json.dump(history, f)

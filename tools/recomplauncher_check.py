@@ -125,6 +125,20 @@ class Transfers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identical"):
             saves.transfer("receive", self.other)
 
+    def test_launch_creates_empty_second_card(self):
+        (self.local / "mc1/.ps2x-order").unlink()
+        (self.local / "mc1").rmdir()
+        preview = self.copy("send", self.other)
+        self.assertIn("Kill Phil: Part 2", preview["incoming"])
+        (self.other / "mc1").mkdir()
+        self.assertNotEqual(saves.snapshot(self.local).digest(), saves.snapshot(self.other).digest())
+        with self.assertRaisesRegex(ValueError, "identical"):
+            saves.transfer("receive", self.other)
+        (self.local / "mc0/new").write_bytes(b"new progress")
+        self.assertFalse(saves.transfer("send", self.other)["conflict"])
+        (self.other / "mc1/.ps2x-order").write_bytes(b"")
+        self.assertTrue(saves.transfer("send", self.other)["conflict"])
+
     def test_recover_to_managed(self):
         source = saves.snapshot(self.local).digest()
         old = saves.snapshot(self.other).digest()

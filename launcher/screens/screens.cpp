@@ -445,7 +445,10 @@ namespace screens
     {
         shell.sheet = sheet;
         if (sheet == Sheet::Saves)
+        {
             shell.backupsAsked = false; // the list again
+            shell.app->transferError.clear(); // a restore or another play session may have changed the cards
+        }
     }
 
     void openDialog(Dialog dialog) { shell.dialog = dialog; }
