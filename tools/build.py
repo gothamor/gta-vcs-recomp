@@ -35,9 +35,8 @@ ISO defaults to VCS_ISO, iso=... in build/vcs.ini or vcs.ini, or a '*Vice City S
 A successful game build writes build/build_info.json (source version, optimisation, disc) - the launcher compares it
 with the source to know whether the game needs building.
 Windows: builds with llvm-mingw (clang, lld, libc++ and the Windows headers), downloaded once into build/build-tools -
-nothing to install. VCS_TOOLCHAIN=msvc builds with Visual Studio 2022+ instead ("Desktop development with C++" and "C++
-Clang tools for Windows"; its environment is set up automatically).
-CMake 3.21+ and Ninja 1.10+: the first that runs on PATH or wherever installers put them (Visual Studio's, Kitware's,
+nothing to install. Set VCS_LLVM_MINGW to use a specific LLVM-MinGW folder.
+CMake 3.21+ and Ninja 1.10+: the first that runs on PATH or wherever installers put them (Kitware's,
 winget, scoop, Chocolatey, pip, CLion...), else downloaded once into build/build-tools (toolchain.build_tools);
 VCS_CMAKE / VCS_NINJA=<path> choose them.
 Linux: clang 19+ with lld and the development packages SDL3 needs (docs/LINUX.md); --check-deps
@@ -94,7 +93,7 @@ def main():
         if tc.IS_WINDOWS:
             sys.exit(0)
         game = tc.check_linux_deps(env)
-        launcher = tc.check_linux_deps(env, tc.LAUNCHER_LINUX_DEPS)
+        launcher = tc.check_linux_deps(env, tc.linux_launcher_deps())
         sys.exit(0 if game and launcher else 1)
     if a.install_deps:
         sys.exit(install_deps(env))
@@ -198,11 +197,11 @@ def install_deps(env):
     password prompt, so the launcher can do it without a terminal. Without a polkit agent (or pkexec) it fails with
     no_polkit and the command to run in a terminal; a refused prompt is elevation_denied."""
     if tc.IS_WINDOWS:
-        tc.fail("--install-deps is for Linux (Windows: tools/setup_vs.py install)", "unsupported")
+        tc.fail("--install-deps is for Linux and macOS", "unsupported")
     if tc.IS_MACOS:
         return install_clt()
     tc.stage("packages", "Installing the packages the build needs")
-    missing = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.LAUNCHER_LINUX_DEPS)
+    missing = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.linux_launcher_deps())
     if not missing:
         print("[deps] nothing to install: every build dependency is there")
         tc.event(result="ok", installed=[])
@@ -227,7 +226,7 @@ def install_deps(env):
                 terminal, "no_polkit")
     if code != 0:
         tc.fail("the package manager stopped with exit code %d (above)" % code, "install_failed")
-    still = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.LAUNCHER_LINUX_DEPS)
+    still = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.linux_launcher_deps())
     if still:
         tc.fail("still missing after the install: " + ", ".join(label for label, _ in still), "install_failed")
     print("[deps] installed: " + " ".join(packages))

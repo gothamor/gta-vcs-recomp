@@ -259,10 +259,8 @@ if(APPLE)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in" "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)
     set_target_properties(VCSLauncher PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
 endif()
-if(MSVC)
-    # one self-contained exe: the static C++ runtime, nothing to install
-    set_property(TARGET VCSLauncher PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    target_compile_options(VCSLauncher PRIVATE /W3 /utf-8)
+if(WIN32 AND NOT MINGW)
+    message(FATAL_ERROR "Use LLVM-MinGW on Windows (python tools/build.py --launcher)")
 elseif(MINGW)
     # llvm-mingw: the same - libc++, libunwind and winpthread linked in, only the system's UCRT left (tools/release.py
     # checks the imports); wWinMain needs -municode

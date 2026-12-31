@@ -24,8 +24,7 @@ set(PS2X_BUILD_STUDIO OFF CACHE BOOL "" FORCE)
 # which VCS never reaches (CMoviePlayer::Play is replaced), falls back to its stub without it.
 set(PS2X_ENABLE_FFMPEG OFF CACHE BOOL "" FORCE)
 
-# Linux (docs/LINUX.md) and Windows' llvm-mingw (DECISIONS.md 2026-11-03): clang 19+ only - the same compiler as
-# clang-cl, and PS2_GUEST_CC needs its preserve_none. Linked with lld (ThinLTO).
+# Linux (docs/LINUX.md) and Windows' llvm-mingw (DECISIONS.md 2026-11-03): clang 19+ only and PS2_GUEST_CC needs its preserve_none. Linked with lld (ThinLTO).
 # macOS (docs/MACOS.md): Apple's clang (AppleClang 17+ is LLVM 19) and Apple's linker (ld64; Xcode has no lld).
 if(APPLE)
     enable_language(OBJC OBJCXX) # the Metal backend (src/rhi/metal)
@@ -40,15 +39,17 @@ if(APPLE)
     if(NOT VCS_HAVE_PRESERVE_NONE)
         message(FATAL_ERROR "This clang has no preserve_none calling convention (PS2_GUEST_CC): update the Command Line Tools")
     endif()
-elseif(NOT MSVC)
+elseif(WIN32 AND NOT MINGW)
+    message(FATAL_ERROR "Use LLVM-MinGW on Windows (python tools/build.py)")
+else()
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19)
         message(FATAL_ERROR "The game needs clang 19 or newer (found ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
                             "python tools/build.py picks it up (docs/LINUX.md; Windows: llvm-mingw, downloaded)")
     endif()
     add_link_options(-fuse-ld=lld)
 endif()
-# llvm-mingw: mingw-w64's headers default to Windows 7, the Windows SDK's to Windows 10 - the same APIs as clang-cl's
-# build. Every program is linked -static: libc++, libunwind and winpthread inside, only the system's UCRT left.
+# llvm-mingw: mingw-w64's headers default to Windows 7. Target Windows 10.
+# Every program is linked -static: libc++, libunwind and winpthread inside, only the system's UCRT left.
 if(MINGW)
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
     add_link_options(-static)
@@ -138,9 +139,6 @@ if(VCS_HAVE_GENERATED)
         set_source_files_properties("${CMAKE_SOURCE_DIR}/src/vcs.rc" TARGET_DIRECTORY ps2EntryRunner
             PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/vcs.manifest;${CMAKE_SOURCE_DIR}/src/vcs.ico;${CMAKE_BINARY_DIR}/vcs_version/vcs_version.h"
                        INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/vcs_version")
-        if(MSVC)
-            target_link_options(ps2EntryRunner PRIVATE /MANIFEST:NO)  # lld in mingw mode makes none of its own
-        endif()
     endif()
     # Our own sources aren't generated code; keep them out of the unity batches.
     set_source_files_properties(${VCS_SOURCES} "${CMAKE_SOURCE_DIR}/src/main.cpp"
@@ -153,20 +151,8 @@ endif()
 # Debug symbols for the runtime and our code (not the 240 MB of generated code),
 # so the sampling profiler and debuggers can name host functions.
 option(VCS_RUNTIME_DEBUG_INFO "Emit CodeView debug info for runtime + launcher" ON)
-if(VCS_RUNTIME_DEBUG_INFO AND MSVC)
-    foreach(t ps2_runtime ps2_iop)
-        if(TARGET ${t})
-            target_compile_options(${t} PRIVATE /Z7)
-        endif()
-    endforeach()
-    if(VCS_HAVE_GENERATED)
-        set_source_files_properties(${VCS_SOURCES} "${CMAKE_SOURCE_DIR}/src/main.cpp"
-            TARGET_DIRECTORY ps2EntryRunner PROPERTIES COMPILE_OPTIONS "/Z7")
-        target_link_options(ps2EntryRunner PRIVATE /DEBUG)
-        target_link_libraries(ps2EntryRunner PRIVATE dbghelp)
-    endif()
-elseif(VCS_RUNTIME_DEBUG_INFO AND MINGW)
-    # llvm-mingw: CodeView in a PDB, as clang-cl's /Z7 /DEBUG - dbghelp (src/debug: crash handler, profiler) and
+if(VCS_RUNTIME_DEBUG_INFO AND MINGW)
+    # llvm-mingw: CodeView in a PDB, dbghelp (src/debug: crash handler, profiler) and
     # tools/minidbg.py read it the same way
     foreach(t ps2_runtime ps2_iop)
         if(TARGET ${t})
@@ -193,7 +179,7 @@ elseif(VCS_RUNTIME_DEBUG_INFO)
         target_link_options(ps2EntryRunner PRIVATE -rdynamic)
     endif()
 endif()
-# llvm-mingw: the profiler's __try / __except (src/debug/profiler.cpp) need the Microsoft extensions clang-cl has on
+# llvm-mingw: the profiler's __try / __except (src/debug/profiler.cpp) need Microsoft extensions
 # (here, after the debug info's COMPILE_OPTIONS above, which would replace them)
 if(MINGW AND VCS_HAVE_GENERATED)
     set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/debug/profiler.cpp" TARGET_DIRECTORY ps2EntryRunner APPEND PROPERTY

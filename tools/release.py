@@ -190,7 +190,7 @@ def self_test(stage):
     shutil.rmtree(os.path.join(stage, "build"), ignore_errors=True)
 
 
-# C++ runtimes Windows doesn't have: the launcher links them in (MSVC's static runtime, llvm-mingw's -static)
+# C++ runtimes Windows doesn't have: the launcher links them in (llvm-mingw's -static)
 FOREIGN_RUNTIME_DLLS = ("libc++", "libunwind", "libwinpthread", "libgcc", "libstdc++", "vcruntime", "msvcp", "concrt")
 
 

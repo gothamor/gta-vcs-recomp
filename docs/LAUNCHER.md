@@ -36,7 +36,8 @@ step loses players, and the README's *Problems* table is mostly those steps goin
 With `deps/` there, `toolchain.configure` points CMake at it (`FETCHCONTENT_SOURCE_DIR_<NAME>`,
 `FETCHCONTENT_FULLY_DISCONNECTED=ON`): the build needs neither git nor internet - except for
 the compiler: the first build downloads llvm-mingw (~190 MB, once; DECISIONS.md 2026-11-03). Nothing is left to
-install (with `VCS_TOOLCHAIN=msvc` Visual Studio's compiler, which the launcher installs).
+install. Existing LLVM-MinGW installations on PATH and in common package folders are checked by
+compiling and linking a small x64 program. Set `VCS_LLVM_MINGW` to select a folder.
 
 **No game code, ever**: `release.py` checks every file of the release before zipping - names (`*.iso`, `SLUS_*`...),
 folders (`generated/`, `build/`, the Ghidra project, memory cards), content (a MIPS ELF header, an ISO 9660 volume
@@ -169,9 +170,7 @@ What each step and sheet holds:
 - **Build tools**: the processor (doctor's `check_cpu`: which build this PC gets - AVX2, AVX or SSE4,
   `toolchain.cpu_level`; a CPU without SSE4.2 can't build: `cpu_unsupported`, a red card), and tools/doctor.py
   `check_compiler`: llvm-mingw there (`build/build-tools`, `VCS_LLVM_MINGW`) or downloaded by the first build - always
-  ok, `toolchain: "mingw"`, and the step's text says so. With `VCS_TOOLCHAIN=msvc`: vswhere, one `-requires` query per
-  component - `-path` ignores `-requires`; the clang-cl the build would take: scoop's LLVM, then Visual Studio's, then
-  PATH; `toolchain: "msvc"`; missing parts: *Install build tools* runs tools/setup_vs.py.
+  ok, `toolchain: "mingw"`, and the step's text says so. The Build step lists missing downloads.
 - **Game**: built and current, or the reasons not (doctor's `check_build`: no exe, generated/ stale, no / other
   `build_info.json`, source files newer than vcs.exe). Build type: Standard (ThinLTO) / Quick / Fastest (PGO), a
   segmented control; unset, the current build's type is kept.
@@ -346,7 +345,7 @@ VCSLauncher.exe (launcher/: main.cpp, screens/ ui/ render/ platform/ core/, mode
    └─ python\python.exe -I tools\<tool>.py ...  with VCS_PROGRESS=json
          doctor.py --json     the state: folder, memory, cpu, compiler, downloads, disc, build, "next"
          build.py --recompile-if-needed <iso> --progress json [--opt X]
-         setup_vs.py install, backup.py create|list|restore, report.py, update.py check|apply, rip_disc.py list|rip
+         backup.py create|list|restore, report.py, update.py check|apply, rip_disc.py list|rip
 ```
 
 Python is the release's `python\`, else a `python.exe` on PATH (not the Microsoft Store stub), else `py -3` - each
@@ -389,7 +388,7 @@ recompiler, the runtime headers it compiles in, the translate / sync scripts; `r
 | `python tools/build_dir.py [check PATH / set PATH / reset]` | where the game is built. PATH: a new or empty folder is used as it is, a build folder made before is used again, any other folder gets a `VCS-build` folder inside; refused inside the source folder (other than `build\`), on a file, at the top of a drive, where it can't be made or written (tried for real: the top of C: allows folders, not files). Kept in `.vcs-build-dir` (git-ignored; `VCS_BUILD_DIR` for one run); every tool follows it through `toolchain.BUILD`, CMake puts vcs.exe at its top (`VCS_GAME_DIR`), `vcs.ini` and `launcher.ini` come along on `set`. The old folder is left as it was. A tree set up from another source folder gets a fresh CMake cache (`toolchain.drop_foreign_cache`). generated/ stays in the source folder |
 | `python tools/build.py --recompile-if-needed [ISO] [--progress json]` | recompile only when stale, then build |
 | `python tools/build.py --launcher` | build the launcher (build/launcher, the exe in the root; no disc) |
-| `python tools/setup_vs.py status / install [--dry-run]` | Visual Studio Build Tools 2022 + clang: nothing there - Microsoft's bootstrapper (aka.ms, Authenticode-checked: valid and Microsoft's, or it isn't run) with the C++ workload, recommended parts and the clang components; a Visual Studio without clang / CMake - its installer's `modify --add` (the components only: the workload's ID differs between products); clang too old - `update`. Elevated via ShellExecuteEx `runas`; 1223 = declined, 3010 = restart needed |
+
 | `python tools/backup.py create / list / restore NAME [--force]` | the card zipped with a manifest of every entry's creation / modification time; restore backs up the current card first, recreates in creation order and puts the times back (SetFileTime); refused while vcs.exe runs |
 | `python tools/report.py [OUT]` | build logs, the newest four game logs (crash reports included), state files, doctor's JSON, Windows / CPU / GPU names; never the disc, generated code or the card |
 | `python tools/update.py check / apply [--zip F]` | GitHub's latest release vs RELEASE.json; apply replaces the release's files, removes the ones the new release dropped, keeps build/ and generated/ and anything added; files in use (the launcher, the running Python) are renamed `*.old` and removed next time, a file held open is tried again for a few seconds; a file it still can't write is skipped and named, `VERSION` / `RELEASE.json` stay the old ones and it fails with `update_incomplete` (the launcher offers the update again; issue 66); checks the `.sha256`; its result says `restart: true` when it put a new release in place (the launcher's Restart button) |
@@ -440,9 +439,6 @@ runs the real window and frame loop without showing it and prints the frames dra
   own file kept, the in-use Python files set aside and gone at the next run; a clone refuses (`git_checkout`); the
   GitHub check answers "no release published yet" (404) for now.
 - Backups on a copy of the card (VCS_DATA_DIR): create, a slot file deleted, restore - files and both times identical.
-- setup_vs.py: status; `install --dry-run` for no Visual Studio, missing clang, old clang (the commands it would run);
-  the bootstrapper downloaded and its signature accepted, a tampered copy refused. **Not run for real** (it installs
-  ~6 GB on the dev machine).
 - rip_disc.py from an image file: a byte-identical copy in 10 s; the LCS image refused after copying. **No DVD drive on
   the dev machine**: reading `\\.\E:` itself is untested.
 - 2026-10-31, from a player's report ("A tool could not run" at *Configuring the build*, a Python traceback): with
@@ -525,8 +521,6 @@ On the dev laptop (Mint 22.3, XFCE on X11, i7-6600U, HD 520, Mesa 25), the launc
   fallback stands in for *Copy the command*); xdg-foreign for the portal dialog's parent on Wayland; GNOME / KDE checked
   by hand.
 
-- A run on a PC with nothing installed (Windows Sandbox: no Python, no Git, no Visual Studio) - the real test of
-  setup_vs.py's install path.
 - Code signing: SmartScreen warns about an unknown publisher (README says *More info > Run anyway*). An open-source
   signing service (SignPath's OSS programme) would remove that.
 - The CI workflow is written, not run (it runs on the next push to GitHub); the first `v*` tag publishes the first

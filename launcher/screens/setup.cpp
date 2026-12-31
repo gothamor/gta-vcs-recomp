@@ -277,10 +277,7 @@ namespace screens
                 {
                     const char *label = launcher::os::kMac        ? "Install the Command Line Tools"
                                         : code == "missing_container" ? "Set up the container"
-                                        : !launcher::os::kWindows ? "Install packages"
-                                        : code == "no_clang"   ? "Add the Clang tools"
-                                        : code == "old_clang"  ? "Update Visual Studio"
-                                                               : "Install build tools";
+                                        : "Install packages";
                     if (footerButton(footer, label, ButtonStyle::Primary, theme::icon::kDownload, !app.busy() && code != "no_distrobox"))
                         app.startInstallTools();
                     if (code == "no_distrobox")
@@ -294,8 +291,6 @@ namespace screens
                         if (footerButton(footer, "Install in a terminal", ButtonStyle::Ghost, theme::icon::kCode, !app.busy(), false))
                             launcher::openTerminal(c["command"].str());
                     }
-                    else if (code != "no_clang" && code != "old_clang")
-                        ui::label(kFontBody, px(theme::kSmall), core::cutRight(footer, px(84)), theme::kFaint, "about 6 GB", ui::Align::Right);
                 }
                 else if (footerButton(footer, "Continue", ButtonStyle::Primary, theme::icon::kChevronRight, ready && !cpuUnsupported(app) && !cached))
                     shell.pinnedStep = -1;
@@ -305,12 +300,8 @@ namespace screens
             }
             float y = body.y;
             y = header({body.x, y, body.w, 0}, "STEP 3 OF 4", theme::kPink, "Build tools",
-                       launcher::os::kWindows && c["toolchain"].str() == "msvc"
-                           ? "The game is compiled on your PC with Microsoft's free C++ tools and clang. Nothing of the game "
-                             "is downloaded - only the compiler."
-                       : launcher::os::kWindows
-                           ? "The game is compiled on your PC with clang (llvm-mingw), which the first build downloads by "
-                             "itself. Nothing of the game is downloaded - only the compiler."
+                       launcher::os::kWindows
+                           ? "The game builds on your PC. The build reuses compatible tools and downloads only missing ones."
                        : launcher::os::kMac
                            ? "The game is compiled on your Mac with Apple's clang, from the free Command Line Tools. Nothing "
                              "of the game is downloaded - only the open-source libraries it builds with."
@@ -329,11 +320,7 @@ namespace screens
             if (cpuUnsupported(app) && !cached)
                 callout(body, y, theme::kRed, launcher::errorHelp("cpu_unsupported").title,
                         cpu["message"].str() + ". " + launcher::errorHelp("cpu_unsupported").fix);
-            if (needCompiler && launcher::os::kWindows)
-                callout(body, y, theme::kAmber, launcher::errorHelp(code).title,
-                        c["message"].str() + ". The launcher can run Microsoft's installer with the right options ticked; "
-                        "Windows asks for permission first, and the installer shows its own progress.");
-            else if (needCompiler && launcher::os::kMac)
+            if (needCompiler && launcher::os::kMac)
                 callout(body, y, theme::kAmber, launcher::errorHelp(code).title,
                         c["message"].str() + ". macOS opens Apple's installer for them (about 1 GB); when it has "
                         "finished, choose Check again.");
@@ -421,6 +408,9 @@ namespace screens
                               "if it stops, building again continues where it stopped.", theme::kText);
             y += px(14);
 
+            const auto downloads = app.doctor["downloads"]["tools"].str();
+            if (!downloads.empty())
+                note(body, y, "This build will download " + downloads + ".", theme::kAmber);
             heading(body, y, "Build type");
             static const char *opts[] = {"lto", "none", "pgo"};
             std::string opt = app.settings.opt;

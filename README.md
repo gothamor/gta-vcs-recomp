@@ -21,11 +21,9 @@ for the Linux build in detail.
      more room, say): *Choose another folder* on this step.
    - **Disc**: it looks for your `.iso` in Downloads, Desktop, Documents and its own folder; otherwise choose it (or
      drag it onto the window, or copy your disc from a DVD drive). It checks that it is the USA release.
-   - **Build tools**: the game is compiled on your PC with Microsoft's free C++ tools. If they are missing,
-     *Install build tools* runs Microsoft's installer with the right options (about 6 GB; Windows asks for permission).
-   - **Build**: recompiles the game from your disc and compiles it, with a progress bar - 20 to 60 minutes the first
-     time, a few minutes after an update. Nothing is downloaded during the build: the release brings Python and the
-     libraries.
+   - **Build tools** checks for LLVM-MinGW, CMake and Ninja. The first build downloads only missing tools
+     (up to about 245 MB) into the build folder. No administrator access is needed.
+   - **Build** compiles the game from your disc. Allow 20 to 60 minutes the first time.
    - **Play**.
 
 The launcher also backs up and restores your saves, makes a desktop shortcut, checks for a new release (only when you
@@ -83,12 +81,11 @@ The release zip contains the full source: the steps below work in it too, and in
 
 That's all: there's no compiler to install. The first build downloads [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
 (clang, lld, libc++ and the Windows headers in one package; ~190 MB once, into `build\build-tools`). CMake and Ninja
-are found wherever they are (Visual Studio's own, the CMake installer, winget, scoop, Chocolatey, pip, CLion...); when
+are found wherever they are (the CMake installer, winget, scoop, Chocolatey, pip, CLion...); when
 none is new enough (CMake 3.21, Ninja 1.10), the build downloads them too (~55 MB).
 
-With Visual Studio 2022 or newer installed (*Desktop development with C++* and *C++ Clang tools for Windows*),
-`set VCS_TOOLCHAIN=msvc` before building uses its clang-cl instead. The game is the same and runs as fast
-(docs/PERFORMANCE.md 29).
+Set `VCS_LLVM_MINGW` to the root of an existing x64 LLVM-MinGW installation to select it explicitly.
+Auto-detection checks PATH, Scoop, WinGet and common install folders.
 
 **Linux**
 - Python 3 and Git (most distributions have both), then let the build list the rest: in the source folder (step 2),
@@ -233,12 +230,10 @@ Vulkan on Linux -, sound and streaming run on the PC, and the movies are decoded
 | What you see | What to do |
 |---|---|
 | `llvm-mingw (clang 19 or newer) not found, and downloading it failed` | Check the internet connection and build again; or unpack an llvm-mingw (`ucrt-x86_64`) yourself and set `VCS_LLVM_MINGW` to its folder. |
-| `vswhere.exe not found` (with `VCS_TOOLCHAIN=msvc`) | Visual Studio isn't installed (`python tools/setup_vs.py install`), or build without it: unset `VCS_TOOLCHAIN`. |
-| CMake configure fails, mentioning `clang-cl` | Open the Visual Studio Installer, *Modify*, and tick **C++ Clang tools for Windows**. |
 | `no disc image` | Put the `.iso` in the repository folder, or give its path after `--recompile`. |
 | `unsupported executable build` or `SLUS_215.90 not found on disc` | The disc isn't the USA release (SLUS-21590). Other regions aren't supported. |
 | CMake configure fails while downloading | Check the internet connection and that `git --version` works in a new terminal. |
-| `CMake 3.21 or newer not found, and downloading it failed` | Check the internet connection, or install CMake yourself ([cmake.org](https://cmake.org/download), or Visual Studio Installer, *Modify*, **C++ CMake tools for Windows**). `VCS_CMAKE` / `VCS_NINJA` set to a full path choose a particular one. |
+| `CMake 3.21 or newer not found, and downloading it failed` | Check the internet connection, or install CMake yourself ([cmake.org](https://cmake.org/download)). `VCS_CMAKE` / `VCS_NINJA` set to a full path choose a particular one. |
 | A step fails within seconds, its log empty or ending in `exit code 0xC000001D (illegal instruction ...)` | The build was made for a newer processor than this PC's. Build again: the build follows the PC's processor (AVX2, AVX or SSE4; `python tools/doctor.py` shows which). Processors without SSE4.2 (before 2008) can't run the game. |
 | `vcs.exe` does nothing when started | It can't find the disc: put `iso=C:\path\to\your.iso` in `vcs.ini` next to `vcs.exe`. |
 | Linux: `clang 19 or newer not found` / `missing build dependencies` | Install what `python3 tools/build.py --check-deps` lists. |

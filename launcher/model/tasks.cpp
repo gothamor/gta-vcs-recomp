@@ -20,7 +20,7 @@ namespace launcher
         constexpr const char *kEventPrefix = "@vcs "; // tools/toolchain.py EVENT_PREFIX
         // what the launcher runs (tools/release.py's self-test makes sure a release has them)
         constexpr const char *kTools[] = {"doctor.py", "build.py", "toolchain.py", "recompile.py", "vcs_disc.py",
-                                          "setup_vs.py", "backup.py", "report.py", "update.py", "rip_disc.py"};
+                                          "backup.py", "report.py", "update.py", "rip_disc.py"};
         constexpr size_t kLogLines = 4000;
 
         std::string findOnPath(const char *name)
@@ -70,30 +70,14 @@ namespace launcher
         }
 
         const std::map<std::string, ErrorHelp> kErrors = {
-            {"no_vs", {"Visual Studio's C++ tools aren't installed",
-                       "The game is compiled on your PC. Use \"Install build tools\" on the Build tools step (a free "
-                       "download from Microsoft, about 6 GB)."}},
-            {"no_cpp_tools", {"Visual Studio has no C++ tools",
-                              "Use \"Install build tools\", or in the Visual Studio Installer choose Modify and tick "
-                              "\"Desktop development with C++\" and \"C++ Clang tools for Windows\"."}},
-            {"no_clang", {"The C++ Clang tools are missing",
-                          "Use \"Add the Clang tools\", or in the Visual Studio Installer choose Modify and tick "
-                          "\"C++ Clang tools for Windows\"."}},
-            {"old_clang", {"Visual Studio's clang is too old",
-                           "Update Visual Studio: open the Visual Studio Installer and choose Update."}},
-            {"no_cmake", {"CMake couldn't be found or downloaded",
-                          "The build downloads CMake when none is installed, and that failed: check the internet "
-                          "connection and build again, or install CMake (cmake.org) or Visual Studio's \"C++ CMake "
-                          "tools for Windows\" (Visual Studio Installer, Modify)."}},
-            {"vcvars_failed", {"Visual Studio's environment could not be set up",
-                               "Repair Visual Studio from the Visual Studio Installer (More > Repair)."}},
+            {"no_clang", {"LLVM-MinGW is unavailable", "Check the download or choose a working LLVM-MinGW folder with VCS_LLVM_MINGW."}},
+            {"no_cmake", {"CMake or Ninja is unavailable", "Check the connection or install CMake and Ninja and build again."}},
             {"no_disc", {"No disc image", "Choose your GTA: Vice City Stories (USA) .iso on the Disc step."}},
             {"disc_not_found", {"The disc image is gone", "It was moved or deleted: choose it again on the Disc step."}},
             {"wrong_disc", {"This is not the supported disc",
                             "Only GTA: Vice City Stories for the USA (SLUS-21590) works. Choose another image."}},
             {"download_failed", {"A download failed",
-                                 "The first build downloads libraries. Check the internet connection and try again "
-                                 "(a release with a deps folder needs none)."}},
+                                 "Check the internet connection and build again."}},
             {"configure_failed", {"Setting up the build failed", "Open the log for the details, or copy a report for help."}},
             {"disk_full", {"The drive is full", "Free some space (a build needs about 3 GB) and build again."}},
             {"path_too_long", {"A path is too long for Windows",
@@ -121,13 +105,6 @@ namespace launcher
             {"missing_dll", {"A program is missing a library",
                              "Install the latest Microsoft Visual C++ Redistributable (x64) from Microsoft, then build "
                              "again."}},
-            {"elevation_denied", {"The installer wasn't allowed to run",
-                                  "Installing the build tools needs administrator rights: accept the Windows prompt."}},
-            {"install_failed", {"The installer didn't finish",
-                                "Run it again, or install \"Build Tools for Visual Studio\" yourself from "
-                                "visualstudio.microsoft.com with \"Desktop development with C++\" and \"C++ Clang tools "
-                                "for Windows\"."}},
-            {"reboot_needed", {"Restart Windows to finish", "The installer needs a restart before the tools work."}},
             {"python_failed", {"A tool could not run", "Python stopped with an error: open the log."}},
             {"git_checkout", {"This is a git checkout", "Update it with git pull, then build again."}},
             {"build_dir_refused", {"That folder can't be used", "Choose another folder for the build."}},
@@ -671,8 +648,8 @@ namespace launcher
 
     void App::startInstallTools()
     {
-#ifdef _WIN32
-        runTool("tools", "Installing the build tools", {toolPath(root, "setup_vs.py"), "install"});
+#if defined(_WIN32)
+        refresh();
 #elif defined(__APPLE__)
         // Apple's Command Line Tools: build.py --install-deps runs xcode-select --install (macOS' own installer)
         runTool("tools", "Installing Apple's Command Line Tools", {toolPath(root, "build.py"), "--install-deps", "--progress", "json"});

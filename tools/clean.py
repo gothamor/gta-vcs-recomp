@@ -24,7 +24,7 @@ import toolchain as tc  # noqa: E402
 
 PROTECTED = [
     "release", "tools", "build-tools", "analyzer", "iop_tests", "elf", "vu1", "analysis",
-    "rig/saves", "regress/baseline", "scenes/reference", "pgo/vcs.profdata", "msvc_env.json",
+    "rig/saves", "regress/baseline", "scenes/reference", "pgo/vcs.profdata",
 ]
 
 

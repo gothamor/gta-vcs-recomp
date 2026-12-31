@@ -1,5 +1,5 @@
 // The launcher's state and what it runs. Everything long is a Python tool from tools/ (the same scripts people run by
-// hand): doctor.py for the checks, build.py for the build, setup_vs.py, backup.py, report.py, update.py, rip_disc.py.
+// hand): doctor.py for the checks, build.py for the build, backup.py, report.py, update.py, rip_disc.py.
 // They print `@vcs {...}` events (tools/toolchain.py) that become a Task's stages, progress, error and result.
 #pragma once
 

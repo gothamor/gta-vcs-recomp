@@ -1660,3 +1660,11 @@ the text alone would also match objectives. Translate the HUD's temporary copy s
 and save names still come from the game. Resolve one line at a time from the mapped disc. Each new disc
 language gets one stable settings ID, label and GXT filename in `vcs_subtitles.cpp`. Check font coverage and
 wrapping before enabling it. External packs and fonts for other scripts are separate work.
+
+## 2026-12-30 - One Windows compiler, reuse installed tools
+
+The user retired the Visual Studio build and installer. Windows always builds with x64 LLVM-MinGW.
+Prefer the selected or cached toolchain, then a compatible local one, then the pinned download.
+Releases carry the same libraries as before. On Linux the complete dependency manifest makes Git
+unnecessary and players already have the launcher, so skip its development packages. Keep the SDL
+backends required by the game to avoid silently building without input, audio or a display.

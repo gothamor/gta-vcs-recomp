@@ -7,7 +7,7 @@
 
 Checks: the folder (where the game is built: write access, synced / network folders, path length, free space), the
 memory, the processor (which build it gets: AVX2, AVX or SSE4 - toolchain.cpu_level), the compiler (Windows: llvm-mingw, or that the build
-downloads it - with VCS_TOOLCHAIN=msvc Visual Studio with the C++ tools and its clang-cl; Linux: build.py --check-deps), git
+downloads it, Linux: build.py --check-deps), git
 when the dependencies aren't bundled (deps/), the disc (tools/vcs_disc.py check), and the state of the build:
 whether generated/ is current (recompile.py's stamp) and whether build/vcs.exe matches the source (build/build_info.json,
 file times). "next" says what to do: disc, tools, build or play. Nothing here changes anything.
@@ -31,13 +31,6 @@ GB = 1 << 30
 NEED_FREE = 3 * GB
 NEED_TOOLCHAIN = GB  # llvm-mingw unpacked in build/build-tools: 0.74 GB (20261020), downloaded by the first build
 NEED_RAM = 8 * GB  # a unity batch of generated code takes up to ~2 GB to compile, several run at once
-
-VS_COMPONENTS = {
-    "cpp": "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-    "clang": "Microsoft.VisualStudio.Component.VC.Llvm.Clang",
-    "cmake": "Microsoft.VisualStudio.Component.VC.CMake.Project",
-}
-
 
 def existing(path):
     """`path`, or its nearest folder that exists (a build folder not made yet)."""
@@ -101,7 +94,7 @@ def check_folder():
         warnings += [w for w in place_warnings(build, "the build folder") if w["code"] != "long_path" or len(build) > 60]
     free = shutil.disk_usage(existing(build)).free
     built = os.path.isfile(tc.VCS_EXE)
-    need = NEED_FREE + (NEED_TOOLCHAIN if tc.IS_WINDOWS and tc.windows_toolchain() == "mingw" and
+    need = NEED_FREE + (NEED_TOOLCHAIN if tc.IS_WINDOWS and
                         not tc.llvm_mingw_bin(download=False) else 0)
     if free < (need // 4 if built else need):
         warnings.append({"code": "disk_space", "message": "%.1f GB free on the build folder's drive; a build needs "
@@ -152,40 +145,8 @@ def check_cpu():
     return {"name": name, "level": level, "ok": True, "code": "ok", "message": message}
 
 
-def vswhere():
-    return os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio",
-                        "Installer", "vswhere.exe")
-
-
-def _vswhere_json(*args):
-    try:
-        out = subprocess.run([vswhere(), "-products", "*", "-prerelease", "-format", "json", "-utf8"] + list(args),
-                             capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
-        return json.loads(out or "[]")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return []
-
-
-def vs_installs():
-    """Every Visual Studio / Build Tools install: [{path, name, version, components: {cpp, clang, cmake}}]. One query
-    per component (vswhere's -path ignores -requires)."""
-    if not os.path.isfile(vswhere()):
-        return []
-    having = {key: {os.path.normcase(i.get("installationPath", "")) for i in _vswhere_json("-requires", component)}
-              for key, component in VS_COMPONENTS.items()}
-    result = []
-    for inst in _vswhere_json():
-        path = inst.get("installationPath", "")
-        result.append({"path": path, "name": inst.get("displayName", ""), "version": inst.get("installationVersion", ""),
-                       "components": {key: os.path.normcase(path) in paths for key, paths in having.items()}})
-    return result
-
-
 def check_compiler():
-    """Windows: the Visual Studio the build would use and what it lacks (code: ok, no_vs, no_cpp_tools, no_clang,
-    old_clang; CMake / Ninja: found or downloaded by the build) - with VCS_TOOLCHAIN=mingw llvm-mingw instead (always
-    ok: the build downloads it when it isn't there yet). Linux: build.py --check-deps."""
-    if tc.IS_WINDOWS and tc.windows_toolchain() == "mingw":
+    if tc.IS_WINDOWS:
         return check_llvm_mingw()
     if tc.IS_MACOS:  # Apple's Command Line Tools: clang, ld64, make, git, python3
         missing = tc.macos_missing()
@@ -195,56 +156,24 @@ def check_compiler():
                     "message": "Apple clang %d (%s)" % (tc.clang_version(clang), tc.macos_developer_dir())}
         return {"ok": False, "code": "no_clt", "toolchain": "apple", "missing": [label for label, _ in missing],
                 "command": " ".join(tc.CLT_INSTALL), "message": missing[0][0] + " not installed"}
-    if not tc.IS_WINDOWS:
-        missing = tc.linux_missing(tc.build_env(), quiet=True)
-        if not missing:
-            return {"ok": True, "code": "ok", "message": "clang and every package the build needs"}
-        if tc.linux_read_only():
-            if tc.container_ready():
-                return {"ok": True, "code": "ok", "message": "clang and every package, in the container " + tc.CONTAINER}
-            found = bool(shutil.which("distrobox"))
-            return {"ok": False, "code": "missing_container" if found else "no_distrobox",
-                    "missing": [label for label, _ in missing], "packages": tc.container_packages(),
-                    "command": "/usr/bin/python3 -I %s --install-deps" % shlex.quote(tc.tool("build.py")),
-                    "message": "This system's own files are read-only, so the build tools go into a container" if found else
-                    "This system's own files are read-only and Distrobox isn't installed"}
-        packages = [p for _, p in missing]
-        return {"ok": False, "code": "missing_packages", "missing": [label for label, _ in missing],
-                "packages": packages, "command": " ".join(tc.linux_packages_command(missing)),
-                "llvm_repo": tc.apt_llvm_repo(missing) or "",
-                "message": "%d package%s missing: %s" % (len(missing), "" if len(missing) == 1 else "s",
-                                                          ", ".join(label for label, _ in missing))}
-    installs = vs_installs()
-    result = {"toolchain": "msvc", "installs": installs, "installer": os.path.join(os.path.dirname(vswhere()), "setup.exe")}
-    with_cpp = [i for i in installs if i["components"]["cpp"]]
-    if not installs:
-        return dict(result, ok=False, code="no_vs", message="Visual Studio or its Build Tools aren't installed")
-    if not with_cpp:
-        return dict(result, ok=False, code="no_cpp_tools", vs=installs[0],
-                    message="%s is installed without the C++ tools (\"Desktop development with C++\")" % installs[0]["name"])
-    # the newest with the C++ tools is the one toolchain.build_env picks (vswhere -latest -requires VC.Tools)
-    vs = sorted(with_cpp, key=lambda i: [int(x) for x in i["version"].split(".") if x.isdigit()])[-1]
-    result["vs"] = vs
-    # the clang-cl the build takes: scoop's LLVM when installed (toolchain.build_env puts it first), else Visual Studio's
-    # C++ Clang tools, else one on PATH
-    front, _ = tc._scoop_paths()
-    clang = (shutil.which("clang-cl", path=os.pathsep.join(front)) if front else None) or next(
-        (p for p in [os.path.join(vs["path"], "VC", "Tools", "Llvm", "x64", "bin", "clang-cl.exe")] if os.path.isfile(p)),
-        None) or shutil.which("clang-cl")
-    if not clang:
-        return dict(result, ok=False, code="no_clang", message="%s has no \"C++ Clang tools for Windows\"" % vs["name"])
-    version = tc.clang_version(clang)
-    result["clang"] = version
-    result["clang_path"] = clang
-    if version < tc.MIN_CLANG:
-        return dict(result, ok=False, code="old_clang", message="its clang-cl is version %d; %d or newer is needed: "
-                                                                "update Visual Studio" % (version, tc.MIN_CLANG))
-    # CMake / Ninja never stop a build: the build downloads them when none here is new enough (toolchain.build_tools)
-    tools = tc.build_tools(dict(os.environ), download=False)
-    result["cmake"], result["ninja"] = tools["cmake"] or "", tools["ninja"] or ""
-    missing = [title for title in ("CMake", "Ninja") if not tools[title.lower()]]
-    return dict(result, ok=True, code="ok", message="%s %s, clang-cl %d%s" % (
-        vs["name"], vs["version"], version, "; the build downloads " + " and ".join(missing) if missing else ""))
+    missing = tc.linux_missing(tc.build_env(), quiet=True)
+    if not missing:
+        return {"ok": True, "code": "ok", "message": "clang and every package the build needs"}
+    if tc.linux_read_only():
+        if tc.container_ready():
+            return {"ok": True, "code": "ok", "message": "clang and every package, in the container " + tc.CONTAINER}
+        found = bool(shutil.which("distrobox"))
+        return {"ok": False, "code": "missing_container" if found else "no_distrobox",
+                "missing": [label for label, _ in missing], "packages": tc.container_packages(),
+                "command": "/usr/bin/python3 -I %s --install-deps" % shlex.quote(tc.tool("build.py")),
+                "message": "This system's own files are read-only, so the build tools go into a container" if found else
+                "This system's own files are read-only and Distrobox isn't installed"}
+    packages = [p for _, p in missing]
+    return {"ok": False, "code": "missing_packages", "missing": [label for label, _ in missing],
+            "packages": packages, "command": " ".join(tc.linux_packages_command(missing)),
+            "llvm_repo": tc.apt_llvm_repo(missing) or "",
+            "message": "%d package%s missing: %s" % (len(missing), "" if len(missing) == 1 else "s",
+                                                      ", ".join(label for label, _ in missing))}
 
 
 def check_llvm_mingw():
@@ -266,7 +195,7 @@ def check_llvm_mingw():
 
 
 def check_downloads():
-    bundled = os.path.isdir(tc.DEPS_DIR)
+    bundled = tc.packaged_deps()
     git = shutil.which("git")
     ok = bundled or bool(git)
     return {"bundled": bundled, "git": git or "", "ok": ok,
@@ -365,6 +294,11 @@ def run(given_iso):
     report["cpu"] = check_cpu()
     report["compiler"] = check_compiler()
     report["downloads"] = check_downloads()
+    missing = report["compiler"].get("download")
+    if missing is None:
+        present = tc.build_tools(dict(os.environ), download=False)
+        missing = [name for name in ("CMake", "Ninja") if not present[name.lower()]]
+    report["downloads"]["tools"] = ", ".join(missing)
     report["disc"] = check_disc(given_iso)
     report["build"] = check_build(report["cpu"]["level"] or None)
     if not report["cpu"]["ok"]:
@@ -401,8 +335,7 @@ def show(report):
          else "; ".join(build["reasons"]))
     advice = {"cpu": "this processor can't run the game",
               "disc": "choose your disc: python tools/build.py --recompile \"path\\to\\your.iso\" (or the launcher)",
-              "tools": "install what's missing above" + (" (the launcher can install Visual Studio's Build Tools: "
-                                                         "python tools/setup_vs.py)" if tc.IS_WINDOWS and tc.windows_toolchain() == "msvc" else ""),
+              "tools": "install what's missing above",
               "build": "python tools/build.py --recompile-if-needed",
               "play": "start %s (or the launcher)" % tc.show(tc.VCS_EXE)}
     print("next: " + advice[report["next"]])

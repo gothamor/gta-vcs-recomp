@@ -1,12 +1,11 @@
 """Shared helpers for the build scripts (tools/build.py, recompile.py, run.py, ...). Standard library only.
 
-- Windows: builds with llvm-mingw's clang + Ninja (downloaded into build/build-tools; no Visual Studio). With
-  VCS_TOOLCHAIN=msvc: the newest Visual Studio with the C++ x64 toolset (vswhere), its vcvars64 environment (cached in
-  build/msvc_env.json) and clang-cl. Standalone CMake / Ninja / LLVM / JDK from scoop are preferred when installed.
+- Windows: LLVM-MinGW, CMake and Ninja, found locally or downloaded into build/build-tools.
 - Linux: the newest LLVM 19+ (Debian / Ubuntu's /usr/lib/llvm-<N>/bin, apt.llvm.org, or the distro's own clang on
   PATH) goes first on PATH, so clang, clang++, ld.lld and llvm-profdata are one version; CMake and Ninja from PATH.
   `check_linux_deps()` lists the packages the build needs (docs/LINUX.md).
 """
+import functools
 import glob
 import json
 import os
@@ -598,18 +597,6 @@ def _scoop_paths():
     return [p for p in paths if os.path.isdir(p)], jdk if os.path.isdir(jdk) else None
 
 
-def _vs_root():
-    vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio", "Installer",
-                           "vswhere.exe")
-    if not os.path.isfile(vswhere):
-        fail("vswhere.exe not found: install Visual Studio 2022 or newer with the C++ workload", "no_vs")
-    out = subprocess.run([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                          "-property", "installationPath"], capture_output=True, text=True).stdout.strip()
-    if not out:
-        fail("no Visual Studio with the C++ x64 toolset found", "no_cpp_tools")
-    return out.splitlines()[0]
-
-
 MIN_CLANG = 19  # PS2_GUEST_CC's preserve_none (ps2_guest_cc.h)
 
 
@@ -638,25 +625,13 @@ def _linux_llvm_bin(env):
 
 
 # Windows builds with llvm-mingw (github.com/mstorsjo/llvm-mingw), one zip with clang, lld, libc++,
-# compiler-rt, llvm-windres and mingw-w64's Windows headers and import libraries (D3D11, DirectWrite, dbghelp...) - no
-# Visual Studio (DECISIONS.md 2026-11-03). Pinned and SHA-256 checked (GitHub's asset digest), unpacked into
-# build/build-tools the first time a build needs it; VCS_LLVM_MINGW=<folder> takes another copy. The default since its
-# ThinLTO build is as fast as clang-cl's (PERFORMANCE.md 29); VCS_TOOLCHAIN=msvc keeps Visual Studio's for comparison.
+# compiler-rt, llvm-windres and the Windows headers. The fallback is pinned by SHA-256.
 LLVM_MINGW_DOWNLOADS = {
     "windows": ("https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-x86_64.zip",
                 "fd5462b7f5d93b2ff981fcd3f9c7e427e47f3203c64ea91c27bcc444eebd74cd", "llvm-mingw-20261020-ucrt-x86_64"),
 }
 
 
-WINDOWS_TOOLCHAIN_DEFAULT = "mingw"  # llvm-mingw; "msvc": Visual Studio's clang-cl (PERFORMANCE.md 29)
-
-
-def windows_toolchain():
-    """The Windows compiler: "mingw" (llvm-mingw) or "msvc" (Visual Studio's clang-cl); VCS_TOOLCHAIN chooses."""
-    value = (os.environ.get("VCS_TOOLCHAIN") or WINDOWS_TOOLCHAIN_DEFAULT).strip().lower()
-    if value not in ("mingw", "msvc"):
-        fail("VCS_TOOLCHAIN=%s: mingw (llvm-mingw, the default) or msvc (Visual Studio)" % value, "bad_toolchain")
-    return value
 
 
 def _clang_probe(path):
@@ -664,21 +639,51 @@ def _clang_probe(path):
     return (version,) if version else None
 
 
+@functools.lru_cache(maxsize=16)
+def _mingw_usable(folder):
+    """Avoid picking ordinary Clang or an incomplete cross-toolchain from PATH."""
+    if not all(os.path.isfile(os.path.join(folder, f)) for f in
+               ("clang.exe", "clang++.exe", "ld.lld.exe", "llvm-windres.exe")):
+        return False
+    clang = os.path.join(folder, "clang++.exe")
+    if clang_version(clang) < MIN_CLANG:
+        return False
+    # Check the actual target, headers and static runtime, including the import library.
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            return subprocess.run(
+                [clang, "-std=c++20", "-static", "-x", "c++", "-", "-ld3d11", "-o", os.path.join(scratch, "test.exe")],
+                input="#include <windows.h>\n#include <d3d11.h>\n#include <string>\n"
+                      "#if !defined(__MINGW64__) || !defined(__x86_64__) || !defined(_LIBCPP_VERSION)\n"
+                      "#error need x64 llvm-mingw\n#endif\nint main(){return std::string().size();}",
+                text=True, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def llvm_mingw_bin(download=True):
-    """The bin folder of llvm-mingw: VCS_LLVM_MINGW's (checked), else the one in build/build-tools, else (download=True)
-    downloaded there. None when there is none and download=False (doctor: nothing is fetched)."""
+    """An explicit override wins. Keep an existing build on its cached compiler when possible."""
     given = os.environ.get("VCS_LLVM_MINGW")
     if given:
-        clang = os.path.join(given, "bin", "clang.exe")
-        version = clang_version(clang) if os.path.isfile(clang) else 0
-        if version < MIN_CLANG:
-            fail("VCS_LLVM_MINGW=%s is not an llvm-mingw with clang %d or newer (%s)" % (
-                given, MIN_CLANG, "clang %d" % version if version else "no bin\\clang.exe that runs"), "no_clang")
-        return os.path.join(given, "bin")
-    url, sha256, folder = LLVM_MINGW_DOWNLOADS["windows"]
-    bin_dir = os.path.join(TOOLS_DIR, folder, "bin")
-    if (_clang_probe(os.path.join(bin_dir, "clang.exe")) or (0,)) >= (MIN_CLANG,):
-        return bin_dir
+        folder = os.path.abspath(os.path.join(given, "bin"))
+        if not _mingw_usable(folder):
+            fail("VCS_LLVM_MINGW=%s needs a working x64 LLVM-MinGW with clang %d+" % (given, MIN_CLANG), "no_clang")
+        return folder
+    cached = os.path.join(TOOLS_DIR, LLVM_MINGW_DOWNLOADS["windows"][2], "bin")
+    if (_clang_probe(os.path.join(cached, "clang.exe")) or (0,)) >= (MIN_CLANG,):
+        return cached
+    candidates = [d.strip('"') for d in os.get_exec_path()]
+    candidates.append(os.path.join(os.environ.get("SCOOP", os.path.expanduser("~/scoop")), "apps", "llvm-mingw", "current", "bin"))
+    for root in ("ProgramFiles", "LOCALAPPDATA"):
+        if os.environ.get(root):
+            candidates.extend(_newest(os.path.join(os.environ[root], "llvm-mingw*", "bin")))
+    if os.environ.get("LOCALAPPDATA"):
+        candidates.extend(_newest(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WinGet", "Packages",
+                                               "*llvm-mingw*", "*", "bin")))
+    for folder in dict.fromkeys(candidates):
+        if os.path.isabs(folder) and _mingw_usable(folder):
+            return folder
     if not download:
         return None
     clang = _download_tool("llvm-mingw", LLVM_MINGW_DOWNLOADS, _clang_probe, (MIN_CLANG,), ["clang"],
@@ -699,51 +704,10 @@ def build_env():
         if llvm:
             env["PATH"] = os.pathsep.join([llvm, env.get("PATH", "")])
         return env
-    if windows_toolchain() == "mingw":
-        # first on PATH, as Linux's LLVM: clang, ld.lld, llvm-profdata, llvm-windres are one version
-        front, jdk = _scoop_paths()
-        env["PATH"] = os.pathsep.join([llvm_mingw_bin()] + front + [env.get("PATH", "")])
-        if jdk:
-            env["JAVA_HOME"] = jdk
-        return env
-    cache = os.path.join(BUILD, "msvc_env.json")
-    vs = _vs_root()
-    loaded = None
-    if os.path.isfile(cache):
-        try:
-            with open(cache, encoding="utf-8") as f:
-                data = json.load(f)
-            if data.get("vs") == vs:
-                loaded = data["env"]
-        except (OSError, ValueError, KeyError):
-            loaded = None
-    if loaded is None:
-        vcvars = os.path.join(vs, "VC", "Auxiliary", "Build", "vcvars64.bat")
-        # one string: CreateProcess passes it to cmd as written (cmd's own quoting rules, no list escaping)
-        result = subprocess.run(f'cmd /s /c ""{vcvars}" >nul 2>nul && set"', capture_output=True, text=True)
-        if result.returncode != 0:
-            fail("vcvars64.bat failed", "vcvars_failed")
-        loaded = {}
-        for line in result.stdout.splitlines():
-            key, sep, value = line.partition("=")
-            if sep and key:
-                loaded[key] = value
-        os.makedirs(BUILD, exist_ok=True)
-        with open(cache, "w", encoding="utf-8") as f:
-            json.dump({"vs": vs, "env": loaded}, f)
-        print(f"[toolchain] Visual Studio: {vs}")
-    env = {k.upper(): v for k, v in loaded.items()}
     front, jdk = _scoop_paths()
-    back = [os.path.join(vs, "Common7", "IDE", "CommonExtensions", "Microsoft", "CMake", p) for p in ("CMake\\bin", "Ninja")]
-    env["PATH"] = os.pathsep.join(front + [env.get("PATH", "")] + [p for p in back if os.path.isdir(p)])
+    env["PATH"] = os.pathsep.join([llvm_mingw_bin()] + front + [env.get("PATH", "")])
     if jdk:
         env["JAVA_HOME"] = jdk
-    clang = _which("clang-cl", env)
-    if not clang:
-        fail('clang-cl not found: in the Visual Studio Installer, Modify, tick "C++ Clang tools for Windows"', "no_clang")
-    if clang_version(clang) < MIN_CLANG:
-        fail("clang-cl %d or newer needed (found %d at %s): update Visual Studio (Visual Studio Installer, Update)"
-             % (MIN_CLANG, clang_version(clang), clang), "old_clang")
     return env
 
 
@@ -754,8 +718,7 @@ def _which(name, env):
 def resolve(cmd, env):
     """`cmd` with a bare program name replaced by its full path: cmake is build_tools' choice, anything else is looked
     up on `env`'s PATH. On Windows a child's program is looked up on the PATH of this process, not the one passed as
-    env= (CreateProcess): a cmake that only build_env's Visual Studio folders hold (Build Tools without a standalone
-    CMake) was found by the checks and then failed to start with FileNotFoundError."""
+    env= (CreateProcess)."""
     if env is None or os.path.dirname(cmd[0]):
         return cmd
     if cmd[0] == "cmake":
@@ -769,7 +732,7 @@ def _is_cmake(cmd):
 
 
 # ---- CMake and Ninja --------------------------------------------------------------------------------------------
-# Players have CMake from anywhere - Visual Studio (each version bundles its own; VS 2019's 3.20 is too old), Kitware's
+# Players have CMake from the Kitware
 # installer (with or without "add to PATH"), winget, scoop, Chocolatey, pip, CLion, Qt, the Android SDK, MSYS2, a
 # distribution's package - or not at all. build_tools() takes the first CMake >= MIN_CMAKE and Ninja >= MIN_NINJA that
 # run, from env's PATH first and then from the places those leave them, and downloads the projects' own builds (pinned,
@@ -870,25 +833,6 @@ def _newest(pattern):
     return sorted(glob.glob(pattern), key=_numbers, reverse=True)
 
 
-def _visual_studios():
-    """Every Visual Studio / Build Tools folder: vswhere's (any product, prereleases, custom places) and the default
-    places (when the installer's vswhere is gone)."""
-    found = []
-    vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio",
-                           "Installer", "vswhere.exe")
-    if os.path.isfile(vswhere):
-        try:
-            out = subprocess.run([vswhere, "-all", "-products", "*", "-prerelease", "-property", "installationPath"],
-                                 capture_output=True, text=True, timeout=60).stdout
-            found += [line.strip() for line in out.splitlines() if line.strip()]
-        except (OSError, subprocess.SubprocessError):
-            pass
-    for var in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
-        if os.environ.get(var):
-            found += _newest(os.path.join(os.environ[var], "Microsoft Visual Studio", "*", "*"))
-    return found
-
-
 def _tool_dirs(env):
     """Where CMake and Ninja may be, in order: env's PATH (what the player chose comes first), then the places
     installers leave them without (always) adding them to PATH, pip's, and last build_tools' own downloads."""
@@ -896,9 +840,6 @@ def _tool_dirs(env):
     local, roaming = os.environ.get("LOCALAPPDATA", ""), os.environ.get("APPDATA", "")
     dirs = [p.strip().strip('"') for p in env.get("PATH", "").split(os.pathsep)]
     if IS_WINDOWS:
-        for vs in _visual_studios():
-            bundled = os.path.join(vs, "Common7", "IDE", "CommonExtensions", "Microsoft", "CMake")
-            dirs += [os.path.join(bundled, "CMake", "bin"), os.path.join(bundled, "Ninja")]
         clions = []
         for var in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
             if os.environ.get(var):
@@ -1149,7 +1090,7 @@ def build_tools(env, download=True):
 
 
 def stale_tools(build_dir):
-    """True when the CMake or Ninja a build tree was set up with is gone (uninstalled, Visual Studio moved, another
+    """True when the CMake or Ninja a build tree was set up with is gone (uninstalled, another
     build folder): it can neither build nor set itself up again, so it is configured afresh with today's."""
     try:
         with open(os.path.join(build_dir, "CMakeCache.txt"), encoding="utf-8", errors="replace") as f:
@@ -1280,23 +1221,20 @@ KEPT_ON_RESET = ("PS2X_LTO", "PS2X_PGO")  # the build's optimisation (build.py -
 
 
 def drop_other_compiler(build_dir, env):
-    """Windows: a build tree set up with the other compiler (VCS_TOOLCHAIN switched, or a newer llvm-mingw pinned) -
+    """Windows: a different LLVM-MinGW install or an old compiler cache.
     CMake can't change the compiler of a tree, so its cache goes and the tree is set up again (a full rebuild).
     Returns the optimisation the tree had ({"PS2X_LTO": ..., "PS2X_PGO": ...}) for the new set-up, None when the tree
     is kept."""
     cached = cached_value(build_dir, "CMAKE_CXX_COMPILER") if IS_WINDOWS else None
     if not cached:
         return None
-    if windows_toolchain() == "msvc":
-        same = os.path.splitext(os.path.basename(cached))[0].lower() == "clang-cl"
-    else:
-        want = _which("clang++", env)
-        same = bool(want) and os.path.normcase(os.path.abspath(cached)) == os.path.normcase(os.path.abspath(want))
+    want = _which("clang++", env)
+    same = bool(want) and os.path.normcase(os.path.abspath(cached)) == os.path.normcase(os.path.abspath(want))
     if same:
         return None
     kept = {k: cached_value(build_dir, k) for k in KEPT_ON_RESET}
     print("[build] %s was set up with another compiler (%s): setting it up again for %s - everything is rebuilt"
-          % (show(build_dir), cached, "Visual Studio's clang-cl" if windows_toolchain() == "msvc" else "llvm-mingw"))
+          % (show(build_dir), cached, "llvm-mingw"))
     os.remove(os.path.join(build_dir, "CMakeCache.txt"))
     shutil.rmtree(os.path.join(build_dir, "CMakeFiles"), ignore_errors=True)
     return {k: v for k, v in kept.items() if v is not None}
@@ -1350,17 +1288,13 @@ def configure_failure(log):
     if any(w in text for w in ("failed to clone", "could not resolve host", "unable to access", "download failed",
                                "couldn't connect", "timed out", "could not find git", "git_executable")):
         return "download_failed"
-    if "clang-cl" in text:
-        return "no_clang"
     return "configure_failed"
 
 
 def compiler_defines(env):
-    """-DCMAKE_C(XX)_COMPILER for a fresh build tree: clang-cl on Windows, clang 19+ elsewhere (build_env put it first
+    """-DCMAKE_C(XX)_COMPILER for a fresh build tree: clang 19+ on Windows and Linux (build_env put it first
     on PATH); and build_tools' Ninja (CMAKE_MAKE_PROGRAM: by name it would be looked up on PATH)."""
     ninja = ["-DCMAKE_MAKE_PROGRAM=" + build_tools(env)["ninja"].replace(os.sep, "/")]
-    if IS_WINDOWS and windows_toolchain() == "msvc":
-        return ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"] + ninja
     if IS_WINDOWS:  # llvm-mingw, by full path (build_env put its bin first on PATH)
         tools = {name: _which(name, env) for name in ("clang", "clang++", "llvm-windres")}
         if not all(tools.values()):
@@ -1518,6 +1452,22 @@ LAUNCHER_LINUX_DEPS = [
 PACKAGE_MANAGERS = ("apt", "dnf", "pacman")  # by _linux_family()
 
 
+def packaged_deps():
+    """Release builds use the pinned sources locally, without a git checkout."""
+    if not os.path.isfile(os.path.join(DEPS_DIR, "manifest.json")):
+        return False
+    import deps
+    return not deps.check(DEPS_DIR)
+
+
+def linux_game_deps():
+    return [dep for dep in LINUX_DEPS if dep[1] != "git" or not packaged_deps()]
+
+
+def linux_launcher_deps():
+    return [] if os.path.isfile(os.path.join(ROOT, "RELEASE.json")) else LAUNCHER_LINUX_DEPS
+
+
 def linux_missing(env, deps=None, quiet=False):
     """The missing Linux build dependencies: a list of (label, packages for this distro). deps: LINUX_DEPS (the game,
     the default) or LAUNCHER_LINUX_DEPS. CMake / Ninja / LLVM are checked with the game's list only."""
@@ -1525,7 +1475,7 @@ def linux_missing(env, deps=None, quiet=False):
         return macos_missing() if deps is None else []
     family = _linux_family()
     missing = []
-    for label, check, packages in (LINUX_DEPS if deps is None else deps):
+    for label, check, packages in (linux_game_deps() if deps is None else deps):
         if check.startswith("pc:"):
             mods = check[3:].split()
             ok = bool(_which("pkg-config", env)) and subprocess.run(["pkg-config", "--exists"] + mods, env=env).returncode == 0
@@ -1609,7 +1559,7 @@ def linux_packages_command(missing, elevate="sudo"):
 
 def launcher_compiler_defines(env):
     """The launcher's compiler: clang when there is one (any version: the launcher needs C++20, not the game's clang
-    19), else the system's default (GCC); Windows: clang-cl as the game. A release's launcher is built on an old
+    19), else the system's default (GCC); Windows: LLVM-MinGW as for the game. A release's launcher is built on an old
     distribution on purpose (glibc), where only an older clang or GCC exists."""
     if IS_WINDOWS or IS_MACOS:
         return compiler_defines(env)
@@ -1647,7 +1597,7 @@ def linux_read_only():
 def container_packages():
     """Fedora's packages for the game and the launcher; Mesa's drivers: a PGO build plays the game in there."""
     names = "python3 cmake ninja-build clang lld llvm mesa-vulkan-drivers " + " ".join(
-        packages[1] for _, _, packages in LINUX_DEPS + LAUNCHER_LINUX_DEPS)
+        packages[1] for _, _, packages in linux_game_deps() + linux_launcher_deps())
     return sorted(set(names.split()))
 
 
