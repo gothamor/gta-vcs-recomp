@@ -146,7 +146,7 @@ python tools/deps.py list|fetch|check        # the libraries CMake downloads (SD
 python tools/recompile.py --compare DIR      # recompile and require generated/ee byte for byte DIR (a change to the
                                              # recompiler that must not change its output; a copy of generated/ee first)
 python tools/backup.py create|list|restore   # memory card backups (VCS_DATA_DIR honoured: test on copies)
-python tools/setup_vs.py status|install [--dry-run]   # Visual Studio Build Tools (+ clang) from Microsoft, elevated
+python tools/recomplauncher_check.py        # isolated card transfers, setup profile and download consent, no disc
 python tools/hlsl_dxbc.py ... [--check-fxc FXC]       # HLSL -> DXBC through Windows' d3dcompiler_47.dll (no Windows SDK)
 python tools/update.py check|apply [--zip F]  # a release folder to the newest GitHub release (not a clone)
 python tools/rip_disc.py list|rip E: OUT.iso  # a PS2 disc in a DVD drive to an .iso; report.py zips logs for bug reports
@@ -213,12 +213,9 @@ player's card; `rig.default_save`).
   which one it is. `pgo` / `lto` relink slower and are for measuring and releases. A PGO profile from older code still
   builds; retrain (`--opt pgo --train`, ~30 min) after large changes. Never edit sources while a build or the PGO
   pipeline is compiling them.
-- Windows compiler (DECISIONS.md 2026-11-03): llvm-mingw, the default (`toolchain.WINDOWS_TOOLCHAIN_DEFAULT`): clang +
-  lld + libc++, the GNU driver like Linux; pinned in `toolchain.LLVM_MINGW_DOWNLOADS`, downloaded into
-  `build/build-tools`; no Visual Studio, no Windows SDK. `VCS_TOOLCHAIN=msvc` builds with Visual Studio's clang-cl, kept
-  for comparison. Shaders come from `tools/hlsl_dxbc.py` either way (no fxc). Switching compilers sets the tree up from
-  scratch (`toolchain.drop_other_compiler`); compare the two in their own folders (`VCS_BUILD_DIR=build/msvc`). Code
-  that differs: `__MINGW32__` / CMake's `MINGW`; `_MSC_VER` means clang-cl only. libc++ on Windows has a slow
+- Windows builds use LLVM-MinGW (clang + lld + libc++). `VCS_LLVM_MINGW` selects a toolchain folder.
+  Without it the build checks its cache and compatible installations before downloading the pinned version
+  into `build/build-tools`. Shaders come from `tools/hlsl_dxbc.py`. libc++ on Windows has a slow
   `steady_clock::now`, timed waits that spin their last millisecond and a CRITICAL_SECTION `recursive_mutex`: hot code
   uses `ps2x::hostNow` / `waitUntil` / `waitFor` / `RecursiveMutex` (`runtime/ps2_host_std.h`, PERFORMANCE.md 29).
 - A successful build writes `iso=<disc>` into the `vcs.ini` next to `vcs.exe` when that file has none, so the exe

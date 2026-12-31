@@ -31,7 +31,7 @@ the movies have their own decoder, `src/video/mpeg2.cpp`; with them went Fedora'
 build (FetchContent), so no Vulkan SDK is needed.
 
 - **The compiler is clang only** (`tools/toolchain.py` takes the newest LLVM 19+ from `/usr/lib/llvm-<N>/bin` or
-  PATH). It is the same compiler as on Windows (llvm-mingw's clang, or clang-cl), so the generated code and its numerics are the same; and
+  PATH). It is the same compiler as on Windows (llvm-mingw's clang), so the generated code and its numerics are the same; and
   `PS2_GUEST_CC` needs its `preserve_none`. GCC is not supported.
 - **The flags match clang-cl's** (`ps2xRuntime/cmake/ReleaseMode.cmake`): `-march=x86-64-v3` (= `/arch:AVX2`; for an
   older CPU `-march=sandybridge` = `/arch:AVX`, or x86-64-v2 - `PS2X_CPU`, picked from `/proc/cpuinfo`),

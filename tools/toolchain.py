@@ -655,8 +655,6 @@ LLVM_MINGW_DOWNLOADS = {
 }
 
 
-
-
 def _clang_probe(path):
     version = clang_version(path)
     return (version,) if version else None
@@ -694,7 +692,7 @@ def llvm_mingw_bin(download=True):
             fail("VCS_LLVM_MINGW=%s needs a working x64 LLVM-MinGW with clang %d+" % (given, MIN_CLANG), "no_clang")
         return folder
     cached = os.path.join(TOOLS_DIR, LLVM_MINGW_DOWNLOADS["windows"][2], "bin")
-    if (_clang_probe(os.path.join(cached, "clang.exe")) or (0,)) >= (MIN_CLANG,):
+    if _mingw_usable(cached):
         return cached
     candidates = [d.strip('"') for d in os.get_exec_path()]
     candidates.append(os.path.join(os.environ.get("SCOOP", os.path.expanduser("~/scoop")), "apps", "llvm-mingw", "current", "bin"))
@@ -755,10 +753,10 @@ def _is_cmake(cmd):
 
 
 # ---- CMake and Ninja --------------------------------------------------------------------------------------------
-# Players have CMake from the Kitware
-# installer (with or without "add to PATH"), winget, scoop, Chocolatey, pip, CLion, Qt, the Android SDK, MSYS2, a
-# distribution's package - or not at all. build_tools() takes the first CMake >= MIN_CMAKE and Ninja >= MIN_NINJA that
-# run, from env's PATH first and then from the places those leave them, and downloads the projects' own builds (pinned,
+# Players have CMake from the Kitware installer (with or without "add to PATH"), winget, scoop, Chocolatey,
+# pip, CLion, Qt, the Android SDK, MSYS2, a distribution's package - or not at all. build_tools() takes the first
+# CMake >= MIN_CMAKE and Ninja >= MIN_NINJA that run, from env's PATH first and then from the places those
+# leave them, and downloads the projects' own builds (pinned,
 # SHA-256 checked) into build/build-tools when none will do. The build runs them by full path (resolve,
 # compiler_defines' CMAKE_MAKE_PROGRAM), never by name. VCS_CMAKE / VCS_NINJA choose them by hand.
 MIN_CMAKE = (3, 21)  # cmake_minimum_required in CMakeLists.txt and launcher/

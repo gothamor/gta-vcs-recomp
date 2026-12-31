@@ -69,7 +69,7 @@ def main():
     ap.add_argument("--quick", action="store_true", help="same as --opt none: fast rebuilds, slower game")
     ap.add_argument("--train", action="store_true", help="with --opt pgo: train a new profile first")
     ap.add_argument("--allow-tool-downloads", action="store_true", help="Easy Setup may fetch missing build tools")
-    ap.add_argument("--check-deps", action="store_true", help="Linux: check the build dependencies and stop")
+    ap.add_argument("--check-deps", action="store_true", help="check the build dependencies without downloading anything")
     ap.add_argument("--install-deps", action="store_true",
                     help="Linux: install the missing packages (pkexec: the desktop's password prompt) and stop")
     ap.add_argument("--recompile-if-needed", nargs="?", const="", metavar="ISO",
@@ -97,10 +97,13 @@ def main():
         if already_prepared(a.recompile_if_needed):
             print("progress 1 Already built")
             return
+    if a.check_deps and tc.IS_WINDOWS:
+        import doctor
+        status = doctor.check_llvm_mingw()
+        print(status["message"])
+        sys.exit(1 if status["download"] else 0)
     env = tc.build_env()
     if a.check_deps:
-        if tc.IS_WINDOWS:
-            sys.exit(0)
         game = tc.check_linux_deps(env)
         launcher = tc.check_linux_deps(env, tc.linux_launcher_deps())
         sys.exit(0 if game and launcher else 1)
@@ -325,7 +328,12 @@ def build_in_container(args):
     """This build.py with the same arguments in the build container; its output and events pass through. The pipe is how
     the container notices that this end was stopped (the launcher's Cancel): stop_with_the_host."""
     print("[build] building in the container " + tc.CONTAINER, flush=True)
-    cmd = tc.container_command("env", "VCS_CONTAINER_BUILD=1", "python3", "-u", "-I", tc.tool("build.py"), *args)
+    # Do not depend on which host variables Distrobox imports.
+    profile = ["RECOMPLAUNCHER=1"] if tc.MANAGED else []
+    for name in ("VCS_DATA_DIR", "VCS_BUILD_DIR", "VCS_INSTALL_DIR"):
+        if os.environ.get(name):
+            profile.append(name + "=" + os.environ[name])
+    cmd = tc.container_command("env", "VCS_CONTAINER_BUILD=1", *profile, "python3", "-u", "-I", tc.tool("build.py"), *args)
     process = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
         process.stdin.write(b"go\n")

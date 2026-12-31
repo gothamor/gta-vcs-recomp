@@ -3,8 +3,8 @@
 ## Phase 0 - setup (done)
 - Repo, GPL-3.0, `.gitignore` blocking game files; `tools/vcs_disc.py`
 - PS2Recomp vendored (changes in `docs/PS2RECOMP_PATCHES.md`)
-- Toolchain: Windows llvm-mingw 20261020 (clang 23.1.4, libc++, UCRT; downloaded by the build - no Visual Studio since
-  2026-11-03; `VCS_TOOLCHAIN=msvc`: clang-cl 23 + MSVC 14.29 STL), CMake, Ninja, Ghidra 12.1.4 + EE ext, JDK 21. Same
+- Windows builds use LLVM-MinGW (installed or downloaded), CMake and Ninja. Analysis uses Ghidra 12.1.4
+  with the EE extension and JDK 21. The pinned LLVM-MinGW 20261020 gave the same
   pictures and exactness as clang-cl, ThinLTO game thread level (PERFORMANCE.md 29, DECISIONS.md 2026-11-03)
 
 ## Phase 1 - analysis (done)
@@ -1028,7 +1028,7 @@ The user's request: a launcher in releases that finds the game, builds and launc
 Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; DECISIONS.md 2026-10-30 the choices.
 - [x] Tools: `@vcs {json}` events with failure codes (toolchain), `build.py --recompile-if-needed / --progress json /
       --launcher`, `generated/recompile_stamp.json` + `recompile.py --check`, `build/build_info.json`, `doctor.py`,
-      `vcs_disc.py check`, `setup_vs.py`, `backup.py`, `report.py`, `rip_disc.py`, `deps.py`, `release.py`,
+      `vcs_disc.py check`, `backup.py`, `report.py`, `rip_disc.py`, `deps.py`, `release.py`,
       `update.py`; `find_iso` reads `build/vcs.ini` too (vcs.exe's); vcs.exe's exit codes per failure
       (`src/disc/vcs_disc_id.h`, shared with the launcher).
 - [x] `launcher/`: VCSLauncher.exe (SDL3 + Dear ImGui, static, 4 MB): the four steps, the next-step button, tasks with
@@ -1039,8 +1039,8 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       CMake change), CI workflow `.github/workflows/launcher.yml` (written, not run yet).
 - [x] Checked: from the release zip in an empty folder, the hidden launcher built the game from scratch (bundled Python,
       no downloads) in 8 min 42 s, and `--play` started it (the intro movie, 0 dropped); update 0.1.0 -> 0.1.1 in place; backups round-trip on a card copy;
-      setup_vs.py dry runs and the Microsoft-signature check; a disc copy from an image file.
-- [ ] A PC with nothing installed (Windows Sandbox): setup_vs.py's real install. A real DVD drive. CI's first run and
+      a disc copy from an image file.
+- [ ] A real DVD drive. CI's first run and
       the first tagged release. Code signing.
 - [x] **The launcher draws itself** (2026-11-01, the user's request; DECISIONS.md, docs/LAUNCHER.md): SDL3 + Dear ImGui
       replaced by its own Win32 window with custom chrome, a D3D11 renderer (one instanced draw of SDF primitives),
@@ -1240,7 +1240,6 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
 | `PS2X_GS=cpu\|hw\|gpu\|null` | GS renderer (vcs.exe: default hw, set by src/main.cpp; the runtime's own default cpu) |
 | `PS2X_HW_SCALE=n`, `PS2X_HW_DEBUG=1` | hardware renderer scale / stats |
 | `VCS_CPU=AVX2\|AVX\|SSE4` | build tools: the CPU the build is for (default: this PC's, `toolchain.cpu_level`); an older one's build runs here (tests) |
-| `VCS_TOOLCHAIN=mingw\|msvc` | build tools, Windows: llvm-mingw (default; no Visual Studio) or Visual Studio's clang-cl; switching sets the build tree up again (everything rebuilt) |
 | `VCS_LLVM_MINGW=<folder>` | build tools, Windows: an llvm-mingw to use instead of the one in `build/build-tools` (clang 19+) |
 | `-DVCS_DXBC_CHECK_FXC=<fxc.exe>` | CMake: every D3D11 shader from `tools/hlsl_dxbc.py` also compiled by that fxc, the build failing on any byte that differs |
 | `VCS_FPS_LOG=1` | VBlanks and flips per second (was `VCS_FPS=1`; `VCS_FPS` is the frame rate cap) |
