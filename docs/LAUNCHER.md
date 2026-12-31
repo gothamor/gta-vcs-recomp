@@ -14,7 +14,7 @@ DECISIONS.md 2026-10-30 "A launcher for releases", 2026-11-01 "The launcher draw
 
 ## Why
 
-The manual install (README) is: Python with *Add to PATH*, Git (Visual Studio with two specific options until 2026-11-03), clone, copy
+The manual install (README) is: Python with *Add to PATH*, Git, clone, copy
 the `.iso` in under the right name, a terminal, `python tools/build.py --recompile`, then find `build\vcs.exe`. Each
 step loses players, and the README's *Problems* table is mostly those steps going wrong. Distribution is source-only
 (DECISIONS.md 2026-10-21): the player's PC compiles the game, so the launcher is also a build front end.
@@ -547,3 +547,23 @@ Apple Command Line Tools must already be present. The game reads the ISO during 
 `build/vcs-ready` is published only after a successful build. The doctor checks release, CPU,
 generated inputs and source dates before skipping work. For a test installation use the profile
 environment for both invocations and run the unpacked AppImage through AppRun with APPIMAGE unset.
+
+### Transferring cards
+
+Only the standalone Saves sheet offers transfers. `tools/save_transfer.py find` checks the last chosen
+folder or a default Recomp Library location. A manually chosen library, game or data directory must
+lead to the VCS build marker. Standalone and managed roots must be separate. The game and the cloud
+client must be closed. A local check can detect a running process but cannot confirm cloud state.
+
+The preview identifies the source, destination, direction and both card contents. Confirming a stale
+preview fails. A previous common fingerprint in `save-transfers.json` lets the preview warn when both
+copies changed. Transfers operate on complete cards, preserving file names, times and the hidden
+order files (game-internals.md 10c). Settings, the ISO, caches and backup archives stay out of the copy.
+
+Before replacement the old destination is saved to a new ZIP in the standalone backups folder and
+read back for verification. Staging uses the destination volume. On a failed swap the tool puts back
+the old cards. If the process dies during replacement, keep `.vcs-card-transfer` intact and inspect
+its original card folders and the safety ZIP before playing. A pending transfer blocks further swaps.
+`before-recomp-*` entries in the standalone list offer Recover to the chosen managed folder. Local
+backups offer Restore. The ZIP import/export commands also work without RecompLauncher installed.
+Run `python3 tools/recomplauncher_check.py` for temporary-card tests without a game disc.

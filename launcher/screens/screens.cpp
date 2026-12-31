@@ -643,6 +643,12 @@ namespace screens
             g_checkedUpdates = true;
             app.startUpdateCheck(true);
         }
+        if (shell.awaitingTransfer && !app.busy())
+        {
+            shell.awaitingTransfer = false;
+            if (app.transferPreview.has("token") && shell.sheet == Sheet::Saves)
+                openDialog(Dialog::Transfer);
+        }
         // a build folder checked by tools/build_dir.py: confirm when the answer comes
         if (shell.awaitingBuildDir && !app.busy())
         {

@@ -42,6 +42,62 @@ namespace screens
             y += px(22);
         }
 
+        void transferActions(App &app, Rect r, float &y)
+        {
+            const bool ready = !app.busy() && !app.gameRunning;
+            if (action(r, y, shell.showTransfers ? "Hide transfer options" : "Transfer saves (RecompLauncher or ZIP)",
+                       ButtonStyle::Secondary, theme::icon::kChevronRight))
+                shell.showTransfers = !shell.showTransfers;
+            if (!shell.showTransfers)
+                return;
+            y += px(8);
+            text(r, y, "Use a VCS backup on another computer. Importing replaces your local cards after backing them up.");
+            if (action(r, y, "Export saves to ZIP", ButtonStyle::Secondary, theme::icon::kSave, ready))
+                shell.pending = [] {
+                    std::filesystem::path out;
+                    const auto suggested = launcher::knownFolder(launcher::Folder::Documents) / "VCS saves.zip";
+                    if (platform::saveFileDialog(out, "Export to a new ZIP file", suggested, {{"VCS backup", "*.zip"}}, "zip"))
+                        shell.app->transfer("export", launcher::pathText(out));
+                };
+            if (action(r, y, "Import saves from ZIP", ButtonStyle::Secondary, theme::icon::kOpenFile, ready))
+                shell.pending = [] {
+                    std::filesystem::path file;
+                    if (platform::openFileDialog(file, "Choose a VCS backup", {{"VCS backup", "*.zip"}}))
+                    {
+                        shell.app->transfer("import", launcher::pathText(file));
+                        shell.awaitingTransfer = true;
+                    }
+                };
+            divider(r, y);
+            section(r, y, "RECOMPLAUNCHER");
+            if (!app.recompFolder.empty())
+            {
+                text(r, y, app.recompFolder, theme::kFaint);
+                text(r, y, "Wait for cloud sync to finish and quit RecompLauncher. Copies stay separate until you copy again.");
+                if (action(r, y, "Copy to RecompLauncher", ButtonStyle::Secondary, theme::icon::kChevronRight, ready))
+                {
+                    app.transfer("send", app.recompFolder);
+                    shell.awaitingTransfer = true;
+                }
+                if (action(r, y, "Copy from RecompLauncher", ButtonStyle::Secondary, theme::icon::kDownload, ready))
+                {
+                    app.transfer("receive", app.recompFolder);
+                    shell.awaitingTransfer = true;
+                }
+            }
+            else
+                text(r, y, "After Easy Setup, choose the game's installation folder to copy saves either way.");
+            if (action(r, y, app.recompFolder.empty() ? "Choose game folder" : "Change game folder",
+                       ButtonStyle::Ghost, theme::icon::kFolder, ready))
+                shell.pending = [] {
+                    std::filesystem::path folder;
+                    if (platform::openFolderDialog(folder, "Choose Vice City Stories in your Recomp Library",
+                                                   launcher::pathFrom(shell.app->recompFolder)))
+                        shell.app->transfer("find", launcher::pathText(folder));
+                };
+            divider(r, y);
+        }
+
         float saves(App &app, Rect r)
         {
             float y = r.y;
@@ -66,6 +122,14 @@ namespace screens
             y += px(48);
             divider(r, y);
 
+            if (!app.managed)
+            {
+                transferActions(app, r, y);
+                if (app.busy() && app.task->kind == "transfer")
+                    text(r, y, "Checking your saves...");
+                if (!app.transferError.empty())
+                    text(r, y, app.transferError, theme::kAmber);
+            }
             section(r, y, "BACKUPS");
             if (app.busy() && (app.task->kind == "backup_list" || app.task->kind == "backup"))
             {
@@ -87,12 +151,28 @@ namespace screens
                     drawIcon(kFontIcons, px(15), item.x + px(26), item.cy(), theme::kPink, theme::icon::kSave);
                     ui::label(kFontSemibold, px(theme::kBody), {item.x + px(48), item.y + px(8), item.w - px(170), px(22)}, theme::kText, name);
                     ui::label(kFontBody, px(theme::kSmall), {item.x + px(48), item.y + px(29), item.w - px(170), px(20)}, theme::kFaint, b["saves"].str());
-                    const float bw = ui::buttonWidth("Restore", theme::icon::kUndo);
-                    if (ui::button("Restore", {item.right() - bw - px(10), item.y + px(10), bw, px(36)}, ButtonStyle::Ghost, theme::icon::kUndo,
+                    const bool recover = !app.managed && name.rfind("before-recomp-", 0) == 0;
+                    const char *label = recover ? "Recover" : "Restore";
+                    const float bw = ui::buttonWidth(label, theme::icon::kUndo);
+                    if (ui::button(label, {item.right() - bw - px(10), item.y + px(10), bw, px(36)}, ButtonStyle::Ghost, theme::icon::kUndo,
                                    !app.busy() && !app.gameRunning))
                     {
-                        shell.restoreName = name;
-                        openDialog(Dialog::Restore);
+                        if (recover)
+                        {
+                            shell.showTransfers = true;
+                            if (app.recompFolder.empty())
+                                app.transferError = "Choose the RecompLauncher game folder above, then click Recover again.";
+                            else
+                            {
+                                app.transfer("recover", b["path"].str());
+                                shell.awaitingTransfer = true;
+                            }
+                        }
+                        else
+                        {
+                            shell.restoreName = name;
+                            openDialog(Dialog::Restore);
+                        }
                     }
                     ui::popId();
                     y += item.h + px(4);

@@ -10,6 +10,29 @@ The build reads the executable from your disc, and the finished game reads every
 Status: in development. See [docs/PROGRESS.md](docs/PROGRESS.md) for what works, and [docs/LINUX.md](docs/LINUX.md)
 for the Linux build in detail.
 
+## Using RecompLauncher (optional)
+
+In a release with the RecompLauncher profile, choose **Easy Setup** and select your USA PS2 ISO.
+Keep it available for Play. Setup looks for compatible tools on your computer first. **Allow downloading
+missing build tools** starts off. Turn it on to let setup fetch missing CMake, Ninja or, on Windows,
+LLVM-MinGW. On Linux you still need the game build packages from your distribution. On macOS you need
+Apple's Command Line Tools.
+
+**Your existing saves stay where they are.** The standalone launcher keeps working independently.
+RecompLauncher has its own settings and memory cards. You can copy progress in either direction.
+
+1. Finish Easy Setup. Quit the game, wait for cloud sync to finish and quit RecompLauncher completely.
+2. Open the standalone VCS launcher, then **Saves → Transfer saves**. If needed, choose the game's
+   RecompLauncher installation folder or its `recompdata` folder.
+3. Choose **Copy to RecompLauncher** or **Copy from RecompLauncher**. Check the saves and dates
+   on both sides. **Back up and copy** replaces both destination cards, including any slots that only
+   exist there. The original stays intact. The copies can diverge, so repeat this when switching back.
+
+The standalone **Saves** list keeps a backup of the previous cards. **Recover** sends a RecompLauncher
+backup back to the selected game folder. **Restore** puts a local backup back on the standalone cards.
+To transfer between computers, use **Export saves to ZIP** and **Import saves from ZIP**. Import goes
+to the standalone cards first. With cloud sync enabled, check which copy to keep if prompted on restart.
+
 ## Install on Windows: the launcher (easiest)
 
 1. Download the newest `VCS-Recomp-<version>-windows.zip` from the [Releases](../../releases) page and extract it

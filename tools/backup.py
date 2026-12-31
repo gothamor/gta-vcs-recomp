@@ -14,7 +14,6 @@ import argparse
 import datetime
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -32,6 +31,8 @@ def data_dir():
         return os.environ["VCS_DATA_DIR"]
     if tc.IS_WINDOWS:
         return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "VCSRecomp")
+    if tc.IS_MACOS:
+        return os.path.expanduser("~/Library/Application Support/VCSRecomp")
     xdg = os.environ.get("XDG_DATA_HOME", "")
     return os.path.join(xdg if xdg.startswith("/") else os.path.expanduser("~/.local/share"), "VCSRecomp")
 
@@ -111,7 +112,10 @@ def listing():
         print("%-28s %s  %s" % (b["name"], datetime.datetime.fromtimestamp(b["time"]).strftime("%Y-%m-%d %H:%M"), b["saves"]))
     if not found:
         print("[backup] no backups in " + backups_dir())
-    tc.event(result="ok", backups=found)
+    import save_transfer
+    from pathlib import Path
+    folder = "" if tc.MANAGED else save_transfer.discover(Path(data_dir()).resolve())
+    tc.event(result="ok", backups=found, folder=folder)
 
 
 def game_running():
@@ -150,29 +154,17 @@ def restore(name, force=False):
         tc.fail("no backup " + path, "no_backup")
     if game_running() and not force:
         tc.fail("the game is running: quit it first (it keeps the card open)", "game_running")
-    with zipfile.ZipFile(path) as z:
-        manifest = json.loads(z.read(MANIFEST))
-        if card_entries():
-            safety = create("before-restore-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), quiet=True)
-            print("[backup] the card as it was: " + safety)
-        for card in CARDS:
-            shutil.rmtree(os.path.join(data_dir(), card), ignore_errors=True)
-        entries = manifest["entries"]
-        for e in entries:  # creation order: folders and files come back in the order they were made
-            target = os.path.join(data_dir(), *e["path"].split("/"))
-            if not os.path.abspath(target).startswith(os.path.abspath(data_dir()) + os.sep):
-                continue  # never outside the data folder
-            if e["dir"]:
-                os.makedirs(target, exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                with open(target, "wb") as f:
-                    f.write(z.read(e["path"]))
-        for e in reversed(entries):  # times last, deepest first, so writing a file doesn't touch its folder's again
-            target = os.path.join(data_dir(), *e["path"].split("/"))
-            if os.path.exists(target):
-                set_times(target, e["ctime"], e["mtime"], e["dir"])
-    saves = count_saves([e["path"] for e in entries if not e["dir"]])
+    # Validate and stage before touching either card, including backups from older releases.
+    from pathlib import Path
+    import save_transfer
+    root = Path(data_dir()).resolve()
+    try:
+        cards = save_transfer.read_zip(path)
+        save_transfer.replace(root, cards, save_transfer.snapshot(root), "restore",
+                              (lambda: None) if force else lambda: save_transfer.check_idle(False))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, zipfile.BadZipFile) as e:
+        tc.fail(str(e), "save_transfer")
+    saves = count_saves(cards.entries)
     print("[backup] restored %s: %d saves" % (os.path.basename(path), saves))
     tc.event(result="ok", name=name, saves=saves)
 

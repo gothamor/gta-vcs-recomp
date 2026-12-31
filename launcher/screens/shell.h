@@ -40,6 +40,7 @@ namespace screens
     {
         None,
         Restore,
+        Transfer,
         Quit,
         CancelTask,
         BuildDir,
@@ -90,6 +91,8 @@ namespace screens
         bool showLog = false;
         bool backupsAsked = false;
         bool awaitingBuildDir = false;
+        bool awaitingTransfer = false;
+        bool showTransfers = false;
         bool minimizedForGame = false;
         bool quitNow = false;
         bool gameErrorDismissed = false;

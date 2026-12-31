@@ -100,6 +100,10 @@ namespace launcher
         void startBackup();
         void startRestore(const std::string &backup);
         void startBackupList();
+        void transfer(const std::string &action, const std::string &path, const std::string &token = {});
+        Json transferPreview;
+        std::string transferError;
+        std::string recompFolder;
         void startReport();
         void startUpdateCheck(bool quiet);
         void startUpdate();

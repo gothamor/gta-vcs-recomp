@@ -130,6 +130,31 @@ namespace screens
             ui::pushDisabled(); // drawn, not touchable
         switch (shell.dialogShown)
         {
+        case Dialog::Transfer:
+        {
+            const auto &preview = app.transferPreview;
+            const std::string action = preview["action"].str();
+            const bool send = action == "send" || action == "recover";
+            std::vector<std::pair<std::string, Color>> lines;
+            if (preview["conflict"].boolean())
+                lines.push_back({"Both copies have changed since the last transfer. Check which progress to keep.", theme::kAmber});
+            lines.push_back({"Incoming saves\n" + preview["incoming"].str(), theme::kText});
+            lines.push_back({std::string(send ? "RecompLauncher" : "Local") + " saves to replace\n" + preview["previous"].str(), 0});
+            lines.push_back({"Both destination cards will be replaced. A local backup keeps previous saves. The original stays unchanged.", 0});
+            const int r = dialogBox(window, t, action == "recover" ? "Restore to RecompLauncher?" :
+                                    send ? "Copy to RecompLauncher?" :
+                                    action == "receive" ? "Copy from RecompLauncher?" : "Import backup?", lines,
+                                    {{"Cancel", ButtonStyle::Ghost, 0}, {"Back up and copy", ButtonStyle::Primary, 1}});
+            if (r == 1)
+            {
+                const auto path = preview["path"].str(), token = preview["token"].str();
+                app.transfer(action, path, token);
+                shell.backupsAsked = false;
+            }
+            if (r >= 0)
+                shell.dialog = Dialog::None;
+            break;
+        }
         case Dialog::Restore:
         {
             const int r = dialogBox(window, t, "Restore this backup?",

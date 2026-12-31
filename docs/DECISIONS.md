@@ -1668,3 +1668,14 @@ Prefer the selected or cached toolchain, then a compatible local one, then the p
 Releases carry the same libraries as before. On Linux the complete dependency manifest makes Git
 unnecessary and players already have the launcher, so skip its development packages. Keep the SDL
 backends required by the game to avoid silently building without input, audio or a display.
+
+## 2026-12-31 - RecompLauncher can use the same release
+
+The standalone launcher retains its own updates, settings and cards. The RecompLauncher profile uses
+the existing command line with separate build and data paths and leaves updates to the host. Missing
+tool downloads in Easy Setup require an explicit choice. No extra build tools ship in the releases.
+
+Copying both cards is an explicit action in the standalone launcher. A move would remove the original.
+Automatic mirroring could overwrite newer progress or race with cloud sync. Show the incoming and
+destination saves before replacing either card, preserve the destination in a verified local backup
+and leave both installations usable independently. See LAUNCHER.md for recovery and tests.

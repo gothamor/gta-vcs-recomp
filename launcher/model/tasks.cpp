@@ -20,7 +20,7 @@ namespace launcher
         constexpr const char *kEventPrefix = "@vcs "; // tools/toolchain.py EVENT_PREFIX
         // what the launcher runs (tools/release.py's self-test makes sure a release has them)
         constexpr const char *kTools[] = {"doctor.py", "build.py", "toolchain.py", "recompile.py", "vcs_disc.py",
-                                          "backup.py", "report.py", "update.py", "rip_disc.py"};
+                                          "backup.py", "save_transfer.py", "report.py", "update.py", "rip_disc.py"};
         constexpr size_t kLogLines = 4000;
 
         std::string findOnPath(const char *name)
@@ -72,6 +72,7 @@ namespace launcher
         const std::map<std::string, ErrorHelp> kErrors = {
             {"no_clang", {"LLVM-MinGW is unavailable", "Check the download or choose a working LLVM-MinGW folder with VCS_LLVM_MINGW."}},
             {"no_cmake", {"CMake or Ninja is unavailable", "Check the connection or install CMake and Ninja and build again."}},
+            {"save_transfer", {"Check your saves", "Open Saves to review the folders and try again."}},
             {"no_disc", {"No disc image", "Choose your GTA: Vice City Stories (USA) .iso on the Disc step."}},
             {"disc_not_found", {"The disc image is gone", "It was moved or deleted: choose it again on the Disc step."}},
             {"wrong_disc", {"This is not the supported disc",
@@ -594,7 +595,24 @@ namespace launcher
             return;
         }
         if (t.kind == "backup_list" && t.ok())
+        {
             backups = t.result["backups"];
+            if (recompFolder.empty())
+                recompFolder = t.result["folder"].str();
+        }
+        if (t.kind == "transfer")
+        {
+            if (!t.ok())
+                transferError = t.errorMessage.empty() ? "Transfer stopped. Check the cards before trying again." : t.errorMessage;
+            if (t.result.has("folder"))
+                recompFolder = t.result["folder"].str();
+            if (t.result.has("token"))
+                transferPreview = t.result;
+            if (t.result.has("message"))
+                say(t.result["message"].str());
+            task.reset();
+            return;
+        }
         if (t.kind == "rip_list" && t.ok())
             drives = t.result["drives"];
         if ((t.kind == "update_check") && t.ok())
@@ -686,6 +704,20 @@ namespace launcher
     void App::startBackup() { runTool("backup", "Backing up your saves", {toolPath(root, "backup.py"), "create"}); }
 
     void App::startBackupList() { runTool("backup_list", "Listing backups", {toolPath(root, "backup.py"), "list"}); }
+
+    void App::transfer(const std::string &action, const std::string &path, const std::string &token)
+    {
+        if (busy() || gameRunning || managed)
+            return;
+        std::vector<std::string> args{toolPath(root, "save_transfer.py"), action, path};
+        if (!token.empty())
+            args.insert(args.end(), {"--confirm", token});
+        if (action == "recover")
+            args.insert(args.end(), {"--destination", recompFolder});
+        transferError.clear();
+        transferPreview = Json();
+        runTool("transfer", "Checking and copying saves", args);
+    }
 
     void App::startRestore(const std::string &name)
     {

@@ -147,6 +147,11 @@ namespace
                 std::fprintf(stderr, "error: no disc: %s\n", app.disc.message.c_str());
                 return 2;
             }
+            if (app.managed && !fs::is_regular_file(app.build / "vcs-ready"))
+            {
+                std::fprintf(stderr, "error: Run Easy Setup to finish building the game before playing.\n");
+                return 2;
+            }
             if (!app.play(error))
             {
                 std::fprintf(stderr, "error: %s\n", error.c_str());

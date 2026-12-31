@@ -8,10 +8,10 @@ name: launcher
 on:
   push:
     branches: [main]
-    paths: ["launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
+    paths: ["recomplauncher.json", "launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
     tags: ["v*"]
   pull_request:
-    paths: ["launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
+    paths: ["recomplauncher.json", "launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
   # a manual run builds every platform, or the ones named (gh workflow run launcher.yml -f platforms=macos): each
   # makes its release file as an artifact for testing; only a tag publishes
   workflow_dispatch:
@@ -57,6 +57,9 @@ jobs:
 
       - name: Build the launcher
         run: python3 tools/build.py --launcher
+
+      - name: Check RecompLauncher and save transfers
+        run: python3 tools/recomplauncher_check.py
 
       # the committed SPIR-V / MSL (no shader compiler on players' machines, DECISIONS.md 2026-11-27): current, and the
       # same bytes as a fresh compile with the pinned glslang + SPIRV-Cross on this host (built once, cached)
@@ -127,6 +130,9 @@ jobs:
       - name: Build the launcher
         run: python tools/build.py --launcher
 
+      - name: Check RecompLauncher and save transfers
+        run: python tools/recomplauncher_check.py
+
       # its report outside the checkout: release.py refuses a working tree with untracked files
       - name: Self-test
         shell: pwsh
@@ -180,6 +186,9 @@ jobs:
 
       - name: Build the launcher
         run: python3 tools/build.py --launcher
+
+      - name: Check RecompLauncher and save transfers
+        run: python3 tools/recomplauncher_check.py
 
       - name: Shaders
         run: python3 tools/shaders.py check --rebuild
