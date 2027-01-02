@@ -270,7 +270,7 @@ namespace screens
         if (!app.doctor["compiler"]["ok"].boolean())
             return "Needs installing";
         if (!app.doctor["downloads"]["ok"].boolean())
-            return "Git missing";
+            return app.doctor["downloads"]["repair"].boolean() ? "Incomplete release" : "Git missing";
         return "Ready";
     }
 

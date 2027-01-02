@@ -196,6 +196,9 @@ def check_llvm_mingw():
 
 def check_downloads():
     bundled = tc.packaged_deps()
+    if not bundled and tc.release_install():
+        return {"bundled": False, "git": "", "ok": False, "repair": True,
+                "message": "Incomplete libraries. Reinstall the full release."}
     git = shutil.which("git")
     ok = bundled or bool(git)
     return {"bundled": bundled, "git": git or "", "ok": ok,

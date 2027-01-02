@@ -568,8 +568,8 @@ def cached_value(build_dir, key):
 CRASH_CODES = {
     0xC000001D: ("illegal instruction", "the program uses an instruction this CPU doesn't have: built for a newer CPU?"),
     0xC0000005: ("access violation", "the program crashed"),
-    0xC0000135: ("a DLL was not found", "a library the program needs is missing (Visual C++ runtime?)"),
-    0xC0000139: ("an entry point was not found", "a library the program needs is too old (update the Visual C++ runtime)"),
+    0xC0000135: ("a DLL was not found", "a library the program needs is missing"),
+    0xC0000139: ("an entry point was not found", "a library the program needs is incompatible"),
     0xC000007B: ("bad image", "a library the program loads is damaged or for another architecture"),
     0xC00000FD: ("stack overflow", "the program crashed"),
     0xC0000409: ("stack buffer overrun / fast fail", "the program stopped itself (abort or a failed check)"),
@@ -1287,12 +1287,19 @@ def deps_defines(deps_dir=DEPS_DIR):
     clone downloads as before."""
     if not os.path.isdir(deps_dir):
         return []
+    # Only pass current dependencies to CMake. An in-place update can leave old build files.
+    packaged = os.path.isfile(os.path.join(deps_dir, "manifest.json"))
+    if packaged:
+        import deps
+        names = [d["name"] for d in deps.declared()]
+    else:
+        names = sorted(os.listdir(deps_dir))
     defines = []
-    for name in sorted(os.listdir(deps_dir)):
+    for name in names:
         path = os.path.join(deps_dir, name)
         if os.path.isdir(path):
             defines.append("-DFETCHCONTENT_SOURCE_DIR_%s=%s" % (name.upper(), path.replace(os.sep, "/")))
-    if os.path.isfile(os.path.join(deps_dir, "manifest.json")):  # complete (tools/deps.py fetch): never download
+    if packaged:  # complete (tools/deps.py fetch): never download
         defines.append("-DFETCHCONTENT_FULLY_DISCONNECTED=ON")
     return defines
 
@@ -1498,12 +1505,16 @@ def packaged_deps():
     return not deps.check(DEPS_DIR)
 
 
+def release_install():
+    return os.path.isfile(os.path.join(ROOT, "RELEASE.json"))
+
+
 def linux_game_deps():
-    return [dep for dep in LINUX_DEPS if dep[1] != "git" or not packaged_deps()]
+    return [dep for dep in LINUX_DEPS if dep[1] != "git" or not (release_install() or packaged_deps())]
 
 
 def linux_launcher_deps():
-    return [] if os.path.isfile(os.path.join(ROOT, "RELEASE.json")) else LAUNCHER_LINUX_DEPS
+    return [] if release_install() else LAUNCHER_LINUX_DEPS
 
 
 def linux_missing(env, deps=None, quiet=False):

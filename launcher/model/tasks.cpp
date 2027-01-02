@@ -104,8 +104,7 @@ namespace launcher
                                      "It was built for a newer processor. Build again: the build is set up for this "
                                      "PC's processor. If it happens again, copy a report for help."}},
             {"missing_dll", {"A program is missing a library",
-                             "Install the latest Microsoft Visual C++ Redistributable (x64) from Microsoft, then build "
-                             "again."}},
+                             "Check the log for the missing DLL. If the release is incomplete, extract a fresh copy."}},
             {"python_failed", {"A tool could not run", "Python stopped with an error: open the log."}},
             {"git_checkout", {"This is a git checkout", "Update it with git pull, then build again."}},
             {"build_dir_refused", {"That folder can't be used", "Choose another folder for the build."}},

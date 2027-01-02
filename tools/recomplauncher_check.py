@@ -13,6 +13,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backup
 import build
+import deps
 import doctor
 import save_transfer as saves
 import toolchain as tc
@@ -94,10 +95,45 @@ class Profile(unittest.TestCase):
                     self.assertNotIn(ninja, map(Path, tc._tool_dirs({})))
                 fetch.assert_not_called()
 
+    def test_upgrade_with_obsolete_library(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tc, "DEPS_DIR", folder):
+            root = Path(folder)
+            pins = deps.declared()
+            for dep in pins:
+                (root / dep["name"]).mkdir()
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"platform": deps.this_platform(), "deps": pins}))
+            old = root / "zlib" / "zconf.h.included"
+            old.parent.mkdir()
+            old.write_text("left by an older build")
+
+            with patch.object(tc, "release_install", return_value=True), patch.object(doctor.shutil, "which", return_value=None):
+                downloads = doctor.check_downloads()
+                self.assertTrue(downloads["ok"] and downloads["bundled"])
+            defines = tc.deps_defines(folder)
+            self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", defines)
+            for dep in pins:
+                self.assertIn("-DFETCHCONTENT_SOURCE_DIR_%s=%s" %
+                              (dep["name"].upper(), (root / dep["name"]).as_posix()), defines)
+            self.assertFalse(any("SOURCE_DIR_ZLIB=" in flag for flag in defines))
+            self.assertEqual(old.read_text(), "left by an older build")
+            self.assertEqual(deps.check(folder, strict=True), ["zlib is no longer used"])
+
+            required = root / pins[0]["name"]
+            required.rmdir()
+            self.assertFalse(tc.packaged_deps())
+            with patch.object(tc, "release_install", return_value=True):
+                self.assertTrue(doctor.check_downloads()["repair"])
+                self.assertNotIn("git", [d[1] for d in tc.linux_game_deps()])
+            required.mkdir()
+            pins[0]["tag"] = "outdated"
+            manifest.write_text(json.dumps({"platform": deps.this_platform(), "deps": pins}))
+            self.assertFalse(tc.packaged_deps())
+
     def test_linux_packages(self):
         with patch.object(tc, "packaged_deps", return_value=True):
             self.assertNotIn("git", [d[1] for d in tc.linux_game_deps()])
-        with patch.object(tc, "packaged_deps", return_value=False):
+        with patch.object(tc, "packaged_deps", return_value=False), patch.object(tc, "release_install", return_value=False):
             self.assertIn("git", [d[1] for d in tc.linux_game_deps()])
 
     def test_repeat_setup(self):
@@ -109,10 +145,10 @@ class Profile(unittest.TestCase):
             with patch.object(build, "READY", str(marker)), patch.object(tc, "check_cpu"), \
                     patch.object(doctor, "check_disc", return_value={"ok": True}), \
                     patch.object(doctor, "check_build", return_value=status), \
-                    patch.object(tc, "packaged_deps", return_value=False), patch.object(tc, "build_tools") as tools:
+                    patch.object(tc, "DEPS_DIR", folder), patch.object(tc, "build_tools") as tools:
                 self.assertTrue(build.already_prepared(iso))
                 status["current"] = False
-                with self.assertRaisesRegex(SystemExit, "Missing release libraries"):
+                with self.assertRaisesRegex(SystemExit, "Release library check failed: no manifest"):
                     build.already_prepared(iso)
                 self.assertFalse(marker.exists())
                 tools.assert_not_called()

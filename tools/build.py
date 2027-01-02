@@ -176,6 +176,7 @@ READY = os.path.join(tc.BUILD, "vcs-ready")
 
 def already_prepared(iso):
     """The host re-runs setup after an update. Only a complete build for this PC can skip it."""
+    import deps
     import doctor
     disc = doctor.check_disc(iso)
     if not disc["ok"]:
@@ -186,8 +187,10 @@ def already_prepared(iso):
         if status["current"] and status["info"].get("iso") == os.path.abspath(iso):
             return True
         os.unlink(READY)
-    if not tc.packaged_deps():
-        tc.fail("Missing release libraries. Install the complete VCS release through RecompLauncher.")
+    problems = deps.check(tc.DEPS_DIR)
+    if problems:
+        tc.fail("Release library check failed: %s. Install the complete VCS release through RecompLauncher."
+                % "; ".join(problems))
     if not tc.IS_WINDOWS and not tc.check_linux_deps(dict(os.environ)):
         tc.fail("Install the missing packages listed above, then run Easy Setup again.")
     tools = tc.build_tools(dict(os.environ), download=False)

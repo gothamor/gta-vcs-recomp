@@ -347,7 +347,9 @@ namespace screens
                      d["python"]["version"].str() + (d["python"]["bundled"].boolean() ? "  (bundled)" : "  (" + app.pythonText + ")"));
             checkRow(body, y, "#memory", status(d["memory"]["ok"].boolean(), false), "Memory", d["memory"]["message"].str());
             y += px(12);
-            if (!dl["ok"].boolean() && !cached && launcher::os::kWindows) // Linux: git is one of the packages
+            if (dl["repair"].boolean() && !cached)
+                callout(body, y, theme::kAmber, "Incomplete release", "Install a fresh copy of this release in a new folder.");
+            else if (!dl["ok"].boolean() && !cached && launcher::os::kWindows) // Linux: git is one of the packages
             {
                 if (ui::button("Get Git", {body.x, y, ui::buttonWidth("Get Git", theme::icon::kOpen), px(38)}, ButtonStyle::Secondary, theme::icon::kOpen))
                     launcher::openUrl("https://git-scm.com/download/win");

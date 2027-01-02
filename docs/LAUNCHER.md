@@ -649,3 +649,11 @@ The profile passes `--recomplauncher` to distinguish these calls from standalone
 In RecompLauncher v0.90.0-beta.36, `run_prepare` in `src-tauri/src/lib.rs` passes arguments but
 omits the managed environment and ignores stderr. The launcher now explains the required client
 update on stdout before looking for a disc. Tested the missing environment in the Windows CLI.
+
+### RecompLauncher upgrade from older Windows builds (v0.3.3)
+
+An installation that had built with zlib (v0.3.0 or earlier) kept `deps/zlib/zconf.h.included`
+after updating. All 3,324 files from the v0.3.2 ZIP matched, but Easy Setup reported missing
+libraries because the release cache check rejected the extra folder. A fresh v0.3.1 install
+didn't have this file. Setup now checks the current pins and folders and leaves obsolete ones
+alone. Only the release packager rejects extras, so they can't slip into a new download.

@@ -129,8 +129,8 @@ def fetch(out_dir, platform=None):
     tc.event(result="ok", dir=os.path.abspath(out_dir))
 
 
-def check(out_dir, platform=None):
-    """Problems with out_dir against this source's pins ([] = complete)."""
+def check(out_dir, platform=None, *, strict=False):
+    """Check required pins. Only packaging needs to reject unrelated folders in its cache."""
     platform = platform or this_platform()
     deps = declared(platform)
     try:
@@ -143,9 +143,11 @@ def check(out_dir, platform=None):
     have = {(d["name"], d["repo"], d["tag"]) for d in manifest.get("deps", [])}
     problems = ["%s %s missing or at another pin" % (d["name"], d["tag"]) for d in deps
                 if (d["name"], d["repo"], d["tag"]) not in have or not os.path.isdir(os.path.join(out_dir, d["name"]))]
-    names = {d["name"] for d in deps}
-    problems += ["%s is no longer used" % n for n in sorted(os.listdir(out_dir))
-                 if os.path.isdir(os.path.join(out_dir, n)) and n not in names]
+    # Updates replace tracked files, but an old build can leave deps/zlib/zconf.h.included.
+    if strict:
+        names = {d["name"] for d in deps}
+        problems += ["%s is no longer used" % n for n in sorted(os.listdir(out_dir))
+                     if os.path.isdir(os.path.join(out_dir, n)) and n not in names]
     return problems  # (an older manifest's "ffmpeg" entry is ignored: nothing uses it)
 
 

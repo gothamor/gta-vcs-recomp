@@ -118,7 +118,7 @@ def bundle_python(stage, version):
 
 def bundle_deps(stage, platform="windows"):
     cached = os.path.join(CACHE, "deps" if platform == "windows" else "deps-" + platform)
-    if deps.check(cached, platform):
+    if deps.check(cached, platform, strict=True):
         if os.path.isdir(cached):
             shutil.rmtree(cached, onerror=lambda f, p, _: (os.chmod(p, 0o666), f(p)))
         deps.fetch(cached, platform)
