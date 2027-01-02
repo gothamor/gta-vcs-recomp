@@ -603,4 +603,19 @@ The hidden game used Intel HD 530 Vulkan throughout.
   Verification of staged data, confirmation tokens and backups still includes empty directories.
 
 This check used a local release folder and a signed-out client. Catalog installation of a published
-release, cloud sync, macOS and Windows remain untested.
+release, cloud sync and the Windows client remain untested.
+
+### macOS profile check (2027-01-02)
+
+On an M1, built the DMG and ZIP from `1ef99da`. The launcher passed its offscreen Metal self-test.
+Unpacked the ZIP with `ditto` into a test library with spaces in its path. Ran the profile's setup
+and play commands directly with `RECOMPLAUNCHER=1` and isolated data, build and source folders.
+This exercised the signed app and profile without the RecompLauncher client or cloud sync.
+
+- Setup rejected a bad disc. With Apple's Python 3.9.6 and tool downloads off, it found the installed
+  CMake and Ninja outside PATH, built from the USA disc with ThinLTO and reported “Already built” on retry.
+- Play refused an incomplete build and an interrupted card transfer. It loaded the copied slot 1
+  at Fort Baxter, read the test installation's 16:9 setting and answered queries for all 13 settings.
+  Copying was blocked while playing. Transfers in both directions, import of the game's automatic
+  two-slot backup, ZIP export and reimport, and recovery to the managed folder passed. The app's
+  signature still verified afterwards.

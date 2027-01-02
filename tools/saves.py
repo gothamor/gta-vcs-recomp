@@ -3,7 +3,7 @@
 
     python tools/saves.py [OUT] [--port N]
 
-One session from a copy of build/rig/saves/fortbaxter (slot 1 = "1 Soldier"):
+One session from a copy of build/rig/saves/fortbaxter with a save in slot 1:
   recover (Windows) a save planted as the card layer once stored "1 Kill Phil: Part 2" - an empty "1 Kill Phil" with
           the save in an NTFS stream - while slots 1 and 2 hold saves: at boot it is the file "3 Kill Phil%3A Part 2",
           the first free slot (game-internals.md 10f)
@@ -31,6 +31,16 @@ import rig  # noqa: E402
 
 ROOT = rig.ROOT
 FOLDER = ("mc0", "BASLUS-21590GTA40001")
+
+
+def slot1_read_logged(log):
+    # The mission name varies between cards. Keep the read with its own open so a
+    # slot 1 header followed by a full read of another slot doesn't count.
+    for entry in log.split("[MC] Open port=")[1:]:
+        if entry.startswith("0 '/%s/1 " % FOLDER[1]) and "' flags=0x1 " in entry:
+            if "[MC] Sync cmd=5 result=98300" in entry:
+                return True
+    return False
 
 
 def main():
@@ -102,15 +112,10 @@ def main():
         time.sleep(4)
         mark = len(log_text())
         keys("load", "Escape@3", "Right", "Right", "Shift@2", "Shift@3", "Down", "Shift@3", "Up", "Shift@15")
-        # the runtime's [MC] lines reach the log through a buffered stdout (maybe only at exit): the player being
-        # back where the save put them is the check (a hung load leaves him at INITPLA's start); the full read is
-        # reported when the log already has it
-        tail = log_text()[mark:]
-        read_full = "'/BASLUS-21590GTA40001/1 Soldier' flags=0x1" in tail and "result=98300" in tail
+        # A hung load leaves the player at INITPLA's start. Check the position before opening another menu.
         _, pos, mission = g.player()
         back = abs(pos[0] - saved_pos[0]) < 30 and abs(pos[1] - saved_pos[1]) < 30
-        checks["load"] = {"ok": back and not mission, "back_at_save": back, "slot1_read_logged": read_full,
-                          "trainer_slot_taken_by_load": "[rig] script slot" in tail, "mission_running": mission,
+        checks["load"] = {"ok": back and not mission, "back_at_save": back, "mission_running": mission,
                           "pos": pos, "saved_pos": saved_pos}
         # delete slot 2 (the Game tab again: Load, New, Delete)
         keys("delete", "Escape@3", "Right", "Right", "Shift@2", "Down", "Down", "Shift@3", "Down", "Down", "Shift@3",
@@ -127,6 +132,10 @@ def main():
                             "slots_in_newest": held}
     finally:
         g.quit()
+    # The runtime's buffered [MC] lines can reach the log only on exit. Exclude the initial auto-load.
+    tail = log_text()[mark:]
+    checks["load"]["slot1_read_logged"] = slot1_read_logged(tail)
+    checks["load"]["trainer_slot_taken_by_load"] = "[rig] script slot" in tail
     json.dump(checks, open(os.path.join(out, "results.json"), "w"), indent=1)
     for k, v in checks.items():
         print("%-7s %s %s" % (k, "ok" if v["ok"] else "FAIL", {x: y for x, y in v.items() if x != "ok"}))

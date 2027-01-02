@@ -1234,6 +1234,11 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       The expanded Shakedown check passed on Linux Vulkan with all six choices. The four additions stayed
       centred at 16:9 and clear of the radar at 4:3. Inspected French, German and Italian accents in screenshots.
 
+### macOS checks (2027-01-02)
+- [x] On M1 Metal, the [post-0.3.1 gameplay checks](MACOS.md#checks-after-031-2027-01-02)
+      and [packaged launcher setup and card transfers](LAUNCHER.md#macos-profile-check-2027-01-02) passed.
+      The RecompLauncher profile was run directly. The Mac client and cloud sync remain untested.
+
 ## Useful switches
 | Env var | Effect |
 |---|---|

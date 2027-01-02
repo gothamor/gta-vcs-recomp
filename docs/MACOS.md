@@ -93,6 +93,26 @@ title bar. Its Build tools step installs the Command Line Tools (`build.py --ins
 | Write watch | `GetWriteWatch` | userfaultfd, opt-in | off | No gain measured on Linux; 16 KB pages here |
 | Card creation time | `GetFileAttributesExW` | `statx` | `st_birthtimespec` | The card's directory order |
 
+## Checks after 0.3.1 (2027-01-02)
+
+Tested the changes from `826fa83` through `1ef99da` on an Apple M1 with macOS 27.3.1 and Apple clang 21.
+The checkout rebuilt from disc in quick mode. The packaged launcher made a fresh ThinLTO build
+([setup and transfers](LAUNCHER.md#macos-profile-check-2027-01-02)). Both ran on Metal in hidden
+windows with separate copies of the Fort Baxter card. The original `vcs.ini` stayed byte-identical.
+
+- All 92 controls checks, 38 pause-menu checks and 53 trainer checks passed. The Rhino shot landed
+  within 0.018 radians of the camera heading. Stats scrolled at 22.48 units/s at 60 fps. The free-aim
+  ring measured 52 × 51, 39 × 39 and 25 × 26 pixels at 16:9, 21:9 and 32:9 in a 1600 × 900 capture.
+- Shakedown passed with all six subtitle choices, English objectives and subtitles off. Metal API
+  validation logged no errors in this run. The runtime self-test, SPU2 tests and byte comparison
+  against freshly compiled shaders passed.
+- `taxi_check.py` and `fps_timing_check.py` passed at simulated 60 fps (ThinLTO) and 144 fps (quick).
+  Both measured 12,000 ms for 12 seconds of cutscene time. The radio, forklift, emergency lights
+  and horns stayed within the checks' tolerances.
+- Save, load, delete and automatic backup passed. The slot 1 read diagnostic in `saves.py` used to
+  look for “Soldier” even on the Mac test card (“Cleaning House”). It now checks the slot number
+  and the read logged for that file after the game exits, when buffered output has reached the log.
+
 ## Work list
 
 | Step | Status |
