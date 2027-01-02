@@ -32,6 +32,7 @@
     ],
     "args": [
       "--build",
+      "--recomplauncher",
       "--iso",
       "{input:game}"
     ],
@@ -49,7 +50,7 @@
         "id": "download_tools",
         "label": "Allow downloading missing build tools",
         "note": "Reuse installed tools first. Downloads CMake and Ninja if needed, plus LLVM-MinGW on Windows (up to about 245 MB total on Windows).",
-        "default": false,
+        "default": true,
         "args": [
           "--allow-tool-downloads"
         ]
@@ -64,6 +65,7 @@
     ],
     "args": [
       "--play",
+      "--recomplauncher",
       "--iso",
       "{input:game}"
     ],

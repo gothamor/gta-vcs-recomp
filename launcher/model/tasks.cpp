@@ -192,19 +192,20 @@ namespace launcher
     }
 #endif
 
-    bool App::init(std::string &error)
+    bool App::init(std::string &error, bool fromProfile)
     {
         const char *host = std::getenv("RECOMPLAUNCHER");
         managed = host && std::string(host) == "1";
-        if (managed)
+        if (managed || fromProfile)
         {
-            // Never let missing profile substitutions silently fall back to a standalone card.
+            // Older clients pass prepare.args without prepare.env. Never fall back to a
+            // standalone build (including automatic downloads) or a standalone card.
             for (auto key : {"VCS_DATA_DIR", "VCS_INSTALL_DIR", "VCS_BUILD_DIR"})
             {
                 const char *value = std::getenv(key);
-                if (!value || !pathFrom(value).is_absolute())
+                if (!managed || !value || !pathFrom(value).is_absolute())
                 {
-                    error = "RecompLauncher data paths are missing. Run Easy Setup again.";
+                    error = "Update RecompLauncher and run Easy Setup again. It didn't provide the game's data folder.";
                     return false;
                 }
             }

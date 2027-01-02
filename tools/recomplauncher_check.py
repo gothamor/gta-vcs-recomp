@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,22 @@ import toolchain as tc
 
 
 class Profile(unittest.TestCase):
+    def test_legacy_client(self):
+        # Older clients pass setup arguments without the environment and only read stdout.
+        # Use --check so even a regression cannot start a build or a game.
+        launcher = Path(tc.ROOT) / ("VCSLauncher.app/Contents/MacOS/VCSLauncher" if tc.IS_MACOS else tc.exe("VCSLauncher"))
+        if not launcher.is_file():
+            self.skipTest("build the launcher first")
+        env = dict(os.environ)
+        for name in ("RECOMPLAUNCHER", "VCS_BUILD_DIR", "VCS_INSTALL_DIR", "VCS_DATA_DIR"):
+            env.pop(name, None)
+        for host in (None, "1"):
+            if host:
+                env["RECOMPLAUNCHER"] = host
+            result = subprocess.run([launcher, "--check", "--recomplauncher"], env=env, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"Update RecompLauncher", result.stdout)
+
     def test_release(self):
         doc = json.loads((Path(tc.ROOT) / "recomplauncher.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["repo"], "gothamor/gta-vcs-recomp")
@@ -27,10 +44,13 @@ class Profile(unittest.TestCase):
         build, play = doc["prepare"], doc["start"]
         self.assertEqual(build["program"], play["program"])
         self.assertEqual(build["env"], play["env"])
-        self.assertEqual(build["args"], ["--build", "--iso", "{input:game}"])
-        self.assertEqual(play["args"], ["--play", "--iso", "{input:game}"])
-        self.assertFalse(build["options"][0]["default"])
-        self.assertEqual(build["options"][0]["args"], ["--allow-tool-downloads"])
+        self.assertEqual(build["args"], ["--build", "--recomplauncher", "--iso", "{input:game}"])
+        self.assertEqual(play["args"], ["--play", "--recomplauncher", "--iso", "{input:game}"])
+        downloads = next(o for o in build["options"] if o["id"] == "download_tools")
+        self.assertIs(downloads["default"], True)
+        self.assertFalse(downloads.get("required"))
+        self.assertNotIn("license", downloads)
+        self.assertEqual(downloads["args"], ["--allow-tool-downloads"])
         self.assertEqual(build["done"], ["{data}/build/vcs-ready"])
 
     def test_download_refused(self):
@@ -48,6 +68,31 @@ class Profile(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "VCS_LLVM_MINGW"):
                 tc.llvm_mingw_bin()
             fetch.assert_not_called()
+
+    def test_windows_upgrade_reuses_tools(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"VCS_LLVM_MINGW": ""}), \
+                patch.object(tc, "MANAGED", True), patch.object(tc, "IS_WINDOWS", True), \
+                patch.object(tc, "download_platform", return_value="windows"), patch.object(tc, "_download_tool") as fetch:
+            old = Path(folder) / "build"
+            new = Path(folder) / "recompdata/build/build-tools"
+            compiler = old / "build-tools" / tc.LLVM_MINGW_DOWNLOADS["windows"][2] / "bin"
+            cmake = old / "build-tools" / tc.CMAKE_DOWNLOADS["windows"][2] / "bin"
+            ninja = old / "build-tools" / tc.NINJA_DOWNLOADS["windows"][2]
+            for path in (compiler, cmake, ninja):
+                path.mkdir(parents=True)
+            with patch.object(tc, "DEFAULT_BUILD", str(old)), patch.object(tc, "TOOLS_DIR", str(new)), \
+                    patch.object(tc, "_mingw_usable", side_effect=lambda d: d == str(compiler)):
+                self.assertEqual(tc.llvm_mingw_bin(download=False), str(compiler))
+                dirs = list(map(Path, tc._tool_dirs({})))
+                self.assertIn(cmake, dirs)
+                self.assertIn(ninja, dirs)
+                self.assertFalse(new.exists())
+                with patch.object(tc, "_mingw_usable", return_value=True):
+                    self.assertEqual(tc.llvm_mingw_bin(), str(new / compiler.parent.name / "bin"))
+                with patch.object(tc, "MANAGED", False):
+                    self.assertIsNone(tc.llvm_mingw_bin(download=False))
+                    self.assertNotIn(ninja, map(Path, tc._tool_dirs({})))
+                fetch.assert_not_called()
 
     def test_linux_packages(self):
         with patch.object(tc, "packaged_deps", return_value=True):

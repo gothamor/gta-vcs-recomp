@@ -1026,6 +1026,10 @@ HLE / VU0, scenes against the Windows reference, the rig).
 
 The user's request: a launcher in releases that finds the game, builds and launches it (Windows first), with the
 Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; DECISIONS.md 2026-10-30 the choices.
+- [x] Windows local upgrade test (2027-01-01, RecompLauncher 0.95.0-beta.3, LAUNCHER.md).
+      v0.3.1 → v0.3.2 needed one ISO selection and a separate build (~12 minutes). The old tools
+      were reused with downloads off. Soldier loaded at the same position after an explicit card
+      transfer. All 18 profile and transfer checks passed. Catalog delivery and cloud sync untested.
 - [x] Tools: `@vcs {json}` events with failure codes (toolchain), `build.py --recompile-if-needed / --progress json /
       --launcher`, `generated/recompile_stamp.json` + `recompile.py --check`, `build/build_info.json`, `doctor.py`,
       `vcs_disc.py check`, `backup.py`, `report.py`, `rip_disc.py`, `deps.py`, `release.py`,

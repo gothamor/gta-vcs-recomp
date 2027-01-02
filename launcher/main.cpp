@@ -93,9 +93,11 @@ namespace
         App app;
         std::string error;
         // init() runs the doctor in the background and scans for a disc; the command-line forms do their own
-        if (!app.init(error))
+        const bool fromProfile = hasArg(args, "--recomplauncher");
+        if (!app.init(error, fromProfile))
         {
-            std::fprintf(stderr, "error: %s\n", error.c_str());
+            // Older RecompLauncher versions only capture stdout during setup.
+            std::fprintf(fromProfile ? stdout : stderr, "error: %s\n", error.c_str());
             return 1;
         }
         // a Linux AppImage puts its files in place first (tools/update.py install): the forms below run them

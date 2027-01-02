@@ -13,10 +13,17 @@ for the Linux build in detail.
 ## Using RecompLauncher (optional)
 
 In a release with the RecompLauncher profile, choose **Easy Setup** and select your USA PS2 ISO.
-Keep it available for Play. Setup looks for compatible tools on your computer first. **Allow downloading
-missing build tools** starts off. Turn it on to let setup fetch missing CMake, Ninja or, on Windows,
-LLVM-MinGW. On Linux you still need the game build packages from your distribution. On macOS you need
-Apple's Command Line Tools.
+Keep it available for Play. **Allow downloading missing build tools** is checked by default.
+Setup reuses compatible tools and downloads only what's missing (CMake, Ninja and, on Windows,
+LLVM-MinGW, up to about 245 MB total on Windows). Uncheck it to install the tools yourself.
+RecompLauncher remembers your choice. Linux still needs your distribution's game build packages
+and macOS needs Apple's Command Line Tools.
+
+**Already playing through RecompLauncher on Windows?** Update RecompLauncher first (tested with
+0.95.0-beta.3). If you built v0.3.1 in the VCS launcher, choose your ISO once in Easy Setup after
+updating the game. Allow time for a separate build. Setup can reuse the tools in the old build
+folder. For later updates, turn on **Build Again After Updates** in the
+game's **Manage** tab to build in the background when the ISO is available and no new choices are needed.
 
 **Your existing saves stay where they are.** The standalone launcher keeps working independently.
 RecompLauncher has its own settings and memory cards. You can copy progress in either direction.

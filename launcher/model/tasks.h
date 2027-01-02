@@ -58,7 +58,7 @@ namespace launcher
     class App
     {
     public:
-        bool init(std::string &error);
+        bool init(std::string &error, bool fromProfile = false);
         void update(double now); // polls the processes; call every frame
 
         // the repository (where tools/build.py is) and its build folder

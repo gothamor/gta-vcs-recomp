@@ -541,7 +541,8 @@ holds `build/vcs.ini`, the game, the card directories and, on Linux and macOS, t
 copy. Only the two card folders are declared for sync. Keep them in this order across releases.
 
 With `RECOMPLAUNCHER=1`, update checks and replacements are off. Copying the local release payload
-into its work folder still runs. The missing tools checkbox passes `--allow-tool-downloads` during
+into its work folder still runs. **Allow downloading missing build tools** starts checked unless
+the player saved a different choice. Only a checked box passes `--allow-tool-downloads` during
 setup. Without it, the build reports missing tools and never fetches them. Packages on Linux and the
 Apple Command Line Tools must already be present. The game reads the ISO during play.
 `build/vcs-ready` is published only after a successful build. The doctor checks release, CPU,
@@ -603,7 +604,7 @@ The hidden game used Intel HD 530 Vulkan throughout.
   Verification of staged data, confirmation tokens and backups still includes empty directories.
 
 This check used a local release folder and a signed-out client. Catalog installation of a published
-release, cloud sync and the Windows client remain untested.
+release and cloud sync remain untested.
 
 ### macOS profile check (2027-01-02)
 
@@ -619,3 +620,32 @@ This exercised the signed app and profile without the RecompLauncher client or c
   Copying was blocked while playing. Transfers in both directions, import of the game's automatic
   two-slot backup, ZIP export and reimport, and recovery to the managed folder passed. The app's
   signature still verified afterwards.
+
+### Windows upgrade from v0.3.1 (2027-01-01)
+
+Used the official Windows v0.3.1 ZIP, a local v0.3.2 candidate, an isolated portable copy of
+RecompLauncher 0.95.0-beta.3 and its test controls. The client was signed out. The local build
+entry stays in the same folder. Applied the release files locally because the catalog cannot
+deliver an unpublished version. Verified the old executable, settings, card files and generation
+stamp were unchanged.
+
+- Started v0.3.1 with `--play` through the client, using a copy of Soldier. Removed that test
+  argument before the upgrade. After the update Play returned `NEED_COPY` even with a valid ISO
+  in the old `build/vcs.ini`. The client checks its own inputs before starting VCSLauncher.
+- Easy Setup accepted the ISO. Without a compiler in the managed folder or on PATH, the previous
+  lookup missed the installed LLVM-MinGW and asked for download permission. With the fix the
+  ThinLTO build used the compiler in the old `build/build-tools` with downloads off. Existing
+  generated code was current. The separate build took about 12 minutes on the i7-7700K.
+- First Play started a new game on empty managed cards. Quit the client, previewed and sent the
+  test cards with `save_transfer.py`. Verified the file contents and order before and after Play.
+- To exercise the next update, changed the isolated local entry's tag while keeping its setup
+  record, installed the revised launcher and invoked the client's `afterUpdate` handler. With
+  **Build Again After Updates** off, the client reported a rebuild due. With it on, the client
+  supplied the same ISO and tool choice automatically. The game build was unchanged, so setup
+  reported **Already built**. Clicking Play loaded the same Fort Baxter position, health and
+  money as v0.3.1. Both games advanced at 30 fps in hidden mode and exited with code 0.
+
+The profile passes `--recomplauncher` to distinguish these calls from standalone commands.
+In RecompLauncher v0.90.0-beta.36, `run_prepare` in `src-tauri/src/lib.rs` passes arguments but
+omits the managed environment and ignores stderr. The launcher now explains the required client
+update on stdout before looking for a disc. Tested the missing environment in the Windows CLI.

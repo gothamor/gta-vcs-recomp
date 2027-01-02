@@ -691,9 +691,10 @@ def llvm_mingw_bin(download=True):
         if not _mingw_usable(folder):
             fail("VCS_LLVM_MINGW=%s needs a working x64 LLVM-MinGW with clang %d+" % (given, MIN_CLANG), "no_clang")
         return folder
-    cached = os.path.join(TOOLS_DIR, LLVM_MINGW_DOWNLOADS["windows"][2], "bin")
-    if _mingw_usable(cached):
-        return cached
+    for cache in _tool_caches():
+        cached = os.path.join(cache, LLVM_MINGW_DOWNLOADS["windows"][2], "bin")
+        if _mingw_usable(cached):
+            return cached
     candidates = [d.strip('"') for d in os.get_exec_path()]
     candidates.append(os.path.join(os.environ.get("SCOOP", os.path.expanduser("~/scoop")), "apps", "llvm-mingw", "current", "bin"))
     for root in ("ProgramFiles", "LOCALAPPDATA"):
@@ -762,6 +763,18 @@ def _is_cmake(cmd):
 MIN_CMAKE = (3, 21)  # cmake_minimum_required in CMakeLists.txt and launcher/
 MIN_NINJA = (1, 10)
 TOOLS_DIR = os.path.join(BUILD, "build-tools")
+
+
+def _tool_caches():
+    """On a Windows upgrade, RecompLauncher keeps the tools the old launcher downloaded
+    beside the release. Reuse them in place. New downloads still go to the managed build."""
+    yield TOOLS_DIR
+    if MANAGED and IS_WINDOWS:
+        legacy = os.path.join(DEFAULT_BUILD, "build-tools")
+        if os.path.normcase(legacy) != os.path.normcase(TOOLS_DIR):
+            yield legacy
+
+
 # platform: (url, sha256, the folder it is unpacked to). The versions the dev machine builds with (2026-10-31); the
 # CMake hashes are Kitware's (cmake-4.4.5-SHA-256.txt), Ninja publishes none: hashed when pinned.
 CMAKE_DOWNLOADS = {
@@ -897,9 +910,10 @@ def _tool_dirs(env):
         except KeyError:
             pass
     key = download_platform()
-    for downloads in (CMAKE_DOWNLOADS, NINJA_DOWNLOADS):
-        if key in downloads:
-            dirs += [os.path.join(TOOLS_DIR, downloads[key][2], sub) for sub in TOOL_BIN_DIRS]
+    for cache in _tool_caches():
+        for downloads in (CMAKE_DOWNLOADS, NINJA_DOWNLOADS):
+            if key in downloads:
+                dirs += [os.path.join(cache, downloads[key][2], sub) for sub in TOOL_BIN_DIRS]
     unique, seen = [], set()
     for d in dirs:
         norm = os.path.normcase(os.path.abspath(d)) if d else ""

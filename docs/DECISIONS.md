@@ -1672,10 +1672,27 @@ backends required by the game to avoid silently building without input, audio or
 ## 2026-12-31 - RecompLauncher can use the same release
 
 The standalone launcher retains its own updates, settings and cards. The RecompLauncher profile uses
-the existing command line with separate build and data paths and leaves updates to the host. Missing
-tool downloads in Easy Setup require an explicit choice. No extra build tools ship in the releases.
+the existing command line with separate build and data paths and leaves updates to the host. Easy Setup
+originally left tool downloads unchecked (changed below). No extra build tools ship in the releases.
 
 Copying both cards is an explicit action in the standalone launcher. A move would remove the original.
 Automatic mirroring could overwrite newer progress or race with cloud sync. Show the incoming and
 destination saves before replacing either card, preserve the destination in a verified local backup
 and leave both installations usable independently. See LAUNCHER.md for recovery and tests.
+
+## 2027-01-01 - First Windows update into RecompLauncher
+
+Keep the ISO as a required Easy Setup input. RecompLauncher checks it before invoking our launcher.
+The previous launcher knew the path, but its settings are private to that install. Leave the client's
+library and background build preference to the client. The setup step can reuse the previous local
+compiler, CMake and Ninja without sharing cards or changing the player's download choice.
+
+RecompLauncher 0.90.0-beta.36 passes the setup arguments without the managed environment. Mark both
+profile commands explicitly so an old client gets an upgrade message before the standalone launcher
+can start its own setup. The normal command line stays available outside RecompLauncher.
+
+## 2027-01-01 - Preselect missing build tools in Easy Setup
+
+Start with downloads checked so a first build can fetch missing tools without a failed attempt.
+Keep the same option ID so RecompLauncher honours a saved opt-out. The build still requires
+`--allow-tool-downloads` before fetching tools in a managed install.
